@@ -1,6 +1,6 @@
 {
   "name": "shortdeck-desktop",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "ShortDeck 桌面版外壳（Electron）",
   "main": "dist/main.js",

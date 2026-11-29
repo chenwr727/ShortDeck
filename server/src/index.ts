@@ -16,7 +16,7 @@ import { taskManager } from "./task/manager.js";
 
 const PORT = Number(process.env.PORT ?? 4000);
 const HOST = process.env.HOST ?? "127.0.0.1";
-const VERSION = process.env.SHORTDECK_VERSION ?? "0.2.0";
+const VERSION = process.env.SHORTDECK_VERSION ?? "0.2.1";
 
 function webDist(): string {
   return process.env.SHORTDECK_WEB_DIR ?? path.resolve(process.cwd(), "..", "web", "dist");

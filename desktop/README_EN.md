@@ -112,7 +112,7 @@ Field descriptions live in the [main README's configuration table](../README_EN.
 pnpm dist:win     # build → electron-builder → artifact self-check
 ```
 
-Artifact: `desktop/release/ShortDeck-<version>-win-portable.zip` — currently about 214 MB / 2719 entries at `0.2.0`. `compression: maximum` makes the zip stage very slow; switch to `normal` temporarily during day-to-day iteration.
+Artifact: `desktop/release/ShortDeck-<version>-win-portable.zip` — currently about 214 MB / 2719 entries at `0.2.1`. `compression: maximum` makes the zip stage very slow; switch to `normal` temporarily during day-to-day iteration.
 
 Unzip and run; data lands in the sibling `UserData/`:
 
