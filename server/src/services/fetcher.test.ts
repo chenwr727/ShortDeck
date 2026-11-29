@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { charsetFrom, dedupeParagraphs, detectAntiBot, extractArticle, isSubstantial } from "./fetcher.js";
+import { canonicalizeUrl, charsetFrom, dedupeParagraphs, detectAntiBot, extractArticle, isSubstantial } from "./fetcher.js";
 
 const PARAGRAPHS = Array.from(
   { length: 10 },
@@ -28,6 +28,22 @@ test("从页面里挑出正文并丢掉导航、评论与页脚", () => {
   assert.ok(article.linkDensity < 0.1);
 });
 
+test("微信公众号 section/span 排版的正文不会漏掉", () => {
+  const sections = Array.from(
+    { length: 12 },
+    (_, i) => `<section style="text-align: left;"><span>第 ${i + 1} 节讲的是后 AI 时代的人类价值问题，这段内容只在 section 里出现，必须被抓到。</span></section>`,
+  ).join("");
+  const html = `<html><head><meta property="og:title" content="测试微信文章"></head><body>
+  <div id="js_content"><p>（全文约1000字）</p>${sections}</div>
+  </body></html>`;
+
+  const article = extractArticle(html);
+  assert.equal(article.source, "dom");
+  assert.ok(article.text.includes("第 1 节讲的是后 AI 时代"));
+  assert.ok(article.text.includes("第 12 节讲的是后 AI 时代"));
+  assert.ok(isSubstantial(article.text));
+});
+
 test("正文太短时给反爬页判定，长文不受影响", () => {
   assert.ok(detectAntiBot("安全验证", "系统正在检测当前网络环境，请稍候。", ""));
   assert.equal(detectAntiBot("Cloudflare 是如何验证访客的", "这是一篇正常文章的正文。".repeat(200), ""), null);
@@ -43,6 +59,19 @@ test("正文质量门槛", () => {
   assert.equal(isSubstantial("字".repeat(100)), false);
   assert.equal(isSubstantial("这是一段正常的正文内容，包含完整句读。".repeat(20)), true);
   assert.equal(isSubstantial("This is a normal sentence about the article. ".repeat(20)), true);
+});
+
+test("36kr 裸域名改走 www，避开安全检测页", () => {
+  assert.equal(
+    canonicalizeUrl("https://36kr.com/p/3286128054051718"),
+    "https://www.36kr.com/p/3286128054051718",
+  );
+  assert.equal(
+    canonicalizeUrl("https://36kr.com/p/3286128054051718?f=rss"),
+    "https://www.36kr.com/p/3286128054051718?f=rss",
+  );
+  assert.equal(canonicalizeUrl("https://36kr.com/information/web_news"), "https://36kr.com/information/web_news");
+  assert.equal(canonicalizeUrl("not a url"), "not a url");
 });
 
 test("编码识别优先响应头，其次 meta", () => {

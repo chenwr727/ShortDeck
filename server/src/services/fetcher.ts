@@ -13,7 +13,8 @@ const UA =
 
 const REMOVE_TAGS =
   "script, style, noscript, iframe, svg, canvas, template, form, button, input, select, textarea, nav, header, footer, aside";
-const BLOCKS = "p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, figcaption, td";
+// section 也要当正文块：微信公众号正文大量使用 section/span 排版，只取 p 会漏掉绝大部分内容
+const BLOCKS = "p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, figcaption, td, section";
 /** 这些容器基本不可能是正文，直接整块丢掉 */
 const NOISE_STRONG =
   /(comment|share|related|recommend|breadcrumb|sidebar|advert|sponsor|评论|推荐|相关|分享|广告|侧栏)/i;
@@ -357,6 +358,20 @@ export function extractArticle(html: string): ExtractedArticle {
   return { title: dom.title, text: longest.text, source: longest.source, linkDensity: dom.linkDensity };
 }
 
+/** 36kr 裸域名会返回火山引擎安全检测页，www 域名能正常返回文章页 */
+export function canonicalizeUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (parsed.hostname === "36kr.com" && parsed.pathname.startsWith("/p/")) {
+      parsed.hostname = "www.36kr.com";
+      return parsed.toString();
+    }
+  } catch {
+    // 非法 URL 交给调用方按普通正文处理
+  }
+  return url;
+}
+
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(resolve, ms);
@@ -421,8 +436,9 @@ export async function fetchContent(input: string, signal: AbortSignal, log: Logg
     return text;
   }
 
-  log(logText("fetching", { url: trimmed }));
-  const html = await fetchHtml(trimmed, signal, log);
+  const url = canonicalizeUrl(trimmed);
+  log(logText("fetching", { url }));
+  const html = await fetchHtml(url, signal, log);
   let article = extractArticle(html);
 
   const botReason = detectAntiBot(article.title, article.text, html);
@@ -430,7 +446,7 @@ export async function fetchContent(input: string, signal: AbortSignal, log: Logg
     throw userError("fetchBotPage", 400, { reason: botReason });
   }
 
-  if (/^https?:\/\/(www\.)?36kr\.com\/p\//.test(trimmed)) {
+  if (/^https?:\/\/(www\.)?36kr\.com\/p\//.test(url)) {
     const extra = normalize(decode36kr(html));
     if (extra) {
       article = {
