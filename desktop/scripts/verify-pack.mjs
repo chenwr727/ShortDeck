@@ -55,6 +55,21 @@ for (const [label, file] of softChecks) {
   else console.warn(`  - ${label} 不存在（仅在已执行 electron-builder 后检查）：${file}`);
 }
 
+// 校验打包内 bundle 的 composition 与模板源码一致
+const remotionRoot = path.join(repoRoot, "remotion", "src", "Root.tsx");
+const packagedBundle = path.join(unpacked, "resources", "remotion", "build", "bundle", "bundle.js");
+if (fs.existsSync(packagedBundle) && fs.existsSync(remotionRoot)) {
+  const ids = [...fs.readFileSync(remotionRoot, "utf8").matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]);
+  const bundleText = fs.readFileSync(packagedBundle, "utf8");
+  const missing = ids.filter((id) => !new RegExp(`id:\\s*["']${id}["']`).test(bundleText));
+  if (missing.length) {
+    console.error(`  ✗ 打包内 Remotion bundle 缺少模板：${missing.join(", ")}`);
+    failed++;
+  } else {
+    console.log("  ✓ 打包内 Remotion bundle 模板齐全");
+  }
+}
+
 for (const [label, file] of forbidden) {
   if (fs.existsSync(file)) {
     console.error(`  ✗ ${label} 不该出现在打包产物里 -> ${file}`);

@@ -22,6 +22,19 @@ function copyDir(from, to) {
   fs.cpSync(from, to, { recursive: true, dereference: true });
 }
 
+/** 统一走 pnpm（Windows 经 cmd 解析 .cmd），并检查退出码。 */
+function runPnpm(cwd, args, label) {
+  const r =
+    process.platform === "win32"
+      ? spawnSync("cmd.exe", ["/d", "/s", "/c", ["pnpm", ...args].join(" ")], { cwd, encoding: "utf-8" })
+      : spawnSync("pnpm", args, { cwd, encoding: "utf-8" });
+  if (r.error || r.status !== 0) {
+    console.error(`[remotion] ${label}失败：\n${r.stdout ?? ""}\n${r.stderr ?? ""}`);
+    process.exit(1);
+  }
+  return r;
+}
+
 /**
  * bundle 的 sourcemap 约 22 MB。renderer 是通过 js 末尾的 sourceMappingURL 注释去找它的，
  * 把注释一起删掉就不会再去找；只留着注释会让渲染直接报 ENOENT。
@@ -64,8 +77,23 @@ if (!fs.existsSync(src)) {
   console.error(`[remotion] 找不到子工程目录：${src}`);
   process.exit(1);
 }
+
+console.log("[remotion] 重建预构建 bundle");
+// remotion 不在根 workspace，单独放行 esbuild 的构建脚本
+runPnpm(src, ["install", "--allow-build=esbuild"], "准备 bundle 依赖");
+runPnpm(src, ["run", "bundle"], "bundle 构建");
 if (!fs.existsSync(path.join(src, "build", "bundle", "index.html"))) {
-  console.error("[remotion] 缺少预构建 bundle，先执行：npm --prefix remotion run bundle");
+  console.error("[remotion] 缺少预构建 bundle，构建未产出 index.html");
+  process.exit(1);
+}
+
+// 校验 bundle 与当前模板源码一致
+const rootSource = fs.readFileSync(path.join(src, "src", "Root.tsx"), "utf8");
+const registeredIds = [...rootSource.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]);
+const bundleSource = fs.readFileSync(path.join(src, "build", "bundle", "bundle.js"), "utf8");
+const missingIds = registeredIds.filter((id) => !new RegExp(`id:\\s*["']${id}["']`).test(bundleSource));
+if (missingIds.length) {
+  console.error(`[remotion] 预构建 bundle 缺少模板：${missingIds.join(", ")}`);
   process.exit(1);
 }
 
@@ -93,7 +121,6 @@ const runtimePkg = {
   dependencies: { "@remotion/renderer": "4.0.545" },
 };
 fs.writeFileSync(path.join(dest, "package.json"), JSON.stringify(runtimePkg, null, 2) + "\n");
-const pnpmBin = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
 const args = [
   "install",
   "--prod",
@@ -103,14 +130,7 @@ const args = [
   "--no-frozen-lockfile",
 ];
 console.log(`[remotion] 安装运行时依赖（${args.join(" ")}）`);
-const r =
-  process.platform === "win32"
-    ? spawnSync("cmd.exe", ["/d", "/s", "/c", [pnpmBin, ...args].join(" ")], { cwd: dest, encoding: "utf-8" })
-    : spawnSync(pnpmBin, args, { cwd: dest, encoding: "utf-8" });
-if (r.status !== 0) {
-  console.error(`[remotion] 安装依赖失败：\n${r.stdout ?? ""}\n${r.stderr ?? ""}`);
-  process.exit(1);
-}
+runPnpm(dest, args, "安装运行时依赖");
 fs.copyFileSync(path.join(src, "package.json"), path.join(dest, "package.json"));
 
 const required = ["render.mjs", "build/bundle/index.html", "node_modules/@remotion/renderer/package.json"];
