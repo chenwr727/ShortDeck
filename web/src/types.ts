@@ -256,6 +256,7 @@ export interface CardManifest {
   items: CardSpec[];
   signature?: string;
   style?: string;
+  prefsSignature?: string;
 }
 
 /**
@@ -295,6 +296,8 @@ export interface AudioManifest {
   totalDuration: number;
   /** 台词指纹，改动后旧清单不可复用 */
   fingerprint?: string;
+  /** 合成途中推送的部分清单；只有跑完落盘的才算正式产物 */
+  partial?: boolean;
 }
 
 export interface LogLine {

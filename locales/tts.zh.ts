@@ -4,6 +4,7 @@ export const tts = {
   characters: "{n} 个角色",
   defaultEngine: "默认引擎",
   engine: "配音引擎",
+  generating: "正在合成配音：已完成 {n} 段 / {sec}s，边生成边可试听",
   engineDoubao: "豆包 Seed-TTS",
   engineEdge: "Edge 语音",
   hint: "逐句合成配音，中间产物都会落盘，命中缓存会直接复用。",

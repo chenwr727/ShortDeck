@@ -519,6 +519,14 @@ export function MaterialStep(props: MaterialStepProps) {
    * 同类卡取值不一时返回空串，避免谎报成某一个数。
    */
   function cardSec(key: "introDurationSec" | "chapterDurationSec" | "outroDurationSec"): string {
+    const fallback =
+      key === "introDurationSec"
+        ? cardDefaults?.introSec
+        : key === "chapterDurationSec"
+          ? cardDefaults?.chapterSec
+          : cardDefaults?.outroSec;
+    // 匹配中清单不完整，按配置回显，避免输入框数值跳动
+    if (pending) return String(cardPrefs?.[key] ?? fallback ?? 0);
     const kind = key === "introDurationSec" ? "intro" : key === "chapterDurationSec" ? "chapter" : "outro";
     const own = cards?.items.filter((item) => item.kind === kind).map((item) => item.durationSec) ?? [];
     if (cards) {
@@ -526,12 +534,6 @@ export function MaterialStep(props: MaterialStepProps) {
       const first = own[0];
       return own.every((sec) => sec === first) ? String(first) : "";
     }
-    const fallback =
-      key === "introDurationSec"
-        ? cardDefaults?.introSec
-        : key === "chapterDurationSec"
-          ? cardDefaults?.chapterSec
-          : cardDefaults?.outroSec;
     return String(cardPrefs?.[key] ?? fallback ?? 0);
   }
 
@@ -542,22 +544,6 @@ export function MaterialStep(props: MaterialStepProps) {
     if (!Number.isFinite(parsed) || parsed < 0) return 0;
     return Math.min(15, Math.round(parsed * 10) / 10);
   }
-
-  const runtimePanel = (
-    <>
-      <StageList stages={task.stages.filter((stage) => MATERIAL_STAGE_IDS.includes(stage.id))} />
-
-      <LogPanel
-        logs={task.logs}
-        stages={MATERIAL_STAGE_IDS}
-        since={task.runStartedAt}
-        collapsible
-        expanded={layout.logOpen}
-        tall={layout.logOpen}
-      />
-    </>
-  );
-  const runtimeFirst = !manifest || layout.logOpen;
 
   return (
     <Panel
@@ -688,16 +674,20 @@ export function MaterialStep(props: MaterialStepProps) {
       </ConfigSection>
 
       <div className="panel-scroll">
-        {runtimeFirst && runtimePanel}
+        <StageList stages={task.stages.filter((stage) => MATERIAL_STAGE_IDS.includes(stage.id))} />
 
-        {layout.showResult && manifest ? (
+        <LogPanel
+          logs={task.logs}
+          stages={MATERIAL_STAGE_IDS}
+          since={task.runStartedAt}
+          collapsible
+          expanded={layout.logOpen}
+          tall={layout.logOpen}
+        />
+
+        {manifest ? (
           <>
-            {/*
-              版式与素材按成片播放顺序混排成一个网格。
-              早先版式单独占一块横条，和下面的素材对不上号 ——
-              用户看不出「第 3 段前」到底插在哪，也不知道卡片有几张进成片。
-              现在按时间线铺开：片头 → 第 1 段 → 第 2 段前的章节卡 → 第 2 段 → …
-            */}
+            {/* 按成片顺序铺开：片头 → 第 1 段 → 第 2 段前的章节卡 → … */}
             <div className="timeline-grid">
               {cards?.items
                 .filter((spec) => spec.kind === "intro")
@@ -718,12 +708,7 @@ export function MaterialStep(props: MaterialStepProps) {
                 );
                 return (
                   <Fragment key={item.paragraph}>
-                    {/*
-                      段落分隔条。
-                      3 列网格按行拍平后段落边界完全看不出来（片头 / 第 1 段 / 信息卡 /
-                      章节 / 第 2 段…排下来像一串同级卡片），
-                      每段前插一条通栏标题，把「这一段从哪开始」标出来。
-                    */}
+                    {/* 通栏标题标出段落边界 */}
                     <div className="timeline-para">
                       <span className="para-num">{item.paragraph}</span>
                       <span>{t("material.paragraph", { n: item.paragraph })}</span>
@@ -776,8 +761,6 @@ export function MaterialStep(props: MaterialStepProps) {
         ) : stepStage === "setup" ? (
           <p className="hint">{t("material.notMatched")}</p>
         ) : null}
-
-        {!runtimeFirst && runtimePanel}
 
         {note && <p className={`hint${note.bad ? " hint-warn" : ""}`}>{note.text}</p>}
         {failed && (

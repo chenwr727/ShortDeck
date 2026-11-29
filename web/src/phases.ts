@@ -73,6 +73,11 @@ export function materialDone(task: TaskState): boolean {
   return stageSettled(task, "material");
 }
 
+/** 配音是否做完：部分清单（partial）不算 */
+export function ttsDone(task: TaskState): boolean {
+  return stageSettled(task, "tts") && Boolean(task.audio) && !task.audio?.partial;
+}
+
 /** 版式是否已经做完；没开版式的任务同样算完成 */
 export function cardsDone(task: TaskState): boolean {
   return stageSettled(task, "cards");
@@ -96,7 +101,7 @@ export function derivePhase(task: TaskState | null): Phase | null {
       return "result";
     case "running":
       if (!scriptStagesDone(task)) return "script";
-      if (!task.audio) return "render";
+      if (!ttsDone(task)) return "render";
       if (!materialDone(task)) return "material";
       if (!cardsDone(task)) return "material";
       return "result";
@@ -126,7 +131,7 @@ export function doneThrough(task: TaskState | null): number {
   if (task.status === "awaiting_material" || task.status === "material_ready") {
     return task.status === "material_ready" ? indexOf("result") : indexOf("material");
   }
-  if (task.status === "running" && task.audio) {
+  if (task.status === "running" && ttsDone(task)) {
     if (!materialDone(task)) return indexOf("material");
     if (!cardsDone(task)) return indexOf("material");
     return indexOf("result");
@@ -161,7 +166,7 @@ export function reachedIndex(task: TaskState | null): number {
   if (task.status === "material_ready") return at("result");
   if (task.status === "running") {
     if (!scriptStagesDone(task)) return at("script");
-    if (!task.audio) return at("render");
+    if (!ttsDone(task)) return at("render");
     if (!materialDone(task)) return at("material");
     if (!cardsDone(task)) return at("material");
     return at("result");

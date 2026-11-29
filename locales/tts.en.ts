@@ -6,6 +6,7 @@ export const tts = {
   characters: "{n} characters",
   defaultEngine: "Default engine",
   engine: "Voice engine",
+  generating: "Synthesizing voiceover: {n} sections / {sec}s done — play them as they arrive",
   engineDoubao: "Doubao Seed-TTS",
   engineEdge: "Edge voices",
   hint: "Synthesizes voiceover sentence by sentence. Intermediates are saved to disk, so cache hits are reused.",

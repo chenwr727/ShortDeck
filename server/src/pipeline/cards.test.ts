@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { DEFAULTS, type AppConfig } from "../config.js";
 import type { Transcript } from "../types.js";
-import { buildCards, cardDefaults, cardPlan, MAX_CHAPTER_CARDS } from "./cards.js";
+import { buildCards, cardDefaults, cardPlan, cardPrefsSignature, MAX_CHAPTER_CARDS } from "./cards.js";
 
 const cfg = (patch: Record<string, string>): AppConfig => patch as unknown as AppConfig;
 
@@ -200,4 +200,13 @@ test("段落太少时只砍章节卡，片头片尾照旧", () => {
 test("默认配置下开箱就有片头与章节卡", () => {
   const plan = cardPlan(DEFAULTS, 6);
   assert.deepEqual(plan, { introSec: 1.6, chapterSec: 2, outroSec: 0 });
+});
+
+test("版式参数指纹随时长与配色变化", () => {
+  const base = cardPrefsSignature(null);
+  assert.equal(cardPrefsSignature({}), base);
+  assert.equal(cardPrefsSignature(undefined), base);
+  assert.equal(cardPrefsSignature({ introDurationSec: 1.6 }), cardPrefsSignature({ introDurationSec: 1.6 }));
+  assert.notEqual(cardPrefsSignature({ chapterDurationSec: 2 }), cardPrefsSignature({ chapterDurationSec: 3 }));
+  assert.notEqual(cardPrefsSignature({ accent: "#3b82f6" }), base);
 });

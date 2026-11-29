@@ -7,6 +7,8 @@ import { runTtsStage, transcriptFingerprint } from "../pipeline/tts.js";
 import { runMaterialStage, saveMaterialManifest, searchCandidates } from "../pipeline/material.js";
 import {
   cardFiles,
+  cardPrefsSignature,
+  cardTopicKey,
   ensureCardStill,
   nextAccent,
   buildCards,
@@ -36,6 +38,7 @@ import { loadLatestTask, saveTaskState } from "./store.js";
 import type {
   AudioManifest,
   CardKind,
+  CardManifest,
   CardPrefs,
   CardSpec,
   GenerateOptions,
@@ -156,10 +159,12 @@ export function nextResumeStep(state: TaskState): "match" | "cards" | "compose" 
     const s = status(id);
     return s !== undefined && s !== "done" && s !== "skipped";
   };
+  // 运行中的部分配音清单不是产物，否则「继续」会跳过 TTS 直接去匹配素材
+  const audio = state.audio?.partial ? null : state.audio;
 
-  if (todo("material") && state.transcript && state.audio) return "match";
+  if (todo("material") && state.transcript && audio) return "match";
   if (todo("cards") && state.material) return "cards";
-  if (state.material && state.transcript && state.audio) return "compose";
+  if (state.material && state.transcript && audio) return "compose";
   return "other";
 }
 
@@ -339,8 +344,8 @@ class TaskManager {
     return state;
   }
 
-  /** 匹配素材，force 会先作废旧清单与片段 */
-  matchMaterial(patch?: Partial<GenerateOptions>, force = false): TaskState {
+  /** 匹配素材，force 会先作废旧清单与片段；cardPrefs 是素材页选的版式参数 */
+  matchMaterial(patch?: Partial<GenerateOptions>, force = false, cardPrefs?: CardPrefs): TaskState {
     const state = this.requireState();
     const retrying = state.status === "failed" || state.status === "cancelled";
     if (state.status === "running" && !force) {
@@ -353,6 +358,7 @@ class TaskManager {
     if (!state.transcript || !state.audio) {
       throw userError("ttsIncomplete", 400);
     }
+    if (cardPrefs && Object.keys(cardPrefs).length > 0) this.mergeCardPrefs(state, cardPrefs);
 
     if (force) {
       this.controller?.abort();
@@ -362,10 +368,11 @@ class TaskManager {
       fs.rmSync(path.join(state.workspace, "clips"), { recursive: true, force: true });
       fs.rmSync(path.join(state.workspace, "subs"), { recursive: true, force: true });
       state.material = null;
+      state.cards = null;
       state.result = null;
       state.error = null;
       for (const stage of state.stages) {
-        if (stage.id === "material" || stage.id === "compose") {
+        if (stage.id === "material" || stage.id === "cards" || stage.id === "compose") {
           stage.status = "pending";
           stage.message = "";
           stage.startedAt = undefined;
@@ -404,6 +411,8 @@ class TaskManager {
       this.log(logText("materialSource", { source: state.options.materialSource }), "info", "material");
       this.log(logText("resolution", { w: state.options.width, h: state.options.height }), "info", "material");
     }
+
+    this.ensureCardsStage(state);
 
     const controller = new AbortController();
     this.controller = controller;
@@ -459,11 +468,21 @@ class TaskManager {
     }
 
     state.result = null;
-    state.cards = null;
+    // 参数没变就沿用逐段生成的卡片，避免再跑一次 AI 换掉用户刚看到的文案
+    const reuseCards =
+      Boolean(state.cards?.items.length) && state.cards?.prefsSignature === cardPrefsSignature(state.cardPrefs);
+    if (!reuseCards) state.cards = null;
     this.emit();
 
     /** 确认素材时顺带生成并确认版式，失败则本次不带卡片 */
     this.ensureCardsStage(state);
+    if (reuseCards && state.cards) {
+      this.markStage("cards", "done", undefined, { cards: state.cards.items.length });
+      this.setStatus("material_ready");
+      this.log(logText("bothConfirmed"), "info", "compose");
+      this.emit();
+      return state;
+    }
     if (state.transcript) {
       await this.buildAndConfirmCards();
       return state;
@@ -474,13 +493,7 @@ class TaskManager {
     return state;
   }
 
-  /**
-   * 按当前版式参数生成版式并直接标记为已确认。
-   *
-   * 合并步骤后，用户在素材页选好片头/章节/片尾时长就点「下一步」，
-   * 这里把那一步的选择落成实际清单，失败则退化成「本次不加卡片」，
-   * 不让用户因为版式问题卡在素材页。
-   */
+  /** 按当前参数生成版式并确认；失败则本次不带卡片，不挡成片 */
   private async buildAndConfirmCards(): Promise<void> {
     const state = this.requireState();
     if (!state.transcript) return;
@@ -710,8 +723,8 @@ class TaskManager {
      * （实测第 1 段和第 6 段都出了「黄仁勋」）。收进来传给后面的段，让它换角度。
      */
     const usedTopics: string[] = state.material.items
-      .map((item) => item.infoCard?.title)
-      .filter((title): title is string => Boolean(title));
+      .map((item) => (item.infoCard ? cardTopicKey(item.infoCard) : null))
+      .filter((topic): topic is string => Boolean(topic));
 
     const pending = options.overwrite
       ? paragraphs.length
@@ -738,7 +751,7 @@ class TaskManager {
         const card = await this.applyInfoCard(paragraph, undefined, usedTopics);
         if (card) {
           applied.push(paragraph);
-          usedTopics.push(card.title);
+          usedTopics.push(cardTopicKey(card));
           // 逐段留痕：配卡要串行调好几次模型，只报总数用户会以为卡住了
           this.log(
             logText("infoCardAdded", { n: paragraph, kind: card.compositionId, title: card.title }),
@@ -979,6 +992,7 @@ class TaskManager {
       }
     }
 
+    this.clearPartialAudio();
     this.setStatus("cancelled");
     this.log(logText("cancelled"), "warn");
     this.emit();
@@ -1082,6 +1096,8 @@ class TaskManager {
 
     // 老快照没有 cards 字段
     state.cards = state.cards ?? null;
+    // 上次退出时配音没跑完，部分清单不是可用产物，清掉让「继续」重跑 TTS
+    if (state.audio?.partial) state.audio = null;
 
     // 开关打开后，旧任务补一个版式阶段，可以在已有素材上补做
     if (state.material && !state.stages.some((stage) => stage.id === "cards")) {
@@ -1194,7 +1210,24 @@ class TaskManager {
     if (!ctx) return;
 
     try {
-      const manifest = await runTtsStage(ctx, transcript);
+      // 先挂一个空的部分清单，前端立刻知道「在跑、但还没有可试听段落」
+      if (this.state && this.owns(controller)) {
+        this.state.audio = {
+          engine: ctx.options.ttsEngine,
+          model: "",
+          paragraphs: [],
+          totalDuration: 0,
+          fingerprint: transcriptFingerprint(transcript),
+          partial: true,
+        };
+        this.emit();
+      }
+
+      const manifest = await runTtsStage(ctx, transcript, (partial) => {
+        if (!this.state || !this.owns(controller)) return;
+        this.state.audio = partial;
+        this.emit();
+      });
       if (!this.state || !this.owns(controller)) return;
       this.state.audio = manifest;
       this.log(logText("ttsDone", { n: manifest.paragraphs.length, sec: manifest.totalDuration.toFixed(1) }));
@@ -1202,10 +1235,18 @@ class TaskManager {
       this.log(logText("ttsReady"), "info", "material");
       this.emit();
     } catch (error) {
+      // 部分清单只在运行中有意义，失败与取消都不留残留，重试从磁盘缓存重新拼
+      this.clearPartialAudio();
       this.fail(error, controller);
     } finally {
       if (this.controller === controller) this.controller = null;
     }
+  }
+
+  /** 清掉运行中挂的部分配音清单；正式产物不受影响 */
+  private clearPartialAudio(): void {
+    const state = this.state;
+    if (state?.audio?.partial) state.audio = null;
   }
 
   /** 匹配素材 */
@@ -1214,23 +1255,40 @@ class TaskManager {
     if (!ctx) return;
 
     try {
-      /*
-       * 逐段推进：素材一下载好就补这一段的信息卡，然后把这一段推给前端。
-       * 早先是「整条素材跑完 → 再统一配卡」，用户要等 1 分多钟才看到第一段，
-       * 中途完全不知道里面在干什么。
-       */
+      // 逐段推进：每段素材连信息卡、版式卡一起推给前端
       const autoCards = this.state?.options.autoInfoCards !== false;
       const usedTopics: string[] = [];
       let carded = 0;
       let cardFailed = 0;
 
+      // 版式并行规划，清单到手后按段号逐张挂入
+      const cardCtx = this.makeCtx(controller, "cards");
+      const cardsPromise: Promise<CardManifest | null> = cardCtx
+        ? runCardsStage(cardCtx, transcript, audio, null, this.state?.cardPrefs).catch((error) => {
+            if (!this.owns(controller)) return null;
+            this.log(
+              logText("cardsFailed", { reason: error instanceof Error ? error.message : String(error) }),
+              "warn",
+              "cards",
+            );
+            return null;
+          })
+        : Promise.resolve(null);
+      let planned: CardManifest | null = null;
+
+      if (this.state) {
+        this.state.cards = {
+          items: [],
+          style: "",
+          signature: "",
+          prefsSignature: cardPrefsSignature(this.state.cardPrefs),
+        };
+      }
+
       const material = await runMaterialStage(ctx, transcript, audio, async (item) => {
         if (!this.state || !this.owns(controller)) return;
 
-        /*
-         * 每段都重新取 state：runMaterialStage 期间 state.material 还没赋值，
-         * 这里先把已完成的段挂成「进行中的清单」，前端才能边跑边显示。
-         */
+        // runMaterialStage 期间 state.material 还没赋值，先把已完成的段挂成进行中的清单
         const state = this.state;
         const partial: MaterialManifest = state.material ?? {
           source: state.options.materialSource,
@@ -1239,6 +1297,27 @@ class TaskManager {
         };
         const without = partial.items.filter((entry) => entry.paragraph !== item.paragraph);
         state.material = { ...partial, items: [...without, item].sort((a, b) => a.paragraph - b.paragraph) };
+        // 素材先露出来，不跟 AI 规划抢时间
+        this.emit();
+
+        if (!planned) planned = await cardsPromise;
+        if (planned && state.cards) {
+          let added = false;
+          const append = (match: (spec: CardSpec) => boolean) => {
+            const spec = planned?.items.find(match);
+            if (spec && !state.cards?.items.some((existing) => existing.id === spec.id)) {
+              state.cards?.items.push(spec);
+              added = true;
+            }
+          };
+          // 片头挂在第一段前面，章节卡挂在对应段落前面
+          if (item.paragraph === 1) append((spec) => spec.kind === "intro");
+          append((spec) => spec.kind === "chapter" && spec.paragraph === item.paragraph);
+          if (added) {
+            this.log(logText("sectionCardsReady", { n: item.paragraph }), "info", "cards");
+            this.emit();
+          }
+        }
 
         if (autoCards) {
           const total = transcript.paragraphs.length;
@@ -1247,7 +1326,7 @@ class TaskManager {
             const spec = await this.generateInfoCardFor(item, item.paragraph, total, accent, usedTopics);
             if (spec) {
               item.infoCard = spec;
-              usedTopics.push(spec.title);
+              usedTopics.push(cardTopicKey(spec));
               carded++;
               this.log(
                 logText("infoCardAdded", { n: item.paragraph, kind: spec.compositionId, title: spec.title }),
@@ -1274,8 +1353,31 @@ class TaskManager {
       });
 
       if (!this.state || !this.owns(controller)) return;
+      if (!planned) planned = await cardsPromise;
+      const state = this.state;
+      if (planned && state.cards) {
+        // 片尾收尾；顺带补上没走到回调的卡（例如段落被跳过）
+        state.cards.style = planned.style ?? "";
+        state.cards.signature = planned.signature ?? "";
+        state.cards.prefsSignature = planned.prefsSignature;
+        for (const spec of planned.items) {
+          if (!state.cards.items.some((existing) => existing.id === spec.id)) state.cards.items.push(spec);
+        }
+        this.markStage("cards", "done", undefined, { cards: state.cards.items.length });
+        this.log(
+          state.cards.items.length > 0
+            ? logText("cardsBuilt", { n: state.cards.items.length })
+            : logText("cardsConfirmedEmpty"),
+          "info",
+          "cards",
+        );
+      } else {
+        state.cards = null;
+        this.markStage("cards", "skipped", STAGE_TEXT.cardsFailed);
+      }
+
       // markStage 内部会 emit，先赋值再标阶段
-      this.state.material = material;
+      state.material = material;
       this.setStatus("awaiting_material");
       this.markStage("material", "done", undefined, { sections: material.items.length });
       this.log(logText("materialReady", { n: material.items.length }), "info", "material");

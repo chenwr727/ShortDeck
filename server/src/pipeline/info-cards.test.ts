@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   avatarChar,
   cardFingerprint,
+  cardTopicKey,
   cleanCardText,
   compareTimes,
   draftInfoToSpec,
@@ -341,6 +342,48 @@ test("对比卡标题不重复时原样保留", () => {
     3,
   );
   assert.equal(spec?.title, "两种反应");
+});
+
+test("兜底标题相同的对比卡，主题键按左右人名区分", () => {
+  const first = draftInfoToSpec(
+    {
+      template: "CompareCard",
+      title: "贝森特 vs 鲁比奥",
+      left: { name: "贝森特", stance: "立刻改口" },
+      right: { name: "鲁比奥", stance: "选择沉默" },
+    },
+    ACCENT,
+    5,
+    1,
+  );
+  const second = draftInfoToSpec(
+    {
+      template: "CompareCard",
+      title: "雇主 vs 员工",
+      left: { name: "雇主", stance: "纸作废" },
+      right: { name: "员工", stance: "能告" },
+    },
+    ACCENT,
+    5,
+    14,
+  );
+  assert.equal(first?.title, "两种反应");
+  assert.equal(second?.title, "两种反应");
+  assert.notEqual(cardTopicKey(first!), cardTopicKey(second!));
+  assert.equal(cardTopicKey(first!), "贝森特 vs 鲁比奥");
+  // 真正同一对立面仍能挡住重复
+  const duplicate = draftInfoToSpec(
+    {
+      template: "CompareCard",
+      title: "又一种说法",
+      left: { name: "贝森特", stance: "改口" },
+      right: { name: "鲁比奥", stance: "沉默" },
+    },
+    ACCENT,
+    5,
+    16,
+  );
+  assert.equal(cardTopicKey(duplicate!), cardTopicKey(first!));
 });
 
 /**

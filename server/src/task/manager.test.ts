@@ -13,7 +13,7 @@ import type { TaskState } from "../types.js";
 function makeState(overrides: {
   stages: Record<string, string>;
   hasTranscript?: boolean;
-  hasAudio?: boolean;
+  hasAudio?: boolean | "partial";
   hasMaterial?: boolean;
   /** 上一轮遗留的卡片，故意与阶段状态脱钩 */
   hasCards?: boolean;
@@ -45,7 +45,12 @@ function makeState(overrides: {
       })),
     logs: [],
     transcript: (overrides.hasTranscript ?? true) ? ({} as TaskState["transcript"]) : null,
-    audio: (overrides.hasAudio ?? true) ? ({} as TaskState["audio"]) : null,
+    audio:
+      overrides.hasAudio === false
+        ? null
+        : overrides.hasAudio === "partial"
+          ? ({ engine: "edge", model: "", paragraphs: [], totalDuration: 0, partial: true } as TaskState["audio"])
+          : ({} as TaskState["audio"]),
     material: (overrides.hasMaterial ?? true) ? ({} as TaskState["material"]) : null,
     cards: (overrides.hasCards ?? true) ? ({} as TaskState["cards"]) : null,
     cardPrefs: null,
@@ -59,6 +64,15 @@ function makeState(overrides: {
 test("素材匹配中断：即使有上一轮的卡片，也先回去补齐素材", () => {
   const state = makeState({ stages: { material: "failed", cards: "done", compose: "pending" }, hasCards: true });
   assert.equal(nextResumeStep(state), "match");
+});
+
+test("配音只生成了一部分：继续时先回去补完配音", () => {
+  const state = makeState({
+    stages: { tts: "failed", material: "pending", cards: "pending", compose: "pending" },
+    hasAudio: "partial",
+    hasMaterial: false,
+  });
+  assert.equal(nextResumeStep(state), "other");
 });
 
 test("素材被标成 skipped（取消后已收尾）：不重跑素材，接着做卡片", () => {

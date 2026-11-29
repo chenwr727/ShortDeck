@@ -273,12 +273,26 @@ export async function registerTaskRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
-  /** 匹配素材，force 表示强制重来 */
-  app.post<{ Body: { materialSource?: string; resolution?: string; autoInfoCards?: boolean; force?: boolean } }>(
+  /** 匹配素材，force 表示强制重来；cardPrefs 让卡片按当前版式参数逐段生成 */
+  app.post<{
+    Body: {
+      materialSource?: string;
+      resolution?: string;
+      autoInfoCards?: boolean;
+      force?: boolean;
+      cardPrefs?: CardPrefs;
+    };
+  }>(
     "/api/task/material/match",
     async (req, reply) => {
       try {
-        return { state: taskManager.matchMaterial(parseMaterialPatch(req.body ?? {}), req.body?.force === true) };
+        return {
+          state: taskManager.matchMaterial(
+            parseMaterialPatch(req.body ?? {}),
+            req.body?.force === true,
+            req.body?.cardPrefs,
+          ),
+        };
       } catch (error) {
         return fail(reply, error);
       }

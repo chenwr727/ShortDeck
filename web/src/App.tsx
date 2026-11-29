@@ -560,6 +560,7 @@ export default function App() {
           resolution: renderForm.resolution,
           autoInfoCards: renderForm.autoInfoCards !== false,
           force,
+          cardPrefs,
         }),
       );
       setFollowing(true);

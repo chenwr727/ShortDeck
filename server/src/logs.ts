@@ -43,6 +43,7 @@ export const LOG_TEXT = {
     en: "Footage confirmed. Open Final cut, set subtitles and BGM, then render.",
   },
   sectionReady: { zh: "第 {n} 段就绪", en: "Section {n} ready" },
+  sectionCardsReady: { zh: "第 {n} 段的版式卡就绪", en: "Cards for section {n} ready" },
   clipReplaced: {
     zh: "第 {n} 段换成新素材：{label}",
     en: "Section {n} switched to new footage: {label}",

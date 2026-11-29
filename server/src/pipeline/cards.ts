@@ -262,6 +262,13 @@ export function cardSignature(transcript: Transcript, width: number, height: num
   return `${transcriptFingerprint(transcript)}|${width}x${height}`;
 }
 
+/** 版式参数指纹：素材匹配时生成的卡片据此判断到确认时是否仍然有效 */
+export function cardPrefsSignature(prefs?: CardPrefs | null): string {
+  const json = JSON.stringify(prefs ?? null);
+  // 空对象与「没选过」等价：前端回传的空 prefs 不应让刚生成的卡片作废
+  return json === "{}" ? "null" : json;
+}
+
 function normalizeSpec(spec: CardSpec, cfg: AppConfig, width: number, height: number, fps: number): CardSpec {
   const palette = cardAccentPalette(cfg);
   const normalized: CardSpec = {
@@ -532,6 +539,12 @@ export function draftInfoToSpec(
   }
 
   return null;
+}
+
+/** 跨段去重的主题键：对比卡按双方人名，避免兜底标题「两种反应」相互撞车 */
+export function cardTopicKey(spec: CardSpec): string {
+  if (spec.compare) return `${spec.compare.left.name} vs ${spec.compare.right.name}`;
+  return spec.title;
 }
 
 interface DraftChapters {
@@ -815,6 +828,7 @@ export async function runCardsStage(
 
   const plan = cardPlan(cfg, paragraphs, prefs ?? {});
   const fallback = fallbackManifest(cfg, transcript, width, height, fps, prefs);
+  fallback.prefsSignature = cardPrefsSignature(prefs);
   if (plan.introSec === 0 && plan.chapterSec === 0 && plan.outroSec === 0) {
     ctx.log(logText("noCardTypes"), "warn");
     return fallback;
@@ -943,7 +957,12 @@ export async function runCardsStage(
     ctx.log(`  ${where}：${item.title}（${item.durationSec}s · ${item.compositionId}）`);
   }
 
-  return { items, style, signature: cardSignature(transcript, width, height) };
+  return {
+    items,
+    style,
+    signature: cardSignature(transcript, width, height),
+    prefsSignature: cardPrefsSignature(prefs),
+  };
 }
 
 export async function rewriteCardTitle(
@@ -1243,8 +1262,9 @@ export async function generateInfoCardForParagraph(
   }
 
   // 一键配置时，同一主题已经出现在别的段落就别再出一张 —— 两张同名卡比没有更难看
-  if (usedTopics && usedTopics.length > 0 && usedTopics.includes(spec.title)) {
-    ctx.log(logText("titleUsed", { n: paragraph, title: spec.title }), "warn");
+  const topic = cardTopicKey(spec);
+  if (usedTopics && usedTopics.length > 0 && usedTopics.includes(topic)) {
+    ctx.log(logText("titleUsed", { n: paragraph, title: topic }), "warn");
     return null;
   }
 

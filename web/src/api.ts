@@ -323,7 +323,13 @@ export async function rewriteCard(id: string, mode: "text" | "accent"): Promise<
 
 /** 分辨率一起传，检索才按新画幅筛选 */
 export async function matchMaterial(
-  patch: { materialSource?: string; resolution?: string; autoInfoCards?: boolean; force?: boolean } = {},
+  patch: {
+    materialSource?: string;
+    resolution?: string;
+    autoInfoCards?: boolean;
+    force?: boolean;
+    cardPrefs?: CardPrefs;
+  } = {},
 ): Promise<TaskState> {
   const data = await request<{ state: TaskState }>(
     "/task/material/match",

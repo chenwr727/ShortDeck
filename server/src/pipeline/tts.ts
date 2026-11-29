@@ -78,8 +78,12 @@ export function audioMatchesTranscript(audio: AudioManifest, transcript: Transcr
   return audio.fingerprint === transcriptFingerprint(transcript);
 }
 
-/** 按 (段, 对话, 句) 合成 i_j_k 音频，已存在则复用 */
-export async function runTtsStage(ctx: TaskContext, transcript: Transcript): Promise<AudioManifest> {
+/** 按 (段, 对话, 句) 合成 i_j_k 音频，已存在则复用；每段完成回调一次部分清单 */
+export async function runTtsStage(
+  ctx: TaskContext,
+  transcript: Transcript,
+  onParagraph?: (manifest: AudioManifest) => void | Promise<void>,
+): Promise<AudioManifest> {
   const manifestFile = path.join(ctx.workspace, MANIFEST);
   if (fs.existsSync(manifestFile)) {
     const cached = JSON.parse(fs.readFileSync(manifestFile, "utf-8")) as AudioManifest;
@@ -176,6 +180,22 @@ export async function runTtsStage(ctx: TaskContext, transcript: Transcript): Pro
 
     paragraphs.push({ index: pi + 1, duration: paragraphDuration, dialogues });
     totalDuration += paragraphDuration;
+
+    if (onParagraph) {
+      try {
+        await onParagraph({
+          engine: ctx.options.ttsEngine,
+          model: engine.model,
+          // 复制段落数组：后面还会往原数组 push，直接传引用会让已发出的快照跟着变
+          paragraphs: [...paragraphs],
+          totalDuration,
+          fingerprint: transcriptFingerprint(transcript),
+          partial: true,
+        });
+      } catch {
+        // 进度通知归进度通知，合成失败另走主流程
+      }
+    }
   }
 
   const manifest: AudioManifest = {

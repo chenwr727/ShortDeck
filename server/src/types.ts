@@ -141,6 +141,8 @@ export interface AudioManifest {
   totalDuration: number;
   /** 台词指纹，改动后旧清单不可复用 */
   fingerprint?: string;
+  /** 合成途中推送的部分清单；只有跑完落盘的才算正式产物 */
+  partial?: boolean;
 }
 
 export interface MaterialInfo {
@@ -295,6 +297,8 @@ export interface CardManifest {
   signature?: string;
   /** AI 给的风格说明，仅用于展示 */
   style?: string;
+  /** 生成时用的版式参数指纹：素材页改了时长/配色，确认时据此重建 */
+  prefsSignature?: string;
 }
 
 /**

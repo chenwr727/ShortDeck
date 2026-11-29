@@ -1635,6 +1635,11 @@ body.electron.mac .tb-inner {
   font-size: var(--aisv-font-size-xs);
 }
 
+/* .speaker 的 padding-top 是剧本页给 textarea 用的，试听行里清掉 */
+.audio-line .speaker {
+  padding-top: 0;
+}
+
 .audio-text {
   color: var(--aisv-label-primary);
   line-height: 1.5;

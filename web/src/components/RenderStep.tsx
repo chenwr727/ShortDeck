@@ -82,11 +82,13 @@ function AudioBoard({ manifest }: { manifest: AudioManifest }) {
       <audio ref={audioRef} preload="none" hidden />
       <div className="audio-board-head">
         <span>
-          {t("tts.total", {
-            sec: manifest.totalDuration.toFixed(1),
-            n: manifest.paragraphs.length,
-            model: manifest.model,
-          })}
+          {manifest.partial
+            ? t("tts.generating", { n: manifest.paragraphs.length, sec: manifest.totalDuration.toFixed(1) })
+            : t("tts.total", {
+                sec: manifest.totalDuration.toFixed(1),
+                n: manifest.paragraphs.length,
+                model: manifest.model,
+              })}
         </span>
         {playingKey && (
           <button className="play-btn" type="button" onClick={stop}>
@@ -211,7 +213,8 @@ export function RenderStep(props: RenderStepProps) {
           tall={layout.logOpen}
         />
 
-        {showAudio && layout.showResult && task.audio && <AudioBoard manifest={task.audio} />}
+        {/* 运行中也要露出台词供试听，不能等 showResult */}
+        {showAudio && task.audio && task.audio.paragraphs.length > 0 && <AudioBoard manifest={task.audio} />}
 
         {failed && (
           <div className="alert">
@@ -250,8 +253,8 @@ export function RenderStep(props: RenderStepProps) {
             {t("tts.start")}
           </button>
         )}
-        {/* 有配音且不在跑就能进下一步 */}
-        {showAudio && task.audio && !running && !failed && (
+        {/* 有正式配音（不是运行中的部分清单）且不在跑就能进下一步 */}
+        {showAudio && task.audio && !task.audio.partial && !running && !failed && (
           <button className="primary" type="button" onClick={onNext} disabled={busy}>
             {t("tts.nextMaterial")}
           </button>

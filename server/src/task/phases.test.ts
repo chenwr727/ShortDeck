@@ -14,12 +14,13 @@ import { test } from "node:test";
  * 跨包引用会让 server 用另一套规则重编 web 源码（要求 .js 扩展名）而报错。
  * 所以只按运行时行为验证纯函数。
  */
-const { derivePhase, materialDone, reachedIndex } = (await import(
+const { derivePhase, materialDone, reachedIndex, ttsDone } = (await import(
   new URL("../../../web/src/phases.ts", import.meta.url).href
 )) as {
   derivePhase: (task: unknown) => string | null;
   materialDone: (task: unknown) => boolean;
   reachedIndex: (task: unknown) => number;
+  ttsDone: (task: unknown) => boolean;
 };
 
 type Fake = Record<string, unknown>;
@@ -29,7 +30,7 @@ function makeState(overrides: {
   stages?: Record<string, string>;
   hasMaterial?: boolean;
   hasCards?: boolean;
-  hasAudio?: boolean;
+  hasAudio?: boolean | "partial";
 }): Fake {
   const order = ["fetch", "write", "rewrite", "split", "tts", "material", "cards", "compose"];
   const statuses = overrides.stages ?? {};
@@ -44,7 +45,12 @@ function makeState(overrides: {
       .map((id) => ({ id, label: id, status: statuses[id] ?? "done", message: "" })),
     logs: [],
     transcript: {},
-    audio: overrides.hasAudio === false ? null : {},
+    audio:
+      overrides.hasAudio === false
+        ? null
+        : overrides.hasAudio === "partial"
+          ? { partial: true, paragraphs: [] }
+          : {},
     material: overrides.hasMaterial === false ? null : {},
     cards: overrides.hasCards === false ? null : {},
     cardPrefs: null,
@@ -121,4 +127,27 @@ test("步骤条最远位置：重新匹配时不把成片预览点亮", () => {
   });
   // 5 步里 material 是 index 3，result 是 index 4
   assert.equal(reachedIndex(state), 3);
+});
+
+test("配音生成中：部分清单不算完成，仍停在配音页", () => {
+  const state = makeState({
+    status: "running",
+    stages: { tts: "running", material: "pending", cards: "pending", compose: "pending" },
+    hasAudio: "partial",
+    hasMaterial: false,
+  });
+  assert.equal(ttsDone(state), false);
+  assert.equal(derivePhase(state), "render");
+  assert.equal(reachedIndex(state), 2);
+});
+
+test("配音跑完（清单无 partial 标记）才继续到素材页", () => {
+  const state = makeState({
+    status: "running",
+    stages: { tts: "done", material: "pending", cards: "pending", compose: "pending" },
+    hasAudio: true,
+    hasMaterial: false,
+  });
+  assert.equal(ttsDone(state), true);
+  assert.equal(derivePhase(state), "material");
 });
