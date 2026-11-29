@@ -282,22 +282,19 @@ export async function registerTaskRoutes(app: FastifyInstance): Promise<void> {
       force?: boolean;
       cardPrefs?: CardPrefs;
     };
-  }>(
-    "/api/task/material/match",
-    async (req, reply) => {
-      try {
-        return {
-          state: taskManager.matchMaterial(
-            parseMaterialPatch(req.body ?? {}),
-            req.body?.force === true,
-            req.body?.cardPrefs,
-          ),
-        };
-      } catch (error) {
-        return fail(reply, error);
-      }
-    },
-  );
+  }>("/api/task/material/match", async (req, reply) => {
+    try {
+      return {
+        state: taskManager.matchMaterial(
+          parseMaterialPatch(req.body ?? {}),
+          req.body?.force === true,
+          req.body?.cardPrefs,
+        ),
+      };
+    } catch (error) {
+      return fail(reply, error);
+    }
+  });
 
   /** 确认素材；cardPrefs 是素材页里选的片头/章节/片尾参数，一并落到版式清单 */
   app.post<{ Body: { items?: MaterialReplacement[]; resolution?: string; cardPrefs?: CardPrefs } }>(

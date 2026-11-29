@@ -46,11 +46,7 @@ function makeState(overrides: {
     logs: [],
     transcript: {},
     audio:
-      overrides.hasAudio === false
-        ? null
-        : overrides.hasAudio === "partial"
-          ? { partial: true, paragraphs: [] }
-          : {},
+      overrides.hasAudio === false ? null : overrides.hasAudio === "partial" ? { partial: true, paragraphs: [] } : {},
     material: overrides.hasMaterial === false ? null : {},
     cards: overrides.hasCards === false ? null : {},
     cardPrefs: null,

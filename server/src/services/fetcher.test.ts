@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canonicalizeUrl, charsetFrom, dedupeParagraphs, detectAntiBot, extractArticle, isSubstantial } from "./fetcher.js";
+import {
+  canonicalizeUrl,
+  charsetFrom,
+  dedupeParagraphs,
+  detectAntiBot,
+  extractArticle,
+  isSubstantial,
+} from "./fetcher.js";
 
 const PARAGRAPHS = Array.from(
   { length: 10 },
@@ -31,7 +38,8 @@ test("从页面里挑出正文并丢掉导航、评论与页脚", () => {
 test("微信公众号 section/span 排版的正文不会漏掉", () => {
   const sections = Array.from(
     { length: 12 },
-    (_, i) => `<section style="text-align: left;"><span>第 ${i + 1} 节讲的是后 AI 时代的人类价值问题，这段内容只在 section 里出现，必须被抓到。</span></section>`,
+    (_, i) =>
+      `<section style="text-align: left;"><span>第 ${i + 1} 节讲的是后 AI 时代的人类价值问题，这段内容只在 section 里出现，必须被抓到。</span></section>`,
   ).join("");
   const html = `<html><head><meta property="og:title" content="测试微信文章"></head><body>
   <div id="js_content"><p>（全文约1000字）</p>${sections}</div>
@@ -62,10 +70,7 @@ test("正文质量门槛", () => {
 });
 
 test("36kr 裸域名改走 www，避开安全检测页", () => {
-  assert.equal(
-    canonicalizeUrl("https://36kr.com/p/3286128054051718"),
-    "https://www.36kr.com/p/3286128054051718",
-  );
+  assert.equal(canonicalizeUrl("https://36kr.com/p/3286128054051718"), "https://www.36kr.com/p/3286128054051718");
   assert.equal(
     canonicalizeUrl("https://36kr.com/p/3286128054051718?f=rss"),
     "https://www.36kr.com/p/3286128054051718?f=rss",
