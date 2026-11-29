@@ -156,6 +156,10 @@ export const ERRORS = {
     zh: "素材下载超时（{sec}s 无数据）：{key}",
     en: "Clip download timed out ({sec}s without data): {key}",
   },
+  clipDownloadTotalTimeout: {
+    zh: "素材下载超时（{sec}s 未传完）：{key}",
+    en: "Clip download timed out ({sec}s incomplete): {key}",
+  },
   probeFailed: {
     zh: "素材文件无法解析：{file}",
     en: "Can't read the clip file: {file}",

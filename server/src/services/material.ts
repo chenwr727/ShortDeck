@@ -332,8 +332,24 @@ function pruneCache(keep: string): void {
   }
 }
 
+/** 连上后多久没有数据算挂起 */
+const DEFAULT_IDLE_TIMEOUT_MS = 15_000;
+/** 整段下载最长耗时；素材站偶尔挂起连接，不让单段拖满几分钟 */
+const DEFAULT_TOTAL_TIMEOUT_MS = 90_000;
+
+export interface DownloadMaterialOptions {
+  idleTimeoutMs?: number;
+  totalTimeoutMs?: number;
+}
+
 /** 下载到 cache/videos，按 URL 哈希命名，已存在则复用 */
-export async function downloadMaterial(url: string, signal: AbortSignal, idleTimeoutMs = 30_000): Promise<string> {
+export async function downloadMaterial(
+  url: string,
+  signal: AbortSignal,
+  options: DownloadMaterialOptions = {},
+): Promise<string> {
+  const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+  const totalTimeoutMs = options.totalTimeoutMs ?? DEFAULT_TOTAL_TIMEOUT_MS;
   const dir = ensureDir(path.join(cacheDir(), "videos"));
   const key = url.split("?")[0] ?? url;
   const hash = createHash("md5").update(key).digest("hex");
@@ -353,22 +369,24 @@ export async function downloadMaterial(url: string, signal: AbortSignal, idleTim
   const stopOnCancel = () => controller.abort();
   signal.addEventListener("abort", stopOnCancel, { once: true });
 
-  // 素材站可能挂起连接，仅靠总超时会让任务卡死
+  // 两条独立看门狗：连上后长时间没数据 → idle；传得太慢、整体超时 → total
   let idleTimer: NodeJS.Timeout | undefined;
-  let idle = false;
+  let reason: "idle" | "total" | null = null;
   const resetIdle = () => {
     if (idleTimer) clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
-      idle = true;
+      reason = "idle";
       controller.abort();
     }, idleTimeoutMs);
   };
 
   resetIdle();
+  const totalTimer = setTimeout(() => {
+    reason = "total";
+    controller.abort();
+  }, totalTimeoutMs);
   try {
-    const res = await fetch(url, {
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(300_000)]),
-    });
+    const res = await fetch(url, { signal: controller.signal });
     if (!res.ok || !res.body) throw userError("clipDownloadFailed", 500, { status: res.status });
 
     const stream = Readable.fromWeb(res.body as unknown as WebReadableStream);
@@ -384,9 +402,16 @@ export async function downloadMaterial(url: string, signal: AbortSignal, idleTim
     return file;
   } catch (error) {
     fs.rmSync(temp, { force: true });
-    if (idle) throw userError("clipDownloadTimeout", 500, { sec: idleTimeoutMs / 1000, key: key.slice(0, 80) }, error);
+    const keyHead = key.slice(0, 80);
+    if (reason === "idle") {
+      throw userError("clipDownloadTimeout", 500, { sec: idleTimeoutMs / 1000, key: keyHead }, error);
+    }
+    if (reason === "total") {
+      throw userError("clipDownloadTotalTimeout", 500, { sec: totalTimeoutMs / 1000, key: keyHead }, error);
+    }
     throw error;
   } finally {
+    clearTimeout(totalTimer);
     if (idleTimer) clearTimeout(idleTimer);
     signal.removeEventListener("abort", stopOnCancel);
   }
