@@ -1,4 +1,10 @@
 #!/bin/sh
 # 真正的逻辑在 scripts/pre-push.mjs：POSIX sh 在 Windows 上不稳（fork 报 errno 13），
 # 这里只把控制权交给 Node。
-exec node "$(dirname "$0")/../scripts/pre-push.mjs" "$@"
+#
+# 路径用参数扩展拼，不能用 $(dirname "$0")：命令替换要 fork 子 shell，安全软件
+# 拦掉 fork 后 dirname 起不来、展开成空，就变成 /../scripts/pre-push.mjs。
+dir=${0%/*}
+# $0 不带斜杠时 ${0%/*} 原样返回，退回 cwd（git 执行 hook 时就是仓库根）
+[ "$dir" = "$0" ] && dir=.
+exec node "$dir/../scripts/pre-push.mjs" "$@"
