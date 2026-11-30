@@ -1,5 +1,13 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { applyInfoCard, cardStillUrl, clearInfoCard, materialPreviewUrl, rewriteCard, searchMaterial } from "../api";
+import {
+  applyInfoCard,
+  cardStillUrl,
+  clearInfoCard,
+  materialPreviewUrl,
+  replaceMaterial,
+  rewriteCard,
+  searchMaterial,
+} from "../api";
 import { useT } from "../i18n";
 import { MATERIAL_STAGE_IDS } from "../phases";
 import type { CardPrefs, CardSpec, MaterialInfo, MaterialItem, MaterialManifest, Meta, TaskState } from "../types";
@@ -219,16 +227,19 @@ interface MaterialTileProps {
   item: MaterialItem;
   candidate?: MaterialInfo;
   manifest: MaterialManifest;
-  awaiting: boolean;
+  /** 待确认或已完成，两种状态都能换素材 */
+  editable: boolean;
   locked: boolean;
+  /** 正在检索 / 正在替换的段号，0 表示空闲 */
   searching: number;
+  replacing: number;
   cardBusy: { paragraph: number; action: "apply" | "clear" } | null;
   panel: { paragraph: number; list: MaterialInfo[] } | null;
   onFindMore: (item: MaterialItem) => Promise<void>;
   onToInfoCard: (paragraph: number, template?: string) => Promise<void>;
   onDropInfoCard: (paragraph: number) => Promise<void>;
   onUndo: (paragraph: number) => void;
-  onPick: (item: MaterialItem, entry: MaterialInfo) => void;
+  onPick: (item: MaterialItem, entry: MaterialInfo) => Promise<void>;
 }
 
 /**
@@ -239,7 +250,7 @@ interface MaterialTileProps {
  */
 function MaterialTile(props: MaterialTileProps) {
   const t = useT();
-  const { item, candidate, manifest, awaiting, locked, searching, cardBusy, panel } = props;
+  const { item, candidate, manifest, editable, locked, searching, replacing, cardBusy, panel } = props;
   const preview = candidate ? candidate.url : materialPreviewUrl(item.paragraph, item.url);
   const info = candidate ?? item;
   // 按素材自身画幅决定框型：竖屏素材用 9:16，横屏用 16:9，不裁画面
@@ -268,21 +279,21 @@ function MaterialTile(props: MaterialTileProps) {
           <div className="material-meta">
             {info.duration}s · {info.width}×{info.height} · {manifest.source}
           </div>
-          {/*
-          按钮不跟着信息卡一起消失：信息卡默认开启，几乎每段都有卡，
-          早先把「换一个」放在 !item.infoCard 里面，等于素材按钮全体失踪。
-          「换一个」换的是底下的实拍素材，有卡时同样需要。
-        */}
-          {awaiting && (
+          {/* 换的是底下的实拍，有信息卡时同样需要，所以不看 item.infoCard */}
+          {editable && (
             <div className="material-actions">
               <button
                 className="secondary"
                 type="button"
-                disabled={locked || searching === item.paragraph}
+                disabled={locked || searching === item.paragraph || replacing === item.paragraph}
                 onClick={() => void props.onFindMore(item)}
                 title={item.infoCard ? t("material.changeClipTitle") : t("material.changeClip")}
               >
-                {searching === item.paragraph ? t("common.searching") : t("material.changeOne")}
+                {searching === item.paragraph
+                  ? t("common.searching")
+                  : replacing === item.paragraph
+                    ? t("common.processing")
+                    : t("material.changeOne")}
               </button>
               {!item.infoCard && (
                 <button
@@ -319,7 +330,7 @@ function MaterialTile(props: MaterialTileProps) {
                 type="button"
                 key={entry.url}
                 disabled={locked}
-                onClick={() => props.onPick(item, entry)}
+                onClick={() => void props.onPick(item, entry)}
                 title={entry.tags || `#${entry.id}`}
               >
                 {entry.imageUrl ? (
@@ -411,13 +422,15 @@ export function MaterialStep(props: MaterialStepProps) {
 
   const [panel, setPanel] = useState<{ paragraph: number; list: MaterialInfo[] } | null>(null);
   const [searching, setSearching] = useState(0);
+  /** 正在就地替换的段号 */
+  const [replacing, setReplacing] = useState(0);
   const [note, setNote] = useState<{ text: string; bad?: boolean } | null>(null);
   /** 正在生成或撤销信息卡的段号与动作，null 表示空闲 */
   const [cardBusy, setCardBusy] = useState<{ paragraph: number; action: "apply" | "clear" } | null>(null);
   /** 正在换文案的版式卡 id，空串表示空闲 */
   const [swapping, setSwapping] = useState("");
 
-  const locked = busy || searching !== 0 || cardBusy !== null || swapping !== "";
+  const locked = busy || searching !== 0 || replacing !== 0 || cardBusy !== null || swapping !== "";
 
   const actionsLocked = locked || pending;
 
@@ -499,10 +512,25 @@ export function MaterialStep(props: MaterialStepProps) {
     }
   }
 
-  function pick(item: MaterialItem, candidate: MaterialInfo) {
-    onPickedChange({ ...picked, [item.paragraph]: candidate });
+  /** 待确认态只记本地、等「下一步」统一提交；完成态没有那个入口，就地落库 */
+  async function pick(item: MaterialItem, candidate: MaterialInfo) {
     setPanel(null);
-    setNote({ text: t("material.newClip", { n: item.paragraph }) });
+    if (awaiting) {
+      onPickedChange({ ...picked, [item.paragraph]: candidate });
+      setNote({ text: t("material.newClip", { n: item.paragraph }) });
+      return;
+    }
+
+    setReplacing(item.paragraph);
+    setNote(null);
+    try {
+      onStateChange(await replaceMaterial(item.paragraph, candidate));
+      if (mountedRef.current) setNote({ text: t("material.clipReplaced", { n: item.paragraph }) });
+    } catch (e) {
+      if (mountedRef.current) setNote({ text: e instanceof Error ? e.message : String(e), bad: true });
+    } finally {
+      if (mountedRef.current) setReplacing(0);
+    }
   }
 
   function undo(paragraph: number) {
@@ -730,9 +758,10 @@ export function MaterialStep(props: MaterialStepProps) {
                       item={item}
                       candidate={picked[item.paragraph]}
                       manifest={manifest}
-                      awaiting={awaiting}
+                      editable={editable}
                       locked={actionsLocked}
                       searching={searching}
+                      replacing={replacing}
                       cardBusy={cardBusy}
                       panel={panel}
                       onFindMore={findMore}

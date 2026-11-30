@@ -896,8 +896,12 @@ class TaskManager {
 
   async searchMaterial(paragraph: number, terms?: string[]): Promise<MaterialInfo[]> {
     const state = this.requireState();
-    if ((state.status !== "awaiting_material" && state.status !== "material_ready") || !state.material) {
-      throw userError("notAwaitingMaterial", 400);
+    // 完成态也允许检索，落地走 replaceMaterial
+    if (
+      (state.status !== "awaiting_material" && state.status !== "material_ready" && state.status !== "completed") ||
+      !state.material
+    ) {
+      throw userError("notEditableState", 400);
     }
     const current = state.material.items.find((item) => item.paragraph === paragraph);
     if (!current) throw userError("noMaterialForParagraph", 400, { n: paragraph });
@@ -917,6 +921,38 @@ class TaskManager {
     } finally {
       if (this.controller === controller) this.controller = null;
     }
+  }
+
+  /** 只换一段实拍，就地生效；卡片与其余段落不动 */
+  async replaceMaterial(paragraph: number, candidate: MaterialInfo): Promise<TaskState> {
+    const state = this.requireState();
+    if (
+      (state.status !== "awaiting_material" && state.status !== "material_ready" && state.status !== "completed") ||
+      !state.material
+    ) {
+      throw userError("notEditableState", 400);
+    }
+    if (!state.material.items.some((item) => item.paragraph === paragraph)) {
+      throw userError("noMaterialForParagraph", 400, { n: paragraph });
+    }
+    if (typeof candidate?.url !== "string" || candidate.url.length === 0) throw userError("badMaterialUrl", 400);
+
+    const controller = new AbortController();
+    this.controller = controller;
+    let changed: number[];
+    try {
+      changed = await this.applyMaterialChanges([{ ...candidate, paragraph }], controller.signal);
+    } catch (error) {
+      if (error instanceof TaskError) throw error;
+      throw userError("replaceFailed", 500, { reason: reasonOf(error) });
+    } finally {
+      if (this.controller === controller) this.controller = null;
+    }
+
+    // 没换成就别动成片：同 URL 时 applyMaterialChanges 什么都不做
+    if (changed.length > 0) this.invalidateResult(state);
+    this.emit();
+    return state;
   }
 
   /** 沿用工作目录，从缺失的位置接着跑 */
@@ -1402,8 +1438,8 @@ class TaskManager {
     }
   }
 
-  /** 下载选定的替换素材并写回清单 */
-  private async applyMaterialChanges(next: MaterialReplacement[], signal: AbortSignal): Promise<void> {
+  /** 下载选定的替换素材并写回清单，返回真正换掉的段落 */
+  private async applyMaterialChanges(next: MaterialReplacement[], signal: AbortSignal): Promise<number[]> {
     const state = this.requireState();
     const manifest = state.material;
     if (!manifest) throw userError("emptyMaterial", 400);
@@ -1437,12 +1473,13 @@ class TaskManager {
       this.log(logText("clipReplaced", { n: paragraph, label: updated.tags || updated.id }), "info", "material");
     }
 
-    if (changed.length === 0) return;
+    if (changed.length === 0) return changed;
 
     manifest.items = manifest.items.map((item) => byParagraph.get(item.paragraph) ?? item);
     saveMaterialManifest(state.workspace, manifest);
     this.invalidateClips(state, changed);
     this.emit();
+    return changed;
   }
 
   private cardStagePresent(state: TaskState): boolean {

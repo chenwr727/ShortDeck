@@ -13,6 +13,7 @@ export const error = {
   infoCardClear: "Failed to remove info card",
   match: "Failed to match footage",
   materialConfirm: "Failed to confirm footage",
+  materialReplace: "Failed to replace the clip",
   promptsRead: "Failed to read prompts",
   promptsReset: "Failed to restore defaults",
   promptsSave: "Failed to save prompts",

@@ -10,6 +10,7 @@ import { mimeOf, sendFileWithRange } from "./send.js";
 import type {
   CardPrefs,
   GenerateOptions,
+  MaterialInfo,
   MaterialSource,
   PromptSource,
   RawTranscript,
@@ -322,6 +323,21 @@ export async function registerTaskRoutes(app: FastifyInstance): Promise<void> {
       return fail(reply, error);
     }
   });
+
+  /** 只换一段实拍素材，就地生效；不像确认素材那样重跑版式 */
+  app.post<{ Body: { paragraph?: number; candidate?: MaterialInfo } }>(
+    "/api/task/material/replace",
+    async (req, reply) => {
+      try {
+        const paragraph = Number(req.body?.paragraph);
+        if (!Number.isFinite(paragraph) || paragraph <= 0) throw userError("badParagraph", 400);
+        const state = await taskManager.replaceMaterial(paragraph, req.body?.candidate as MaterialInfo);
+        return { state };
+      } catch (error) {
+        return fail(reply, error);
+      }
+    },
+  );
 
   /** 把某段的画面换成信息卡；template 指定时按该模板生成，否则让模型挑 */
   app.post<{ Body: { paragraph?: number; template?: string } }>("/api/task/material/info-card", async (req, reply) => {

@@ -130,6 +130,7 @@ export const ERRORS = {
     zh: "更换素材失败：{reason}",
     en: "Failed to replace the clip: {reason}",
   },
+  badMaterialUrl: { zh: "候选素材缺少下载地址", en: "The candidate clip has no download URL" },
   searchCancelled: { zh: "检索已取消", en: "Search cancelled" },
   searchFailed: {
     zh: "检索候选失败：{reason}",

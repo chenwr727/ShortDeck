@@ -20,6 +20,7 @@ export const material = {
   chapterCard: "章节卡「{title}」",
   chapterHint: "章节卡时长，0 = 不出章节卡",
   clipLabel: "素材",
+  clipReplaced: "第 {n} 段已换成新素材，旧成片已作废，按「下一步」重新出片即可。",
   clearCard: "取消信息卡",
   config: "生成配置",
   durations: "片头 / 章节 / 片尾（秒）",

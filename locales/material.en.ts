@@ -23,6 +23,7 @@ export const material = {
   chapterCard: "Chapter card “{title}”",
   chapterHint: "Chapter card duration, 0 = no chapter cards",
   clipLabel: "Clip",
+  clipReplaced: "Section {n} now uses a new clip. The old final cut is discarded — hit Next to render again.",
   clearCard: "Remove info card",
   config: "Generation setup",
   durations: "Intro / chapters / outro (sec)",

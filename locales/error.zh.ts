@@ -11,6 +11,7 @@ export const error = {
   infoCardClear: "撤销信息卡失败",
   match: "匹配素材失败",
   materialConfirm: "确认素材失败",
+  materialReplace: "更换素材失败",
   promptsRead: "读取提示词失败",
   promptsReset: "恢复默认失败",
   promptsSave: "保存提示词失败",

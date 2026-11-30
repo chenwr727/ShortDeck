@@ -239,6 +239,21 @@ export async function searchMaterial(paragraph: number, terms?: string[]): Promi
   return data.candidates;
 }
 
+/** 只换一段实拍素材，就地生效；不像 confirmMaterial 那样重跑版式 */
+export async function replaceMaterial(paragraph: number, candidate: MaterialInfo): Promise<TaskState> {
+  const data = await request<{ state: TaskState }>(
+    "/task/material/replace",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paragraph, candidate }),
+    },
+    "error.materialReplace",
+    LONG_TIMEOUT,
+  );
+  return data.state;
+}
+
 /** 带版本号，换素材后播放器才会重新加载 */
 export function materialPreviewUrl(paragraph: number, version?: string): string {
   return `${BASE}/material/${paragraph}${version ? `?v=${encodeURIComponent(version)}` : ""}`;
