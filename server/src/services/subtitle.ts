@@ -71,19 +71,72 @@ const segmenter = (() => {
   }
 })();
 
-/** 断点等级：词内 0 / 词接缝 1 / 标点后 2 */
+/** 断点等级：词内 0 / 不确定 1 / 词接缝 2 / 标点后 3 / 禁止 4 */
 const Break = {
   Inside: 0,
-  BetweenWords: 1,
-  AfterPunct: 2,
+  Uncertain: 1,
+  BetweenWords: 2,
+  AfterPunct: 3,
+  /** 数字内部：代价高到 DP 只会在实在排不下时才选 */
+  Forbidden: 4,
 } as const;
+
+/** 单个汉字；用于判断接缝是否可信 */
+const HAN_CHAR = /^[\u2e80-\u9fff\uf900-\ufaff]$/;
+
+/** 半角字母数字 */
+const ALNUM_CHAR = /^[A-Za-z0-9]$/;
+
+interface Segment {
+  /** 该段在字符数组里的起点 */
+  index: number;
+  /** 该段字符数 */
+  length: number;
+  text: string;
+}
+
+/** 两个相邻分词之间的接缝等级：数词粘连与中英交界按词内处理，单字落在实词一侧按不确定处理 */
+function seamLevel(prev: Segment, next: Segment, chars: string[]): number {
+  const prevLast = prev.text.slice(-1);
+  const nextFirst = next.text.slice(0, 1);
+  const mixed =
+    (HAN_CHAR.test(prevLast) && ALNUM_CHAR.test(nextFirst)) || (ALNUM_CHAR.test(prevLast) && HAN_CHAR.test(nextFirst));
+  if (mixed) return Break.Inside;
+
+  if (prev.length === 1 && next.length === 1) return Break.Inside;
+
+  // 单字在实词一侧：不可信，但也不能完全禁止，否则没法断行
+  if (next.length === 1) {
+    const ch = chars[next.index] ?? "";
+    return HAN_CHAR.test(ch) && !FUNC_WORD.has(ch) && !TAIL_PUNCT.test(ch) ? Break.Uncertain : Break.BetweenWords;
+  }
+  if (prev.length === 1) {
+    const ch = chars[prev.index] ?? "";
+    return HAN_CHAR.test(ch) && !FUNC_WORD.has(ch) && !TAIL_PUNCT.test(ch) ? Break.Uncertain : Break.BetweenWords;
+  }
+  return Break.BetweenWords;
+}
+
+/** 数字串内部、数词与量级单位、数词与量词三类字符 */
+const NUMERAL = /^[〇零一二三四五六七八九十百千万亿两0-9.]$/;
+const MAGNITUDE = /^[十百千万亿]$/;
+const MEASURE = /^[个次件条位名本台套份年月日天周秒分块元毛角户人家只张页步倍成折分厘]$/;
+
+/** 这个接缝是否落在数字内部（即不许断） */
+function isNumeralSeam(prev: string, next: string): boolean {
+  if (!NUMERAL.test(prev)) return false;
+  if (NUMERAL.test(next)) return true;
+  // 「两亿」的「亿」是量级，前面接数词就不许断
+  if (MAGNITUDE.test(next)) return true;
+  return MEASURE.test(next);
+}
 
 /** 标记每个位置前一位的断点等级 */
 function breakLevels(text: string, size: number): Uint8Array {
   const levels = new Uint8Array(size + 1);
+  const chars = [...text];
 
   if (!segmenter) {
-    const chars = [...text];
     let index = 0;
     for (const ch of chars) {
       index += 1;
@@ -92,59 +145,67 @@ function breakLevels(text: string, size: number): Uint8Array {
     return levels;
   }
 
-  const parts = [...segmenter.segment(text)].map((part) => ({
+  const parts: Segment[] = [...segmenter.segment(text)].map((part) => ({
     index: part.index,
     length: [...part.segment].length,
+    text: part.segment,
   }));
 
   for (let i = 1; i < parts.length; i++) {
+    const prev = parts[i - 1];
     const next = parts[i];
-    if (!next) continue;
-    levels[next.index] = Break.BetweenWords;
+    if (!prev || !next) continue;
+    levels[next.index] = seamLevel(prev, next, chars);
   }
 
-  const chars = [...text];
   for (let at = 0; at < chars.length; at++) {
     if (TAIL_PUNCT.test(chars[at] as string)) levels[at + 1] = Break.AfterPunct;
+  }
+
+  // 数词粘连在标点之后应用：标点后断行永远合法，其余数字内部一律禁止
+  for (let at = 1; at < chars.length; at++) {
+    if ((levels[at] as number) === Break.AfterPunct) continue;
+    const prev = chars[at - 1] as string;
+    const next = chars[at] as string;
+    if (isNumeralSeam(prev, next)) levels[at] = Break.Forbidden;
   }
   return levels;
 }
 
 const MID_WORD_COST = 300;
+
+/** 数字内部断行代价：远高于任何可接受的行长偏差，只作最后退让 */
+const FORBIDDEN_SEAM_COST = 100000;
+/** 不确定接缝代价：介于词内与词接缝之间偏上 */
+const UNCERTAIN_SEAM_COST = 200;
 const WORD_SEAM_COST = 6;
 const BAD_EDGE_COST = 120;
 const HEAD_PUNCT_COST = 2000;
 
-/**
- * 封闭类虚词：单独一个虚词落在行尾会「悬空」，读起来最别扭。
- * 词表只收单字虚词（助/介/连/副/代/量 + 常见单字动词），实词不在此列。
- */
+/** 封闭类虚词：只收单字虚词，实词不在此列 */
 const FUNC_WORD = new Set<string>(
   "的了着过地得是把被给跟和与及或向从对为在以于而且并却只更但还也就都又才再很最不没要想会能可该让使将他她它个次种件条位名本台套份当由于是因所如若虽则此".split(
     "",
   ),
 );
 
-/**
- * 悬空虚词的代价。实测真实语料（42 条 × 72/96 两个字号）：
- * 0 → 11/56 条存在行尾悬空虚词；120 → 4 条，且词内断行不变、畸短行仍为 0。
- * 注意只罚「行尾」：虚词落在行首是自然的（它开启一个词），一起罚会让行长严重失衡。
- */
+/** 悬空虚词代价，只罚行尾不罚行首 */
 const TAIL_FUNC_COST = 120;
 
-/**
- * 畸短行代价。偏差平方对小行本来就不敏感（3 字行 vs 目标 8 字只记 25），
- * 会被其它惩罚项一路推着选出来，于是出现「语气里」这种 3 字孤行。
- * 低于目标宽度 55% 的行额外记一笔，逼 DP 去选更均衡的切法。
- */
+/** 畸短行代价：低于目标宽度 55% 的行额外记一笔，逼 DP 选更均衡的切法 */
 const SHORT_LINE_COST = 400;
 const SHORT_LINE_RATIO = 0.55;
 
-/** 行数固定，让各行宽度尽量贴近均值 */
-function optLines(chars: string[], width: number[], maxChars: number, levels: Uint8Array): number[] | null {
+/** 给定行数求最优切法，排不下返回 null */
+function solveLines(
+  chars: string[],
+  width: number[],
+  maxChars: number,
+  levels: Uint8Array,
+  lineCount: number,
+): number[] | null {
   const n = chars.length;
   const total = width[n] as number;
-  const lineCount = Math.max(1, Math.ceil(total / maxChars));
   const target = total / lineCount;
   const span = (from: number, to: number): number => (width[to] as number) - (width[from] as number);
 
@@ -175,7 +236,9 @@ function optLines(chars: string[], width: number[], maxChars: number, levels: Ui
           if (TAIL_PUNCT.test(head)) cost += HEAD_PUNCT_COST;
           else {
             const level = levels[end] as number;
-            if (level === Break.Inside) cost += MID_WORD_COST;
+            if (level === Break.Forbidden) cost += FORBIDDEN_SEAM_COST;
+            else if (level === Break.Inside) cost += MID_WORD_COST;
+            else if (level === Break.Uncertain) cost += UNCERTAIN_SEAM_COST;
             else if (level === Break.BetweenWords) cost += WORD_SEAM_COST;
           }
           const tail = chars[end - 1] as string;
@@ -209,6 +272,22 @@ function optLines(chars: string[], width: number[], maxChars: number, levels: Ui
     at = safeEnd;
   }
   return cuts;
+}
+
+/** 行数尽量贴住理论值；最优解踩了禁止接缝时宁可多加一行 */
+function optLines(chars: string[], width: number[], maxChars: number, levels: Uint8Array): number[] | null {
+  const total = width[width.length - 1] as number;
+  const lineCount = Math.max(1, Math.ceil(total / maxChars));
+
+  const preferred = solveLines(chars, width, maxChars, levels, lineCount);
+  const blocked = (cuts: number[] | null) => !cuts || cuts.some((cut) => (levels[cut] as number) === Break.Forbidden);
+  if (!blocked(preferred)) return preferred;
+
+  const relaxed = solveLines(chars, width, maxChars, levels, lineCount + 1);
+  if (!blocked(relaxed)) return relaxed;
+
+  // 两种都避不开（极短文本），保住原先的均衡切法
+  return preferred ?? relaxed;
 }
 
 /** 按可见宽度折行，行间用 \N */
