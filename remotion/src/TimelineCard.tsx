@@ -1,5 +1,6 @@
 import { AbsoluteFill, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
 import { CardBackdrop, OverlayPlate, riseIn, snapPx, springIn } from "./card-kit";
+import { wrapPhrase } from "./text";
 
 /**
  * 事件时间线卡。
@@ -47,11 +48,16 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
   const pad = Math.round(width * (overlay ? 0.075 : 0.1));
 
   const list = timeline.slice(0, MAX_ITEMS);
-  const titleIn = springIn(frame, fps, 0);
-  const plateIn = springIn(frame, fps, 0, "float");
 
   // 节点均匀铺开，总时长扣掉入场，保证最后一个节点在片子结束前亮完
   const step = Math.max(6, Math.floor((durationInFrames - 30) / Math.max(1, list.length)));
+
+  /*
+   * 时间线卡不必延后：节点从第 10 帧起就逐个点亮，板子一开始就有内容，
+   * 不存在「空板挂着等旁白」的问题。
+   */
+  const titleIn = springIn(frame, fps, 0);
+  const plateIn = springIn(frame, fps, 0, "float");
 
   const timeSize = Math.round(width * (overlay ? 0.03 : 0.034));
   const textSize = Math.round(width * (overlay ? 0.038 : 0.044));
@@ -59,6 +65,18 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
   const railX = Math.round(width * 0.006);
   const contentPadLeft = Math.round(width * 0.075);
   const gapY = Math.round(width * (overlay ? 0.05 : 0.075));
+  const timeColWidth = Math.round(width * 0.15);
+  const colGap = Math.round(width * 0.045);
+
+  /*
+   * 文案栏的可用宽度，按断行字数反推。
+   *
+   * 时间列是 minWidth + 固定间距，剩下的才轮到文案；不先算宽度就交给
+   * wrapPhrase，等于让它对着一个不知道多宽的容器猜。
+   * 0.96 是留给标点悬挂和末字避让的余量。
+   */
+  const textRoom = Math.round((width - pad * 2 - contentPadLeft - timeColWidth - colGap) * 0.96);
+  const textPerLine = Math.max(6, Math.floor(textRoom / textSize));
 
   const body = (
     <>
@@ -144,7 +162,16 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
                   transform: `translateX(${snapPx((1 - appear) * 12)}px)`,
                 }}
               >
-                {item.text}
+                {/*
+                  显式逐行渲染，不用容器自动换行。
+                  自动换行按字符断，中文会从词中间切开（「靠买 / 量换用户」），
+                  wrapPhrase 顺着逗号断，每行都是一个完整的小句。
+                */}
+                {wrapPhrase(item.text, textPerLine).map((line, li) => (
+                  <div key={`${line}-${li}`} style={{ whiteSpace: "nowrap" }}>
+                    {line}
+                  </div>
+                ))}
               </div>
             </div>
           );
@@ -178,8 +205,16 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
             style={{
               display: "flex",
               flexDirection: "column",
-              justifyContent: "flex-start",
-              padding: `${Math.round(height * 0.2)}px ${pad}px ${Math.round(height * 0.26)}px`,
+              /*
+               * 垂直居中，不固定上边距。
+               *
+               * 早先 justifyContent:flex-start + paddingTop 0.2H：4 个节点时内容
+               * 只有 700px 左右，挤在上半屏，下面空掉近四成画面，看着像没排完。
+               * 居中的话节点多少都能落在视觉重心上；paddingBottom 留大一点，
+               * 是为了不压到底部那个「时间线」角标。
+               */
+              justifyContent: "center",
+              padding: `${Math.round(height * 0.16)}px ${pad}px ${Math.round(height * 0.22)}px`,
             }}
           >
             {body}
@@ -187,11 +222,17 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
         </>
       )}
 
+      {/*
+        角标贴在玻璃板下沿外侧，与卡片成组。
+        板子 marginBottom 是 0.45H，bottom 是「距屏幕底边」，取 0.42H 让它落在板子下方。
+        原先写死 0.06H —— 两者差了近四成屏高，成片里那个「时间线」孤零零
+        飘在画面最下方，和卡片看不出任何关系。
+      */}
       <div
         style={{
           position: "absolute",
           left: pad,
-          bottom: Math.round(height * (overlay ? 0.06 : 0.12)),
+          bottom: Math.round(height * (overlay ? 0.42 : 0.12)),
           color: "rgba(255,255,255,0.45)",
           fontSize: Math.round(width * 0.026),
           letterSpacing: "0.24em",

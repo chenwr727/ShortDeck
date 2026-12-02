@@ -2,15 +2,7 @@ import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
 import { BeatList, CardBackdrop, OverlayPlate, popIn, riseIn, snapPx, springIn, type Beat } from "./card-kit";
 import { wrapTitle } from "./text";
 
-/**
- * 人物/实体名条卡。
- *
- * 新闻评论里最常出场的不是「画面」，而是「谁」——图库给不出具体人物，
- * 名条卡能把「谁 + 什么身份 + 一句核心判断」讲清楚。
- *
- * 形态（有无底图/是否透明）与排版（variant）互相独立：
- * 同一种排版既能出整段卡片，也能出透明信息层。
- */
+/** 人物/实体名条卡：谁 + 什么身份 + 一句核心判断 */
 export type PersonVariant = "plate" | "hero" | "compact";
 
 export type PersonCardProps = {
@@ -20,10 +12,7 @@ export type PersonCardProps = {
   role?: string;
   /** 一句核心判断（没有逐条要点时用它） */
   line?: string;
-  /**
-   * 头像位上的字，1 个汉字。留空则用抽象人形标记。
-   * 音译名（川普/马斯克）不该有字，中文名可以给姓氏。
-   */
+  /** 头像位上的字，1 个汉字；留空则画抽象人形 */
   avatar?: string;
   /** 逐条上屏的要点：到各自的秒数才出现，替代 line */
   beats?: Beat[];
@@ -36,10 +25,7 @@ export type PersonCardProps = {
   bgImage?: string;
   /** 排版；缺省 plate。有底图/透明时 compact 更常用 */
   variant?: PersonVariant;
-  /**
-   * 只输出透明的信息层，不含任何背景。
-   * 给 ffmpeg overlay 用：素材由原有管线渲染（保留运镜），信息层单独叠上去。
-   */
+  /** 只输出透明的信息层，不含任何背景，给 ffmpeg overlay 用 */
   transparent?: boolean;
   width: number;
   height: number;
@@ -49,16 +35,7 @@ export type PersonCardProps = {
 
 const FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif';
 
-/**
- * 头像方块：主色描边 + 一个视觉标记，是「有人在说话」的锚点。
- *
- * 早先这里放名字首字，但音译名根本没有「首字」这回事：
- * 川普 → 「川」、贝森特 → 「贝」、马斯克 → 「马」，读起来像另一个人。
- * 即使中文名，取姓也和信息块里的全名对不上。
- *
- * 所以改成不依赖姓名的几何标记（竖条 + 圆点，像一张简化的发言人头像），
- * 永远不会错。avatar 显式给了才显示那个字（由 AI 判断是否适合，见草稿字段）。
- */
+/** 头像方块：主色描边 + avatar 里的一个字，无字时画抽象人形 */
 const Avatar: React.FC<{ avatar?: string; accent: string; side: number; progress: number }> = ({
   avatar,
   accent,
@@ -82,7 +59,7 @@ const Avatar: React.FC<{ avatar?: string; accent: string; side: number; progress
     {avatar ? (
       <span style={{ color: accent, fontSize: Math.round(side * 0.48), fontWeight: 700, lineHeight: 1 }}>{avatar}</span>
     ) : (
-      /* 无字兜底：一个「人」的抽象轮廓，比一个错的字更诚实 */
+      /* 无字兜底：一个「人」的抽象轮廓 */
       <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: Math.round(side * 0.1) }}>
         <div
           style={{
@@ -133,12 +110,7 @@ export const PersonCard: React.FC<PersonCardProps> = ({
   const compact = variant === "compact" && overlay;
 
   const nameSize = Math.round(width * (hero ? 0.155 : compact ? 0.072 : overlay ? 0.088 : 0.115));
-  /*
-   * 名字是单行 nowrap，必须按实际可用宽度缩，不能给一个固定下限。
-   * 早先写 max(0.55, 9/len)：9 个字时下限把它卡在 0.55，hero 版需要 1518px
-   * 而可用只有 864px，名字直接顶出画面被裁掉。这里按字数算需要多宽，
-   * 不够就等比缩到刚好放下（中文字宽≈字号，再加 1% 字距）。
-   */
+  // 名字单行 nowrap，按字数折算所需宽度等比缩到放得下（中文字宽≈字号，再加 1% 字距）
   const nameChars = Math.max(1, [...name].length);
   const nameFit = Math.min(1, available / (nameSize * nameChars * 1.01));
   // floor 而非 round：round 向上取整会多出 1px，正好把最后一个字挤出画面
@@ -159,11 +131,7 @@ export const PersonCard: React.FC<PersonCardProps> = ({
     <>
       <div style={{ display: "flex", alignItems: "center", gap: Math.round(width * 0.035) }}>
         <Avatar avatar={avatar} accent={accent} side={avatarSide} progress={avatarIn} />
-        {/*
-          姓名与身份放在同一个块里：不设 minWidth:0，否则长身份会把 flex 压窄，
-          「面临听证会审查与内部整顿的核心人物」这种会被挤成两行，姓名跟着错位。
-          身份超长时按折行区宽度自然换行即可。
-        */}
+        {/* 姓名与身份同块：不设 minWidth:0，避免长身份把 flex 压窄导致姓名错位 */}
         <div style={{ display: "flex", flexDirection: "column", flex: 1 }}>
           <div
             style={{
@@ -206,10 +174,7 @@ export const PersonCard: React.FC<PersonCardProps> = ({
         }}
       />
 
-      {/*
-        有要点就逐条上屏：每条按旁白念到的时刻出现，整段 30 秒里画面一直有新东西。
-        没有要点才退回「一句判断」的静态版式。
-      */}
+      {/* 有要点就逐条上屏，没有才退回「一句判断」的静态版式 */}
       {beats && beats.length > 0 ? (
         <BeatList beats={beats} accent={accent} width={width} size={lineSize} />
       ) : lineLines.length > 0 ? (
@@ -241,11 +206,7 @@ export const PersonCard: React.FC<PersonCardProps> = ({
     <AbsoluteFill style={{ fontFamily: FONT, backgroundColor: transparent ? "transparent" : undefined }}>
       {overlay ? (
         <>
-          {/*
-            只有「自带背景」的整段卡片才铺底图。
-            transparent 优先于 bgImage：透明层做完要叠到实拍素材上，
-            这里再画一张静帧就等于把素材整幅盖掉了 —— 底图会变成死图。
-          */}
+          {/* transparent 优先于 bgImage：透明层不能自带底图，否则会盖掉素材 */}
           {bgImage && !transparent ? (
             <AbsoluteFill
               style={{

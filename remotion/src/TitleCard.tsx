@@ -27,19 +27,84 @@ export const TitleCard: React.FC<TitleCardProps> = ({ title, subtitle, label, ac
   const lineHeight = 1.24;
   const titleHeight = lines.length * titleSize * lineHeight;
 
-  const fadeIn = spring({ frame, fps, config: { damping: 200 }, durationInFrames: 18 });
-  const accentDelay = 6 + lines.length * 4;
-  const accentGrow = spring({ frame: frame - accentDelay, fps, config: { damping: 200 }, durationInFrames: 20 });
-  const subtitleIn = spring({ frame: frame - accentDelay - 6, fps, config: { damping: 200 }, durationInFrames: 18 });
+  /*
+   * 入场节奏按时长自适应：只占前一半，剩余留白，时长越长节奏越慢。
+   */
+  const entrance = Math.max(10, Math.round(durationInFrames * 0.5));
+  const lineIn = Math.max(10, Math.round(entrance * 0.55));
+  const lineStep = Math.max(1, Math.round(entrance * 0.1));
+  const accentDelay = Math.round(entrance * 0.6);
+  const accentIn = Math.max(8, Math.round(entrance * 0.3));
+  const subtitleDelay = Math.round(entrance * 0.72);
+  const subtitleIn = Math.max(8, Math.round(entrance * 0.28));
+
+  const fadeIn = spring({ frame, fps, config: { damping: 200 }, durationInFrames: Math.round(entrance * 0.6) });
+  const accentGrow = spring({ frame: frame - accentDelay, fps, config: { damping: 200 }, durationInFrames: accentIn });
+  const subtitleSpring = spring({
+    frame: frame - subtitleDelay,
+    fps,
+    config: { damping: 200 },
+    durationInFrames: subtitleIn,
+  });
 
   // 整段轻微推近，避免画面"死"在最后一帧
   const scale = interpolate(frame, [0, durationInFrames], [1, 1.025], { extrapolateRight: "clamp" });
   const progress = interpolate(frame, [0, durationInFrames], [0, 1], { extrapolateRight: "clamp" });
 
+  /*
+   * 超大字号的水印：取标题首字放大到近乎撑满画幅，压到极低透明度。
+   *
+   * 早先片头只有两行字加一根短横线，1080×1920 的画布上下各空掉三分之一，
+   * 整屏像一张没排完的海报。加一个巨大的半透明汉字当背景层，画面立刻有了
+   * 纵深和记忆点，成本却几乎为零 —— 观众不会去读它，只会感到「后面有东西」。
+   *
+   * 取首字而不是整句：整句放大后笔画会糊成一片灰，首字是一个可辨认的形状，
+   * 又天然和标题同源，不会跑题。
+   */
+  const watermark = [...(title || "")][0] ?? "";
+
   return (
     <AbsoluteFill style={{ backgroundColor: "#080b12", fontFamily: FONT }}>
       <AbsoluteFill style={{ background: "linear-gradient(165deg, #080b12 0%, #101828 55%, #080b12 100%)" }} />
       <AbsoluteFill style={{ background: `radial-gradient(circle at 50% 36%, ${accent}26 0%, transparent 58%)` }} />
+
+      {/* 斜向光带：给纯色底一层方向感，随进度缓慢横扫 */}
+      <AbsoluteFill
+        style={{
+          background: `linear-gradient(102deg, transparent 34%, ${accent}14 47%, transparent 60%)`,
+          transform: `translateX(${(progress - 0.5) * width * 0.1}px)`,
+        }}
+      />
+
+      {watermark ? (
+        <div
+          style={{
+            /*
+             * 靠右上角摆，不压标题。
+             * 居中的话字心和左侧标题区正好叠上，正文要跟一块灰影抢读数。
+             */
+            position: "absolute",
+            top: "26%",
+            right: `-${Math.round(width * 0.06)}px`,
+            /*
+             * 0.92 倍画幅宽时，单字的笔画被放大到只剩几个色块，认不出是什么字，
+             * 看着像画面脏了一块。收到 0.56 才能一眼看出是个字，又明显在背景层。
+             */
+            fontSize: Math.round(width * 0.56),
+            fontWeight: 900,
+            lineHeight: 1,
+            color: "#ffffff",
+            opacity: 0.055,
+            letterSpacing: "-0.04em",
+            transform: `translateY(${(progress - 0.5) * -height * 0.015}px)`,
+            whiteSpace: "nowrap",
+            userSelect: "none",
+          }}
+        >
+          {watermark}
+        </div>
+      ) : null}
+
       <AbsoluteFill
         style={{
           opacity: 0.05,
@@ -89,10 +154,10 @@ export const TitleCard: React.FC<TitleCardProps> = ({ title, subtitle, label, ac
           <div style={{ height: titleHeight }}>
             {lines.map((line, index) => {
               const enter = spring({
-                frame: frame - 3 - index * 4,
+                frame: frame - Math.round(entrance * 0.15) - index * lineStep,
                 fps,
                 config: { damping: 200, stiffness: 130 },
-                durationInFrames: 22,
+                durationInFrames: lineIn,
               });
 
               return (
@@ -133,8 +198,8 @@ export const TitleCard: React.FC<TitleCardProps> = ({ title, subtitle, label, ac
                 fontSize: Math.round(width * 0.036),
                 fontWeight: 400,
                 lineHeight: 1.55,
-                opacity: subtitleIn,
-                transform: `translateY(${(1 - subtitleIn) * 16}px)`,
+                opacity: subtitleSpring,
+                transform: `translateY(${(1 - subtitleSpring) * 16}px)`,
                 maxWidth: "92%",
               }}
             >

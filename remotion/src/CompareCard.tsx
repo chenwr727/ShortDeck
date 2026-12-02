@@ -1,5 +1,5 @@
 import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
-import { CardBackdrop, OverlayPlate, riseIn, snapPx, springIn } from "./card-kit";
+import { CardBackdrop, OverlayPlate, PLATE_LATEST, plateStartFrame, riseIn, snapPx, springIn } from "./card-kit";
 import { wrapTitle } from "./text";
 
 /**
@@ -59,10 +59,19 @@ const Column: React.FC<{
   width: number;
   stanceLines: string[];
   overlay: boolean;
+  /** 本栏可用宽度，用来收住过长的栏名 */
+  columnWidth: number;
   /** 堆叠排版用更小的字号基准；字号统一由 stanceFontSize 算，不在这里重算 */
   stacked?: boolean;
-}> = ({ name, note, color, align, appear, width, stanceLines, overlay, stacked = false }) => {
-  const nameSize = Math.round(width * (stacked ? (overlay ? 0.038 : 0.042) : overlay ? 0.042 : 0.048));
+}> = ({ name, note, color, align, appear, width, stanceLines, overlay, columnWidth, stacked = false }) => {
+  const baseNameSize = Math.round(width * (stacked ? (overlay ? 0.038 : 0.042) : overlay ? 0.042 : 0.048));
+  /*
+   * 栏名必须收进栏宽：模型常给「保密协议与专利布局」这类 7~9 字的名字，
+   * 固定字号会直接冲出画面右缘。汉字宽约等于字号，留 0.94 给字距与边距。
+   */
+  const nameUnits = Array.from(name).reduce((sum, ch) => sum + (/[\u4e00-\u9fff]/.test(ch) ? 1 : 0.56), 0);
+  const nameFit = nameUnits > 0 ? (columnWidth * 0.94) / (nameUnits * baseNameSize) : 1;
+  const nameSize = Math.round(baseNameSize * Math.min(1, Math.max(0.6, nameFit)));
   const stanceSize = stanceFontSize(width, stacked, overlay);
   const noteSize = Math.round(width * 0.03);
 
@@ -108,6 +117,34 @@ const Column: React.FC<{
           {note}
         </div>
       ) : null}
+      {/*
+        底部压一条与栏等宽的细线，把栏位撑满。
+
+        只给 columns 用：左右两栏是等高拉伸的，但内容都靠顶部，
+        一边三个字、另一边三行时短栏下方会空出一大片，看起来像排版塌了。
+        这条线给两栏一个共同的底边，短栏由它在视觉上补够高度。
+
+        stacked 不能画：上下排布的栏位高度由内容自己撑，marginTop:auto
+        算出来是 0，线就贴在文字下沿 2px 处 —— 观感上是给正文加了下划线，
+        而且和真正用来分隔两栏的中缝横线撞在一起，一屏三道横线。
+      */}
+      {stacked ? null : (
+        /*
+         * 外层只负责「沉到底 + 留间距」，内层才是那条线。
+         * 直接在带背景的元素上加 padding，背景会把 padding 一起涂满，
+         * 细线就变成一块厚色条。
+         */
+        <div style={{ marginTop: "auto", paddingTop: Math.round(width * 0.022), width: "100%" }}>
+          <div
+            style={{
+              width: "100%",
+              height: Math.max(2, Math.round(width * 0.003)),
+              background: `linear-gradient(to right, ${color}77, ${color}22)`,
+              borderRadius: 99,
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 };
@@ -150,15 +187,32 @@ export const CompareCard: React.FC<CompareCardProps> = ({
   const leftLines = wrapTitle(left.stance, perLine);
   const rightLines = wrapTitle(right.stance, perLine);
 
-  // 有台词定位就跟旁白走：讲到谁，谁才出现；没有就按固定错位
-  const leftDelay = compareAt ? Math.round(compareAt.left * fps) : 6;
-  const rightDelay = compareAt ? Math.round(compareAt.right * fps) : 12;
+  /*
+   * 有台词定位就跟旁白走：讲到谁，谁才出现；没有就按固定错位。
+   *
+   * 板子从最早一栏的入场开始浮起 —— 早先固定在第 0 帧，于是前十几秒
+   * 只有一行角标挂在一块空板上，比不出片还难看。
+   * 同样只在叠加形态延后：整段卡片是唯一画面时延后只剩一片黑。
+   *
+   * 但两栏都排得很晚时不能再等：板子已经靠 plateStartFrame 的上限提前落位，
+   * 若两栏照旧等到第 12 秒，中间那十秒就是「有标题没内容」的半空板 ——
+   * 观众会以为这一屏就这些信息。
+   *
+   * 上界跟板子对齐（PLATE_LATEST）：板子既然提前了，两栏也得跟上来，
+   * 否则提前落位只是把「空板」提前了。两栏之间仍保留 0.4 秒先后。
+   */
+  const latestCol = PLATE_LATEST;
+  const rawLeft = compareAt ? compareAt.left : 0.25;
+  const rawRight = compareAt ? compareAt.right : 0.5;
+  const leftDelay = Math.round(Math.min(rawLeft, latestCol) * fps);
+  const rightDelay = Math.round(Math.min(rawRight, latestCol + 0.4) * fps);
+  const startFrame = overlay ? plateStartFrame(fps, leftDelay / fps, rightDelay / fps) : 0;
 
-  const titleIn = springIn(frame, fps, 0);
+  const titleIn = springIn(frame, fps, startFrame);
   const leftIn = springIn(frame, fps, leftDelay);
   const rightIn = springIn(frame, fps, rightDelay);
   const divider = springIn(frame, fps, Math.max(leftDelay, rightDelay), "linear");
-  const plateIn = springIn(frame, fps, 0, "float");
+  const plateIn = springIn(frame, fps, startFrame, "float");
 
   const body = (
     <>
@@ -191,6 +245,7 @@ export const CompareCard: React.FC<CompareCardProps> = ({
             appear={leftIn}
             width={width}
             stanceLines={leftLines}
+            columnWidth={columnWidth}
             overlay={overlay}
             stacked
           />
@@ -213,6 +268,7 @@ export const CompareCard: React.FC<CompareCardProps> = ({
             appear={rightIn}
             width={width}
             stanceLines={rightLines}
+            columnWidth={columnWidth}
             overlay={overlay}
             stacked
           />
@@ -227,6 +283,7 @@ export const CompareCard: React.FC<CompareCardProps> = ({
             appear={leftIn}
             width={width}
             stanceLines={leftLines}
+            columnWidth={columnWidth}
             overlay={overlay}
           />
 
@@ -241,14 +298,24 @@ export const CompareCard: React.FC<CompareCardProps> = ({
             }}
           />
 
+          {/*
+            两栏都左对齐。
+            右栏原先是 align="right"，贴中缝的右边缘对齐、左边缘参差：
+            左栏文字从外侧起、右栏文字从内侧起，两条参差边正对着彼此，
+            中间就空出一条锯齿状的缝。行数一多更明显 —— 右边读起来像
+            「从右往左排」，和左边的阅读方向打架。
+            改成同向左对齐后，两列的起点各自贴住外侧，右边参差错落收在
+            画面边缘，视觉上稳定得多。
+          */}
           <Column
             name={right.name}
             note={right.note}
             color={rightAccent}
-            align="right"
+            align="left"
             appear={rightIn}
             width={width}
             stanceLines={rightLines}
+            columnWidth={columnWidth}
             overlay={overlay}
           />
         </div>
@@ -290,11 +357,17 @@ export const CompareCard: React.FC<CompareCardProps> = ({
         </>
       )}
 
+      {/*
+        角标贴在玻璃板下沿外侧，与卡片成组。
+        板子 marginBottom 是 0.45H，bottom 是「距屏幕底边」，取 0.42H 让它落在板子下方。
+        原先写死 0.06H —— 两者差了近四成屏高，成片里那个「详解」孤零零
+        飘在画面最下方，和卡片看不出任何关系。
+      */}
       <div
         style={{
           position: "absolute",
           left: pad,
-          bottom: Math.round(height * (overlay ? 0.06 : 0.12)),
+          bottom: Math.round(height * (overlay ? 0.42 : 0.12)),
           color: "rgba(255,255,255,0.45)",
           fontSize: Math.round(width * 0.026),
           letterSpacing: "0.24em",
