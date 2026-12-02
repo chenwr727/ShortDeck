@@ -10,7 +10,7 @@ npm install   # the first render also downloads Chrome Headless Shell (~131 MB)
 npm run studio   # open Studio to tweak titles, colors and pacing live
 ```
 
-Once installed, set **Intro / title length** (`TITLE_DURATION`) above 0 in settings (default 1.6). Composition renders the intro first, adds a silent audio track and normalizes encoding, then joins it with the body segments through the usual transitions; set it to 0 to skip the intro. A failed render falls back to the subtitle title.
+Once installed, set **Intro / title length** (`TITLE_DURATION`) above 0 in settings (default 2.4). Composition renders the intro first, adds a silent audio track and normalizes encoding, then joins it with the body segments through the usual transitions; set it to 0 to skip the intro. A failed render falls back to the subtitle title.
 
 The outro has its own switch: set `OUTRO_DURATION` above 0 (e.g. 3) and a follow prompt card is appended after the body, with its copy and account name controlled by `OUTRO_TITLE` and `OUTRO_HANDLE`.
 
@@ -32,4 +32,4 @@ Worth knowing:
 - **Any failure falls back** to the plain ASS title card instead of blocking the render; the log states the reason.
 - To restyle a card, edit the matching component under `remotion/src/` (`TitleCard` / `TitleHero` / `ChapterCard` / `ChapterSplit` / `OutroCard` / `OutroMinimal` / `QuoteCard`); see [remotion/README.md](../remotion/README.md) (Chinese).
 - The desktop build **does not bundle** this directory by default (`node_modules` + Chrome Shell is several hundred MB). Use the cards packaging command instead (see [packaging_EN.md](packaging_EN.md)), or drop the whole `remotion/` folder next to the app, or point `SHORTDECK_REMOTION_DIR` at it.
-- A single render takes about 5–8 seconds (1080×1920, 1.6s intro); retries reuse an already rendered card.
+- A single render takes about 5–8 seconds (1080×1920, 2.4s intro); retries reuse an already rendered card.

@@ -719,12 +719,13 @@ class TaskManager {
     const skipped: number[] = [];
     const failed: { paragraph: number; reason: string }[] = [];
     /*
-     * 已用过的主题：逐段独立判断会让相邻段落抽到同一个主角
-     * （实测第 1 段和第 6 段都出了「黄仁勋」）。收进来传给后面的段，让它换角度。
+     * overwrite 时从空表开始：旧卡正是要被覆盖的对象，留着它们会让自己判成重复。
      */
-    const usedTopics: string[] = state.material.items
-      .map((item) => (item.infoCard ? cardTopicKey(item.infoCard) : null))
-      .filter((topic): topic is string => Boolean(topic));
+    const usedTopics: string[] = options.overwrite
+      ? []
+      : state.material.items
+          .map((item) => (item.infoCard ? cardTopicKey(item.infoCard) : null))
+          .filter((topic): topic is string => Boolean(topic));
 
     const pending = options.overwrite
       ? paragraphs.length
@@ -751,7 +752,9 @@ class TaskManager {
         const card = await this.applyInfoCard(paragraph, undefined, usedTopics);
         if (card) {
           applied.push(paragraph);
-          usedTopics.push(cardTopicKey(card));
+          // 空主题不入表：它会把后面每一段都判成重复（见 cardTopicKey 的注释）
+          const topic = cardTopicKey(card);
+          if (topic) usedTopics.push(topic);
           // 逐段留痕：配卡要串行调好几次模型，只报总数用户会以为卡住了
           this.log(
             logText("infoCardAdded", { n: paragraph, kind: card.compositionId, title: card.title }),
@@ -1362,7 +1365,9 @@ class TaskManager {
             const spec = await this.generateInfoCardFor(item, item.paragraph, total, accent, usedTopics);
             if (spec) {
               item.infoCard = spec;
-              usedTopics.push(cardTopicKey(spec));
+              // 同上：空主题不入表，否则后面每段都会被判成重复
+              const topic = cardTopicKey(spec);
+              if (topic) usedTopics.push(topic);
               carded++;
               this.log(
                 logText("infoCardAdded", { n: item.paragraph, kind: spec.compositionId, title: spec.title }),

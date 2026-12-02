@@ -10,7 +10,7 @@ npm install   # 首次渲染还会下载 Chrome Headless Shell（约 131 MB）
 npm run studio   # 打开 Studio 实时调标题、配色与节奏
 ```
 
-装好后在设置页把「片头 / 标题时长」（`TITLE_DURATION`）设为大于 0（默认 1.6），合成时会先渲染片头，再用 ffmpeg 补静音轨、统一编码参数，最后跟正文片段一起走转场拼接；设为 0 则不出片头。渲染失败自动回退到字幕标题。
+装好后在设置页把「片头 / 标题时长」（`TITLE_DURATION`）设为大于 0（默认 2.4），合成时会先渲染片头，再用 ffmpeg 补静音轨、统一编码参数，最后跟正文片段一起走转场拼接；设为 0 则不出片头。渲染失败自动回退到字幕标题。
 
 片尾独立开关：把 `OUTRO_DURATION` 设成大于 0（如 3），就会在正文后追加一张关注引导卡，文案与账号名分别由 `OUTRO_TITLE`、`OUTRO_HANDLE` 控制。
 
@@ -32,4 +32,4 @@ npm run studio   # 打开 Studio 实时调标题、配色与节奏
 - **任一步失败都会回退**到原来的 ASS 大字标题，不会中断出片；日志里会写明原因。
 - 想改样式直接编辑 `remotion/src/` 下对应的组件（`TitleCard` / `TitleHero` / `ChapterCard` / `ChapterSplit` / `OutroCard` / `OutroMinimal` / `QuoteCard`），详见 [remotion/README.md](../remotion/README.md)。
 - 桌面版**默认不打包**这个目录（`node_modules` + Chrome Shell 约几百 MB）。要用的话改用带卡片的打包命令（见 [packaging.md](packaging.md)），或把整个 `remotion/` 放到应用根目录、或设置 `SHORTDECK_REMOTION_DIR` 指向它。
-- 单次渲染约 5~8 秒（1080×1920，1.6 秒片头）；同一任务重试会复用已渲染的 `intro.mp4`。
+- 单次渲染约 5~8 秒（1080×1920，2.4 秒片头）；同一任务重试会复用已渲染的 `intro.mp4`。

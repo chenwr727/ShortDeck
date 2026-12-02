@@ -149,7 +149,24 @@ export function scriptIssues(raw: RawTranscript, rules: ScriptRules): string[] {
   return [...new Set(issues)].slice(0, 8);
 }
 
-function normalizeRaw(input: unknown): RawTranscript {
+/** 取一条台词的正文，兼容 content 与 contents: string[] 两种字段名 */
+function dialogueBody(dialogue: Record<string, unknown> | null): string {
+  const content = typeof dialogue?.content === "string" ? dialogue.content.trim() : "";
+  if (content) return content;
+
+  const contents = dialogue?.contents;
+  if (Array.isArray(contents)) {
+    const joined = contents
+      .filter((part): part is string => typeof part === "string")
+      .join("")
+      .trim();
+    if (joined) return joined;
+  }
+  return "";
+}
+
+/** 校验并规整外部传入的剧本结构；导出仅为单测能直接覆盖各种坏输入 */
+export function normalizeRaw(input: unknown): RawTranscript {
   const obj = input as Record<string, unknown> | null;
   if (!obj || typeof obj !== "object") throw userError("scriptTopLevel", 500);
 
@@ -167,17 +184,30 @@ function normalizeRaw(input: unknown): RawTranscript {
 
     const rawDialogues = paragraph.dialogues;
     const dialogues: RawTranscript["paragraphs"][number]["dialogues"] = [];
+    /*
+     * 空段要能说清是哪种空：字段名写错（text / line）和确实一句没写，
+     * 调用方要改的东西完全不同，笼统报「没有有效对话」等于让人猜。
+     */
+    let speakerSeen = false;
+    let bodyFieldSeen = false;
+
     if (Array.isArray(rawDialogues)) {
       for (const d of rawDialogues) {
         const dialogue = d as Record<string, unknown> | null;
         const speaker = typeof dialogue?.speaker === "string" ? dialogue.speaker.trim() : "";
-        const content = typeof dialogue?.content === "string" ? dialogue.content.trim() : "";
+        if (speaker) speakerSeen = true;
+        if (typeof dialogue?.content === "string" || Array.isArray(dialogue?.contents)) bodyFieldSeen = true;
+
+        const content = dialogueBody(dialogue);
         if (speaker && content) dialogues.push({ speaker, content });
       }
     }
 
     // 整段没有可用台词视为结构错误，交给修复回路处理
-    if (dialogues.length === 0) throw userError("scriptParagraphEmpty", 500, { n: index + 1 });
+    if (dialogues.length === 0) {
+      if (speakerSeen && !bodyFieldSeen) throw userError("scriptDialogueNoContent", 500, { n: index + 1 });
+      throw userError("scriptParagraphEmpty", 500, { n: index + 1 });
+    }
 
     const description = typeof paragraph.description === "string" ? paragraph.description.trim() : "";
     paragraphs.push({ description, dialogues });

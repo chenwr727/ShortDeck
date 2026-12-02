@@ -34,7 +34,7 @@ Field reference (environment variables take precedence over the file, which is h
 | BGM | `AUDIO_FADE_IN` / `AUDIO_FADE_OUT` | BGM fade in/out in seconds, defaults 0.8 / 1.2; set 0 to disable |
 | BGM | `SHORTDECK_MUSIC_DIR` | Custom music directory, default `<data dir>/music`; bare filenames on the preview page resolve here |
 | SFX | `SFX_ENABLED` / `SFX_VOLUME` | Transition and intro sound effects, default on / 0.2; the files are synthesized by ffmpeg, drop `whoosh.wav` / `impact.wav` into `SHORTDECK_SFX_DIR` to replace them |
-| Intro | `TITLE_DURATION` | Intro length in seconds (0 = no intro, default 1.6); rendered with the Remotion template (needs `remotion/` dependencies), falls back to the subtitle title on failure. See the Subtitle row |
+| Intro | `TITLE_DURATION` | Intro length in seconds (0 = no intro, default 2.4); rendered with the Remotion template (needs `remotion/` dependencies), falls back to the subtitle title on failure. See the Subtitle row |
 | Outro | `OUTRO_DURATION` / `OUTRO_TITLE` / `OUTRO_HANDLE` | Outro card length in seconds (0 = no outro), title copy, account name (hidden when empty) |
 | Chapters | `CHAPTER_DURATION` | Chapter card length in seconds (0 = skip, default 2), inserted from paragraph 2 on, up to 6 cards |
 | Cards | `CARD_ACCENT` | Primary card color, default `#ff5a3c`; the AI may only pick from this palette (primary + 5 presets) |
@@ -60,6 +60,7 @@ Usually unnecessary; useful for troubleshooting or custom deployments:
 | `SHORTDECK_MUSIC_DIR` | Custom music directory, default `<data dir>/music` |
 | `SHORTDECK_SFX_DIR` | Custom SFX directory (`whoosh.wav` / `impact.wav`), default is the synthesized set |
 | `SHORTDECK_REMOTION_DIR` | Point at the `remotion/` project, used by packaged builds |
+| `SHORTDECK_RENDER_TMP` | Temp directory for card rendering. Only needed when security software blocks the system Temp (`pre-encode.mp4: Permission denied`); auto-detected by default |
 | `PORT` / `HOST` | Backend listen address, defaults `4000` / `127.0.0.1` |
 | `SHORTDECK_OPEN_SETTINGS=1` | Open the settings page on startup |
 | `SHORTDECK_OPEN_DEVTOOLS=1` | Auto-open DevTools in dev mode |

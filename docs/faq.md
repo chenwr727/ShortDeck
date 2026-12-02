@@ -31,6 +31,9 @@ cd remotion && npm install
 
 `remotion.ts` 要求目录里同时有 `render.mjs` 与 `node_modules`，缺任一项都会报这个错。未装时卡片按原逻辑回退（片头用字幕标题，其余卡片跳过），不会中断出片。细节见 [remotion.md](remotion.md)。
 
+**卡片渲染报 `pre-encode.mp4: Permission denied`**
+安全软件（如火绒）按进程拦写入：同一个临时目录 Node 写得进去，Remotion 自带的 ffmpeg 却被拒。程序会用自己的 ffmpeg 实际试写一遍来决定临时目录，系统 Temp 不通就换到 `<数据目录>/.tmp-render`；想指定别的目录可设 `SHORTDECK_RENDER_TMP`。
+
 **改了 prompt 不生效**
 编辑器保存后下一条任务生效，已生成的任务不受影响。若直接改文件，确认改的是 `<数据目录>/prompts/` 下的覆盖层而非随包内置文件，见 [prompts.md](prompts.md)。
 

@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { loadConfig, type AppConfig } from "../config.js";
 import { langOf, pick } from "../i18n.js";
-import { runConfigTest, type TestTarget } from "../services/config-test.js";
+import { runConfigTest, type TestTarget } from "../services/config-probe.js";
 
 interface TestBody {
   target?: string;

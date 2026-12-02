@@ -34,7 +34,7 @@
 | BGM | `AUDIO_FADE_IN` / `AUDIO_FADE_OUT` | BGM 淡入/淡出秒数，默认 0.8 / 1.2；设为 0 关闭 |
 | BGM | `SHORTDECK_MUSIC_DIR` | 自定义音乐目录，默认 `<数据目录>/music`；成片页只填文件名时按它解析 |
 | 音效 | `SFX_ENABLED` / `SFX_VOLUME` | 转场与片头音效，默认开 / 0.2；音效由 ffmpeg 程序合成，可用 `SHORTDECK_SFX_DIR` 放 `whoosh.wav` / `impact.wav` 替换 |
-| 片头 | `TITLE_DURATION` | 片头秒数（0 = 不出，默认 1.6）；用 Remotion 模板渲染，需先安装 `remotion/` 依赖，失败自动回退到字幕标题。见「字幕」行 |
+| 片头 | `TITLE_DURATION` | 片头秒数（0 = 不出，默认 2.4）；用 Remotion 模板渲染，需先安装 `remotion/` 依赖，失败自动回退到字幕标题。见「字幕」行 |
 | 片尾 | `OUTRO_DURATION` / `OUTRO_TITLE` / `OUTRO_HANDLE` | 片尾卡片秒数（0 = 不加）、标题文案、账号名（留空不显示） |
 | 过场 | `CHAPTER_DURATION` | 过场卡秒数（0 = 不出，默认 2），从第 2 段起最多 6 张 |
 | 版式 | `CARD_ACCENT` | 卡片主色，默认 `#ff5a3c`；AI 只能在这个色板（主色 + 5 个预设）里挑 |
@@ -60,6 +60,7 @@
 | `SHORTDECK_MUSIC_DIR` | 自定义音乐目录，默认 `<数据目录>/music` |
 | `SHORTDECK_SFX_DIR` | 自定义音效目录（放 `whoosh.wav` / `impact.wav`），默认用程序合成的音效 |
 | `SHORTDECK_REMOTION_DIR` | 指定 `remotion/` 子工程位置，打包态用 |
+| `SHORTDECK_RENDER_TMP` | 卡片渲染的临时目录。系统 Temp 被安全软件挡住（`pre-encode.mp4: Permission denied`）时才需要设，默认自动探测 |
 | `PORT` / `HOST` | 后端监听地址，默认 `4000` / `127.0.0.1` |
 | `SHORTDECK_OPEN_SETTINGS=1` | 启动即打开设置页 |
 | `SHORTDECK_OPEN_DEVTOOLS=1` | 开发态自动打开 DevTools |

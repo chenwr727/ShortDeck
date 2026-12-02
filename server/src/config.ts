@@ -96,7 +96,11 @@ export const DEFAULTS: AppConfig = {
   TTS_SPEED: "1.1",
   MATERIAL_MIN_DURATION: "10",
   TRANSITION_DURATION: "0.5",
-  TITLE_DURATION: "1.6",
+  /*
+   * 2.4 秒。1.6 秒下入场动画正好占满整段 —— 5 字标题的副标题要到第 34 帧
+   * 才落定，第 38 帧就切走，观众一秒都没停稳。2.4 秒给出约 1 秒停留。
+   */
+  TITLE_DURATION: "2.4",
   SUBTITLE_INTERVAL: "0.2",
   SUBTITLE_FONT_SIZE: "0",
   SUBTITLE_RENDER: "ass",

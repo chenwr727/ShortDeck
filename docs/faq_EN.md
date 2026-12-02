@@ -31,6 +31,9 @@ cd remotion && npm install
 
 `remotion.ts` requires both `render.mjs` and `node_modules` in that directory; missing either raises this error. Without them cards fall back the usual way (the intro becomes the subtitle title, other cards are skipped) and the render still completes. See [remotion_EN.md](remotion_EN.md).
 
+**Card rendering fails with `pre-encode.mp4: Permission denied`**
+Security software (e.g. Huorong) blocks writes per process: Node can write to the same temp directory while Remotion's bundled ffmpeg is denied. The app now probes with that very ffmpeg to pick the temp directory, switching to `<data dir>/.tmp-render` when the system Temp is blocked; set `SHORTDECK_RENDER_TMP` to force another location.
+
 **Prompt edits have no effect**
 Saved edits apply to the next task; already-generated tasks are untouched. If you edit files directly, make sure you changed the override under `<data dir>/prompts/` rather than the built-in file — see [prompts_EN.md](prompts_EN.md).
 
