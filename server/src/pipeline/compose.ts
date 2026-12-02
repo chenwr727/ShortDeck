@@ -15,6 +15,7 @@ import { ensureDir } from "../paths.js";
 import { seedFrom, shuffledIndex } from "./variation.js";
 import { prepareBgm } from "../services/bgm.js";
 import { runFfmpeg } from "../services/ffmpeg.js";
+import { ensurePoster } from "../services/poster.js";
 import { ensureSfx } from "../services/sfx.js";
 import {
   lastRenderErrorMessage,
@@ -24,7 +25,7 @@ import {
   renderQuote,
   renderSubtitleLayer,
 } from "../services/remotion.js";
-import { ensureCardLayer, ensureCardVideo, normalizeCard } from "./cards.js";
+import { ensureCardLayer, ensureCardVideo, fillChapterNumbers, normalizeCard } from "./cards.js";
 import { transcriptFingerprint } from "./tts.js";
 import { probeVideo } from "../services/probe.js";
 import { buildAss, charsPerLine, layoutCueText, type SubtitleCue } from "../services/subtitle.js";
@@ -67,6 +68,16 @@ const XFADE_MIXED = [
   "zoomin",
   "slideleft",
 ] as const;
+
+/**
+ * 卡片与正片之间的转场：经由黑场，不用普通淡入淡出。
+ *
+ * 普通 fade 是两张画面同时半透明叠加，卡片上那行白字会正好印在实拍人脸上，
+ * 中间那 0.5 秒谁也读不清（章节卡尤其明显：一边是人脸特写，一边是「04 骑虎难下局」）。
+ * fadeblack 是各自淡到黑再淡出来，同一时刻只有一个画面，字不会和素材糊在一起；
+ * 卡片本身就是深色底，过一下黑场也看不出接缝。
+ */
+const CARD_XFADE = "fadeblack";
 
 type TransitionMode = "fade" | "mixed";
 
@@ -1067,6 +1078,8 @@ export function composeFingerprint(
       intro: numberOrZero(cfg.TITLE_DURATION, 0),
       outro: [(cfg.OUTRO_TITLE ?? "").trim(), (cfg.OUTRO_HANDLE ?? "").trim(), numberOrZero(cfg.OUTRO_DURATION, 0)],
       chapter: numberOrZero(cfg.CHAPTER_DURATION, 2),
+      // 卡片与正片之间的转场风格：换风格要重合成，否则旧成片会一直沿用
+      cardXfade: CARD_XFADE,
     },
   };
   return crypto.createHash("sha1").update(JSON.stringify(payload)).digest("hex").slice(0, 16);
@@ -1113,6 +1126,8 @@ export async function runComposeStage(
       item.infoCard = normalizeCard(item.infoCard, cfg, ctx.options.width, ctx.options.height, fps);
     }
   }
+  // 旧清单没有章节序号，合成前补齐，否则会退回「段号当序号」的老编号
+  if (cards) fillChapterNumbers(cards.items, ctx.options.width, ctx.options.height, fps);
   // 观感种子：决定运镜方向与转场顺序，让连续几条视频不撞脸
   const seed = variationSeed(cfg, transcript);
   // 参数一变，旧成片就不再是「这次的成片」，必须重合成
@@ -1282,7 +1297,7 @@ export async function runComposeStage(
   const useChapters = !cards && chapterSec > 0 && plans.length > 1;
   let chapterCount = 0;
   let chapterMs = 0;
-  /** 上一段是不是卡片：卡片前后都用 fade，正片之间保持原来的轮换转场 */
+  /** 上一段是不是卡片：卡片前后都走黑场，正片之间保持原来的轮换转场 */
   let afterCard = false;
 
   const clips: string[] = [];
@@ -1376,7 +1391,7 @@ export async function runComposeStage(
         ctx.markStage("compose", "running", stageText("chapterTransition", { i: i + 1 }));
         const file = await ensureCardVideo(ctx, chapterSpec, cardTotal);
         if (file) {
-          addClip(file, "fade");
+          addClip(file, CARD_XFADE);
           afterCard = true;
           chapterCount++;
           chapterMs += (await clipSeconds(file, chapterSpec.durationSec)) * 1000;
@@ -1405,7 +1420,7 @@ export async function runComposeStage(
       }
 
       if (ok) {
-        addClip(chapterFile, "fade");
+        addClip(chapterFile, CARD_XFADE);
         afterCard = true;
         chapterCount++;
         chapterMs += chapterSec * 1000;
@@ -1448,7 +1463,7 @@ export async function runComposeStage(
       overlayLayer,
       seed,
     );
-    addClip(clip, afterCard ? "fade" : undefined, plan.cues);
+    addClip(clip, afterCard ? CARD_XFADE : undefined, plan.cues);
     afterCard = false;
   }
 
@@ -1603,6 +1618,13 @@ export async function runComposeStage(
   }
   // 合完才写完成标记：指纹 + 文件戳，下次复用前两样都要对得上
   fs.writeFileSync(marker, `${fingerprint}\n${outputStamp(output)}`, "utf-8");
+
+  /*
+   * 顺手抽一帧当封面。成片开头是 fade-in 的黑场，播放器首屏没有 poster 就是一块黑；
+   * 放在这里做，预览页打开时图已经在磁盘上，不必等一次 ffmpeg。
+   * 失败不影响成片本身，接口里还会再试一次。
+   */
+  await ensurePoster(output);
 
   const missingNote = missingCards > 0 ? ` / 缺 ${missingCards} 张版式卡` : "";
   ctx.markStage("compose", "done", `${clips.length} 段 / ${(totalDurationMs / 1000).toFixed(1)}s${missingNote}`, {

@@ -367,6 +367,21 @@ export interface RenderPatch {
   bgmFile: string;
 }
 
+/** 成片 URL；版本号变了播放器才会换新片 */
+export function resultUrl(version?: string): string {
+  return `${BASE}/result${version ? `?v=${encodeURIComponent(version)}` : ""}`;
+}
+
+/**
+ * 成片海报：淡入结束后的那一帧。
+ *
+ * 成片带 fade-in，播放器挂载时直接显示首帧会是黑的，这张图先用上。
+ * 版本号同上；接口拿不到图时返回 404，播放器自动退回无 poster。
+ */
+export function resultPosterUrl(version?: string): string {
+  return `${BASE}/result/poster${version ? `?v=${encodeURIComponent(version)}` : ""}`;
+}
+
 /** 配音与素材命中缓存时只重跑合成 */
 export async function renderVideo(patch: RenderPatch): Promise<TaskState> {
   const data = await request<{ state: TaskState }>(

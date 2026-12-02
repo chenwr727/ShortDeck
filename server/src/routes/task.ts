@@ -6,6 +6,7 @@ import { MATERIAL_SOURCES, PROMPT_SOURCES, RESOLUTIONS, ttsEngines } from "../me
 import { langOf, type Lang } from "../i18n.js";
 import { type ErrorKey, errorMessage, TaskError, userError, userText } from "../errors.js";
 import { taskManager, type MaterialReplacement } from "../task/manager.js";
+import { ensurePoster } from "../services/poster.js";
 import { mimeOf, sendFileWithRange } from "./send.js";
 import type {
   CardPrefs,
@@ -476,6 +477,28 @@ export async function registerTaskRoutes(app: FastifyInstance): Promise<void> {
       contentType: "video/mp4",
       downloadName: req.query.download === "1" ? filename : undefined,
     });
+  });
+
+  /**
+   * 成片海报，播放器首屏用它顶上。
+   *
+   * 成片开头有 fade-in 的黑场，`<video>` 挂载时直接显示首帧就是一块黑；
+   * 这张图取的是淡入结束后的画面。抽不出来就回 404，前端会退回无 poster 的状态。
+   */
+  app.get("/api/result/poster", async (req, reply) => {
+    const state = taskManager.getState();
+    const file = state?.result;
+    if (!file || !fs.existsSync(file)) {
+      return failText(reply, "noVideo", 404);
+    }
+
+    const poster = await ensurePoster(file);
+    if (!poster) {
+      return failText(reply, "noPoster", 404);
+    }
+
+    // 海报跟成片同版本，键在 updatedAt 上，可以放心让浏览器长缓存
+    return sendFileWithRange(reply, poster, req.headers.range, { contentType: "image/jpeg" });
   });
 
   /** SSE 快照推送 */

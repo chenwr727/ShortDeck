@@ -67,6 +67,10 @@ export const ERRORS = {
     zh: "剧本格式错误：第 {n} 段没有有效对话",
     en: "Bad script format: section {n} has no usable dialogue",
   },
+  scriptDialogueNoContent: {
+    zh: "剧本格式错误：第 {n} 段的台词缺少正文，每条对话要有 content（字符串）",
+    en: "Bad script format: a line in section {n} has no text; each dialogue needs `content` (a string)",
+  },
   scriptNoDialogue: {
     zh: "剧本格式错误：没有有效对话",
     en: "Bad script format: no usable dialogue at all",
@@ -237,6 +241,7 @@ export const ERRORS = {
   badFile: { zh: "文件名不合法", en: "Invalid file name" },
   noAudio: { zh: "音频不存在", en: "Audio not found" },
   noVideo: { zh: "还没有生成成片", en: "No final cut yet" },
+  noPoster: { zh: "暂时取不到成片封面", en: "Can't grab a poster frame for the video" },
 
   // 抓取
   fetchBlocked: {

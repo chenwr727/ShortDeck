@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -37,6 +37,10 @@ interface ClipOptions {
   role?: string;
   line?: string;
   rightAccent?: string;
+  /** CompareCard 左右两栏：组件签名就是平铺的 left / right */
+  left?: unknown;
+  right?: unknown;
+  /** 老调用方可能仍传嵌套结构，clipProps 会摊平兜底 */
   compare?: unknown;
   timeline?: unknown;
   stat?: unknown;
@@ -64,15 +68,7 @@ export function lastRenderErrorMessage(): string {
   return lastRenderError;
 }
 
-/**
- * 找一只能被 Remotion 拉起来的 Chromium。
- *
- * 桌面端的后端进程由 electron.exe 带起来（ELECTRON_RUN_AS_NODE），
- * 这种情况下 Remotion 自己察觉不到可用浏览器：找不到随包 chrome-headless-shell
- * 时它会回退到内置探测，而内置探测在 Electron 环境里会失败
- * （"Failed to launch the browser process! Closed with 0 signal: null"）。
- * 结果就是卡片预览永远渲不出来。所以这里显式给一个可执行路径。
- */
+/** 找一只能被 Remotion 拉起来的 Chromium；Electron 环境下 Remotion 的自动探测会失败 */
 function resolveBrowserExecutable(): string | undefined {
   // 显式指定优先，开发态常用它指到自己装的 Chrome
   const explicit = process.env.REMOTION_BROWSER?.trim();
@@ -105,14 +101,73 @@ function resolveBrowserExecutable(): string | undefined {
   return candidates.find((file) => fs.existsSync(file));
 }
 
-/**
- * 找一个 ffmpeg 真的能写入的临时目录。
- *
- * Remotion 的中间产物全走 os.tmpdir()（TMPDIR/TMP/TEMP）。有些机器上系统 Temp
- * 对 ffmpeg 拒绝写入（pre-encode.mp4: Permission denied），整段渲染就挂在这一步。
- * 顺序：显式配置 > 当前 tmpdir（可写就直接用）> 数据目录下的 .tmp-render。
- */
+/** 找 Remotion 随包的 ffmpeg；探目录可写性必须用它，安全软件会按进程路径拦写入 */
+function remotionFfmpeg(): string | null {
+  const dir = remotionDir();
+  if (!dir) return null;
+
+  const scoped = path.join(dir, "node_modules", "@remotion");
+  const exe = process.platform === "win32" ? "ffmpeg.exe" : "ffmpeg";
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(scoped);
+  } catch {
+    return null;
+  }
+
+  for (const name of entries) {
+    // compositor-win32-x64-msvc / compositor-darwin-arm64 ...
+    if (!name.startsWith("compositor-")) continue;
+    const file = path.join(scoped, name, exe);
+    if (fs.existsSync(file)) return file;
+  }
+  return null;
+}
+
+/** 真的让 ffmpeg 在这个目录写一个文件；找不到随包 ffmpeg 时退回 Node 探测 */
+function ffmpegCanWrite(dir: string): boolean {
+  const probe = path.join(dir, `.aisv-write-${process.pid}-${Date.now()}.wav`);
+  const ffmpeg = remotionFfmpeg();
+
+  try {
+    if (!ffmpeg) {
+      fs.writeFileSync(probe, "1");
+      return true;
+    }
+
+    const result = spawnSync(
+      ffmpeg,
+      [
+        "-hide_banner",
+        "-nostdin",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "anullsrc=r=44100:cl=stereo",
+        "-t",
+        "0.05",
+        "-c:a",
+        "pcm_s16le",
+        probe,
+      ],
+      { stdio: "ignore", timeout: 15_000, windowsHide: true },
+    );
+    return result.status === 0 && fs.existsSync(probe);
+  } catch {
+    return false;
+  } finally {
+    fs.rmSync(probe, { force: true });
+  }
+}
+
+/** 每个进程只探一次：候选目录要逐个拉起 ffmpeg，没必要每张卡都试 */
+let cachedTempDir: string | null = null;
+
+/** 找一个 ffmpeg 真的能写入的临时目录：显式配置 > 当前 tmpdir > 数据目录下的 .tmp-render */
 function resolveTempDir(): string | undefined {
+  if (cachedTempDir !== null) return cachedTempDir || undefined;
+
   const explicit = process.env.SHORTDECK_RENDER_TMP?.trim();
   const candidates = [explicit, os.tmpdir(), path.join(dataDir(), ".tmp-render")].filter((dir): dir is string =>
     Boolean(dir),
@@ -121,15 +176,16 @@ function resolveTempDir(): string | undefined {
   for (const dir of candidates) {
     try {
       fs.mkdirSync(dir, { recursive: true });
-      // 只 stat 不够：这里要的是「能真的建出文件并写进去」
-      const probe = path.join(dir, `.aisv-write-${process.pid}-${Date.now()}`);
-      fs.writeFileSync(probe, "1");
-      fs.rmSync(probe, { force: true });
-      return dir;
     } catch {
-      // 换下一个候选目录
+      continue;
+    }
+    if (ffmpegCanWrite(dir)) {
+      cachedTempDir = dir;
+      return dir;
     }
   }
+
+  cachedTempDir = "";
   return undefined;
 }
 
@@ -141,17 +197,11 @@ function spawnRender(dir: string, propsFile: string, signal?: AbortSignal, timeo
     const env: NodeJS.ProcessEnv = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
     delete env.NODE_OPTIONS;
 
-    /*
-     * Electron 环境必须显式给浏览器路径：此时 process.execPath 是 electron.exe，
-     * Remotion 的自动探测会拉不起来（见 resolveBrowserExecutable 注释）。
-     */
+    // Electron 环境下必须显式给浏览器路径，Remotion 的自动探测拉不起来
     const browser = resolveBrowserExecutable();
     if (browser) env.REMOTION_BROWSER = browser;
 
-    /*
-     * 系统 Temp 对 ffmpeg 不可写时换到数据目录，否则 pre-encode 必失败。
-     * 三个变量都要给：Node 读 TMPDIR，Windows 上的库多读 TMP/TEMP。
-     */
+    // 系统 Temp 对 ffmpeg 不可写时换到数据目录；三个变量都要给，Node 读 TMPDIR，Windows 上的库多读 TMP/TEMP
     const tempDir = resolveTempDir();
     if (tempDir && tempDir !== os.tmpdir()) {
       env.TMPDIR = tempDir;
@@ -188,8 +238,8 @@ function spawnRender(dir: string, propsFile: string, signal?: AbortSignal, timeo
   });
 }
 
-/** 视频与静帧共用同一份 props 结构，避免两边字段漂移 */
-function clipProps(options: ClipOptions, durationInFrames: number): Record<string, unknown> {
+/** 视频与静帧共用同一份 props 结构，避免两边字段漂移；导出仅为测试 */
+export function clipProps(options: ClipOptions, durationInFrames: number): Record<string, unknown> {
   const props: Record<string, unknown> = {
     compositionId: options.compositionId,
     title: options.title,
@@ -206,12 +256,13 @@ function clipProps(options: ClipOptions, durationInFrames: number): Record<strin
     durationInFrames,
   };
 
-  // CompareCard 组件读 left/right，不能只传 compare
-  if (options.compare !== undefined && options.compare !== null) {
-    const side = options.compare as { left?: unknown; right?: unknown };
-    props.left = side.left ?? { name: "", stance: "" };
-    props.right = side.right ?? { name: "", stance: "" };
-    props.compare = options.compare;
+  // CompareCard 读的是平铺的 left / right，嵌套的 compare 在这里摊平兜底
+  const nested = options.compare as { left?: unknown; right?: unknown } | undefined;
+  const leftSide = options.left ?? nested?.left;
+  const rightSide = options.right ?? nested?.right;
+  if (leftSide !== undefined || rightSide !== undefined) {
+    props.left = leftSide ?? { name: "", stance: "" };
+    props.right = rightSide ?? { name: "", stance: "" };
   }
   props.role = options.role ?? "";
   props.line = options.line ?? "";
@@ -301,12 +352,14 @@ export function renderIntro(options: CardOptions): Promise<boolean> {
   return renderClip({ ...options, compositionId: "TitleCard", label: "AI 摘要" });
 }
 
-/** 片尾：关注引导 */
-export function renderOutro(options: CardOptions & { handle?: string; subtitle?: string }): Promise<boolean> {
+/** 片尾：关注引导卡；label 缺省用中性结束语，调用方传了就以它为准 */
+export function renderOutro(
+  options: CardOptions & { handle?: string; subtitle?: string; label?: string },
+): Promise<boolean> {
   return renderClip({
     ...options,
     compositionId: "OutroCard",
-    label: "下期见",
+    label: options.label ?? "THE END",
     handle: options.handle,
     subtitle: options.subtitle,
   });
@@ -350,6 +403,10 @@ export interface SpecCardOptions extends CardOptions {
   role?: string;
   line?: string;
   rightAccent?: string;
+  /** CompareCard 左右两栏：组件签名就是平铺的 left / right */
+  left?: unknown;
+  right?: unknown;
+  /** 老调用方可能仍传嵌套结构，clipProps 会摊平兜底 */
   compare?: unknown;
   timeline?: unknown;
   stat?: unknown;
@@ -373,6 +430,8 @@ export function renderCard(options: SpecCardOptions): Promise<boolean> {
     role: options.role,
     line: options.line,
     rightAccent: options.rightAccent,
+    left: options.left,
+    right: options.right,
     compare: options.compare,
     timeline: options.timeline,
     stat: options.stat,
@@ -424,10 +483,7 @@ export interface SubtitleLayerOptions extends SubtitleLayerStyle {
   signal?: AbortSignal;
 }
 
-/**
- * 渲染整片字幕为透明 VP9/webm。
- * 注意：合流时必须显式用 libvpx-vp9 解码，ffmpeg 原生 vp9 解码器会丢掉 alpha。
- */
+/** 渲染整片字幕为透明 VP9/webm；合流时必须显式用 libvpx-vp9 解码，否则会丢 alpha */
 export async function renderSubtitleLayer(options: SubtitleLayerOptions): Promise<boolean> {
   const dir = remotionDir();
   if (!dir) {
@@ -476,13 +532,7 @@ export async function renderSubtitleLayer(options: SubtitleLayerOptions): Promis
   }
 }
 
-/**
- * 渲染一张卡的透明信息层（VP9 + alpha），给 ffmpeg overlay 用。
- *
- * 与 renderCard 的区别：不转码成 h264、不补静音轨 —— alpha 会丢。
- * 素材由合成阶段的原有管线渲染（保留运镜），信息层单独叠上去，
- * 这样底图是真正的视频而不是抽出来的一帧静图。
- */
+/** 渲染一张卡的透明信息层（VP9 + alpha）；不转码成 h264、不补静音轨，否则 alpha 会丢 */
 export async function renderCardLayer(options: SpecCardOptions): Promise<boolean> {
   const dir = remotionDir();
   if (!dir) {
@@ -496,13 +546,7 @@ export async function renderCardLayer(options: SpecCardOptions): Promise<boolean
   fs.writeFileSync(
     propsFile,
     JSON.stringify({
-      /*
-       * 透明层永远不带底图。
-       *
-       * 底图（bgImage）是素材抽帧做的静帧，只用于「素材缺失时整段顶替」的卡片。
-       * 透明层是要叠到活的素材视频上的，带上底图就等于把素材整幅盖死 ——
-       * 成片里看到的是静帧，运镜全被埋掉。这里显式抹掉，不依赖组件自觉。
-       */
+      // 透明层永远不带底图：底图是静帧，会把活素材的运镜整幅盖死
       ...clipProps({ ...options, bgImage: undefined, transparent: true }, durationInFrames),
       codec: "vp9",
       output: options.output,
@@ -521,10 +565,7 @@ export async function renderCardLayer(options: SpecCardOptions): Promise<boolean
   }
 }
 
-/**
- * 只渲染一帧静态图，预览页用它秒开。
- * 取 62% 处的帧，此时入场动画已经结束、又还没到收尾。
- */
+/** 只渲染一帧静态图供预览页秒开；缺省取 62% 处的帧，此时入场动画已结束、又还没到收尾 */
 export async function renderCardStill(options: SpecCardOptions & { frame?: number }): Promise<boolean> {
   const dir = remotionDir();
   if (!dir) {

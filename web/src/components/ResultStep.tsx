@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { RenderPatch } from "../api";
+import { resultPosterUrl, resultUrl, type RenderPatch } from "../api";
 import { useT } from "../i18n";
 import { COMPOSE_STAGE_IDS } from "../phases";
 import type { Meta, TaskState } from "../types";
@@ -202,10 +202,12 @@ export function ResultStep(props: ResultStepProps) {
 
         <div className="panel-stage">
           {hasVideo ? (
-            // updatedAt 作版本号，播放器才会换新片
+            // updatedAt 作版本号，播放器才会换新片；海报挡住 fade-in 的黑场
             <video
               className="player"
-              src={`/api/result?v=${encodeURIComponent(task.updatedAt)}`}
+              src={resultUrl(task.updatedAt)}
+              poster={resultPosterUrl(task.updatedAt)}
+              preload="metadata"
               controls
               playsInline
             />
