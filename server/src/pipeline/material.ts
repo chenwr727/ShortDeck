@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { bool, loadConfig, num, numberOrZero } from "../config.js";
 import { chat, extractJsonArray, extractJsonObject } from "../services/llm.js";
-import { downloadMaterial, searchMaterials, shortenTerms } from "../services/material.js";
+import { downloadMaterial, isUnusableBackdrop, searchMaterials, shortenTerms } from "../services/material.js";
 import { loadSearchTermsPrompt, loadVideoSelectPrompt, loadVisionSelectPrompt } from "../services/prompts.js";
 import type {
   AudioManifest,
@@ -29,10 +29,7 @@ const REQUEST_INTERVAL = 400;
 const VISION_MAX_IMAGES = 12;
 /** 新素材少于这个数就放宽到已用过的候选，避免越往后越没得选 */
 const MIN_FRESH_CANDIDATES = 6;
-/**
- * 一个检索词至少带来这么多新候选才算有收获。
- * 实测同段 5 个词高度重叠（第 1 个占 61%），低于这个数说明后面的词在重复劳动。
- */
+/** 一个检索词至少带来这么多新候选才算有收获 */
 const MIN_GAIN_PER_TERM = 3;
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -108,22 +105,11 @@ function fallbackTerms(content: string): string[] {
   return phrases.length > 0 ? phrases : [content.slice(0, 12) || "video"];
 }
 
-/**
- * 每段生成 5 个检索词，落盘 _terms.json。
- *
- * 画幅和时长必须告诉模型：图库里同一句话横屏结果远多于竖屏，
- * 不说明就会拿到一堆 3840×2160，成片只能裁掉大半画面。
- * Pixabay 把 `vertical` 当筛选词而不是普通关键词（实测带这个词的检索
- * 竖屏占比从 0% 涨到 35~70%，总结果还多 4~5 倍），所以竖屏任务要让它进词。
- */
+/** 每段生成 5 个检索词，落盘 _terms.json；画幅和时长必须告诉模型，竖屏任务要让 `vertical` 进词 */
 async function generateTerms(ctx: TaskContext, transcript: Transcript, audio?: AudioManifest): Promise<string[][]> {
   const file = path.join(ctx.workspace, TERMS_FILE);
   const prompt = loadSearchTermsPrompt();
-  /*
-   * 检索词带提示词指纹：改了 material.json 里的规则（画幅约束、时长约束）后，
-   * 老工作区若还复用旧 _terms.json，新规则永远不生效 —— 用户会以为改了提示词没反应。
-   * 旧格式是裸的 string[][]，没有指纹，一律当作过期重生成。
-   */
+  // 检索词带提示词指纹：规则改了之后旧的 _terms.json 必须作废重生成
   const promptStamp = termsPromptStamp();
   if (fs.existsSync(file)) {
     try {
@@ -164,15 +150,7 @@ async function generateTerms(ctx: TaskContext, transcript: Transcript, audio?: A
 
   const collected = new Map<number, string[]>();
 
-  /*
-   * 整批问一次，模型经常只回前一两段。
-   *
-   * 根因不是模型吝啬，是 `response_format: json_object` 在这个服务端上会把
-   * 长数组截断：实测 6 段请求，json_object 模式只吐 182 字符 / 1 段
-   * （completion_tokens 却是 1282），同一请求去掉 json_object 就给全了
-   * 1112 字符 / 6 段。所以这里**不用 json_object**，直接让模型输出裸数组，
-   * 再自己从文本里抽 JSON —— 提示词本来就要求「直接输出数组、不要代码块」。
-   */
+  // 整批问一次会漏段：json_object 模式会截断长数组，所以直接让模型输出裸数组再自己抽 JSON
   const covered = () => payload.filter((item) => (collected.get(item.id)?.length ?? 0) >= 5).length;
   for (let attempt = 1; attempt <= 3; attempt++) {
     if (covered() >= Math.ceil(payload.length * 0.5)) break;
@@ -228,13 +206,7 @@ async function generateTerms(ctx: TaskContext, transcript: Transcript, audio?: A
   return terms;
 }
 
-/**
- * 兜底纠正画幅词与词长。
- *
- * 提示词已经要求模型加 `vertical` 并控制长度，但模型偶尔会漏：
- * 漏一个 `vertical` 就等于丢掉大部分竖屏候选，词太长又会把 `vertical`
- * 的筛选效果稀释掉（实测 4 词以上竖屏占比掉到 5~10%）。所以这里按画幅硬修一次。
- */
+/** 兜底纠正画幅词与词长：横屏最多留 4 个词，竖屏固定 `vertical` + 2 个实义词 */
 export function fitOrientation(terms: string[], portrait: boolean): string[] {
   return terms.map((term) => {
     const words = term
@@ -250,31 +222,18 @@ export function fitOrientation(terms: string[], portrait: boolean): string[] {
       return words.slice(0, 4).join(" ");
     }
 
-    /*
-     * 竖屏：vertical + 最多 2 个实义词 = 3 个单词。
-     * 取前两个词而不是随机挑，因为提示词要求「中心词在前、修饰在后」。
-     */
+    // 竖屏：vertical + 最多 2 个实义词 = 3 个单词；提示词要求中心词在前、修饰在后
     return ["vertical", ...words.slice(0, 2)].join(" ");
   });
 }
 
 interface SelectOutcome {
   item: MaterialInfo | null;
-  /**
-   * 视觉选片**永久**不可用（模型不支持图片输入）。
-   * 只有这种情况才该关掉后续所有段的看图；
-   * 偶发的超时、限流、返回格式异常都只影响当前段。
-   */
+  /** 视觉选片**永久**不可用（模型不支持图片输入）；只有这种情况才该关掉后续所有段的看图 */
   visionUnsupported: boolean;
 }
 
-/**
- * 判断视觉选片失败是不是「这个模型根本看不了图」。
- *
- * 两者后果完全不同：不支持图片意味着后面每段都会白跑一次 240 秒超时的请求，
- * 必须立刻关掉；而超时、限流、返回格式错都是临时的，关掉就等于让后面所有段落
- * 都退化成标签选片 —— 而 Pexels 根本不返回标签，那样等于盲选。
- */
+/** 判断视觉选片失败是不是「这个模型根本看不了图」 */
 export function isVisionUnsupported(error: unknown): boolean {
   const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
   return [
@@ -321,10 +280,7 @@ function takeFromOrdered(ordered: MaterialInfo[], ids: unknown[], audioLength: n
   return fallback;
 }
 
-/**
- * 看缩略图选片。Pexels 接口不返回 tags，纯文本选片等于盲选，这里直接让模型看画面。
- * 图片顺序与候选 id 一一对应，模型只需要回答编号。
- */
+/** 看缩略图选片；Pexels 不返回 tags，纯文本选片等于盲选。图片顺序与候选 id 一一对应 */
 async function visionSelect(
   ctx: TaskContext,
   content: string,
@@ -335,9 +291,9 @@ async function visionSelect(
   if (usable.length < 3) return null;
 
   const targetRatio = ctx.options.width / ctx.options.height;
-  // 有贴合的候选时，不把看图的额度浪费在零相关素材上
-  const relevant = relevantOnly(usable);
-  const pool = relevant.length >= 3 ? relevant : usable;
+  // 有贴合的候选时，不把看图的额度浪费在跑题素材上；连贴切的都不够 3 张才退一档
+  const exact = tierOf(usable, 2);
+  const pool = exact.length >= 3 ? exact : relevantOnly(usable);
   const ordered = [...pool]
     .sort((a, b) => visionScore(b, targetRatio, audioLength) - visionScore(a, targetRatio, audioLength))
     .slice(0, VISION_MAX_IMAGES);
@@ -383,13 +339,7 @@ async function visionSelect(
   return picked;
 }
 
-/**
- * 让模型挑选语义最贴合的候选：先看图，看图不可用时退回标签文本。
- *
- * `visionUnsupported` 只在「模型不支持图片」时为真 —— 那是模型能力问题，
- * 后面每段再试都是白等一次 240 秒超时。临时错误（超时/限流/格式）不关，
- * 下一段继续尝试，避免一次抖动就让整条视频退化成盲选。
- */
+/** 让模型挑选语义最贴合的候选：先看图，看图不可用时退回标签文本；`visionUnsupported` 只表示模型不支持图片 */
 async function aiSelect(
   ctx: TaskContext,
   content: string,
@@ -444,37 +394,64 @@ async function aiSelect(
   return { item: null, visionUnsupported: false };
 }
 
-interface PickedMaterial {
+/** 选中的素材与它是否需要循环铺满；导出供单测覆盖选片口径 */
+export interface PickedMaterial {
   item: MaterialInfo;
   /** 素材短于配音，合成时循环铺满 */
   loop: boolean;
 }
 
+interface TieredPick {
+  picked: PickedMaterial;
+  /** 命中时用的是哪一档：2 贴切，1 只蒙对通用词 */
+  floor: number;
+}
+
 /** 优先够长且最短的，否则取最长的 */
-function pickForSegment(candidates: MaterialInfo[], audioLength: number, used: Set<string>): PickedMaterial | null {
+export function pickForSegment(
+  candidates: MaterialInfo[],
+  audioLength: number,
+  used: Set<string>,
+): PickedMaterial | null {
   const fresh = candidates.filter((c) => !used.has(c.url));
   if (fresh.length === 0) return null;
 
-  const enough = fresh.filter((c) => c.duration >= audioLength);
+  const enough = strongestOnly(fresh.filter((c) => c.duration >= audioLength));
   if (enough.length > 0) {
     return { item: enough.reduce((best, current) => (current.duration < best.duration ? current : best)), loop: false };
   }
 
-  const longest = fresh.reduce((best, current) => (current.duration > best.duration ? current : best));
+  // 都不够长时退而求其次：命中强度最高的那批里取最长的
+  const longest = strongestOnly(fresh).reduce((best, current) => (current.duration > best.duration ? current : best));
   return { item: longest, loop: true };
 }
 
-/** 先按画幅接近挑，挑不到再放宽；两种情况都优先避开零相关素材 */
+/** 只留命中强度最高的那批；强度相同就都留着，交给时长去挑 */
+function strongestOnly(list: MaterialInfo[]): MaterialInfo[] {
+  if (list.length === 0) return [];
+  const top = Math.max(...list.map((c) => c.hits ?? 0));
+  return list.filter((c) => (c.hits ?? 0) === top);
+}
+
+/** 先按贴合度分两档挑（2 分优先，1 分次之），零相关一律不用；挑不到返回 null 让上层退回设计卡 */
 function chooseMaterial(
   preferred: MaterialInfo[],
   fallback: MaterialInfo[],
   audioLength: number,
   used: Set<string>,
-): PickedMaterial | null {
-  return (
-    pickForSegment(relevantOnly(preferred), audioLength, used) ??
-    pickForSegment(relevantOnly(fallback), audioLength, used)
-  );
+): TieredPick | null {
+  for (const floor of [2, 1]) {
+    const picked =
+      pickForSegment(tierOf(preferred, floor), audioLength, used) ??
+      pickForSegment(tierOf(fallback, floor), audioLength, used);
+    if (picked) return { picked, floor };
+  }
+  return null;
+}
+
+/** 按贴合度下限取候选档位 */
+function tierOf(list: MaterialInfo[], floor: number): MaterialInfo[] {
+  return list.filter((c) => relevanceOf(c) >= floor);
 }
 
 /** 排除已用过的素材 */
@@ -495,7 +472,10 @@ function termsPromptStamp(): string {
   return createHash("sha1").update(loadSearchTermsPrompt()).digest("hex").slice(0, 12);
 }
 
-/** 来源、画幅、时长门槛、选片方式、镜头数、检索词规则任一变化都要重新匹配 */
+/** 相关性判定规则的版本号；改 `relevanceOf` 的判定口径时手动加一，否则旧分数会被当成有效缓存复用 */
+const RELEVANCE_RULE_VERSION = 7;
+
+/** 来源、画幅、时长门槛、选片方式、镜头数、检索词与相关性规则任一变化都要重新匹配 */
 function materialSignature(
   options: GenerateOptions,
   minDuration: number,
@@ -509,6 +489,7 @@ function materialSignature(
     options.height,
     minDuration,
     vision,
+    RELEVANCE_RULE_VERSION,
     shots,
     termsStamp,
   ]);
@@ -556,6 +537,8 @@ export async function searchCandidates(
   const candidates: MaterialInfo[] = [];
   const seen = new Set<string>();
   const requested = new Set<string>();
+  /** 当不了底而被扔掉的条数，收尾时写进日志让用户知道过滤确实在工作 */
+  let blocked = 0;
 
   /** 返回本次真正新增的候选数，用来判断这次检索有没有收获 */
   const fetchPage = async (term: string, page: number): Promise<number> => {
@@ -575,15 +558,17 @@ export async function searchCandidates(
     for (const item of found) {
       if (seen.has(item.url) || used.has(item.url)) continue;
       seen.add(item.url);
+      // 当不了底的画面在这里就扔，不让它进候选池
+      if (isUnusableBackdrop(item.tags)) {
+        blocked++;
+        continue;
+      }
       candidates.push(item);
     }
     return candidates.length - before;
   };
 
-  /**
-   * 没有贴切结果时用更短的两词短语重搜。判据是「有没有 2 分候选」而不是
-   * 「有没有结果」：后者会返回 10 条只命中 room 的猫和壁炉，等于没搜到。
-   */
+  /** 没有贴切结果时用更短的两词短语重搜，判据是「有没有 2 分候选」而不是「有没有结果」 */
   const searchTerm = async (term: string): Promise<void> => {
     const before = candidates.length;
     await fetchPage(term, 1);
@@ -604,16 +589,12 @@ export async function searchCandidates(
   };
 
   // 截断前按贴合度重排，别让后搜到的贴切素材被前一批挤掉
-  const take = (): MaterialInfo[] =>
-    [...candidates].sort((a, b) => relevanceOf(b) - relevanceOf(a)).slice(0, MAX_CANDIDATES);
+  const take = (): MaterialInfo[] => {
+    if (blocked > 0) ctx.log(logText("unusableSkipped", { n: blocked }), "warn");
+    return [...candidates].sort((a, b) => relevanceOf(b) - relevanceOf(a)).slice(0, MAX_CANDIDATES);
+  };
 
-  /*
-   * 逐个词搜，按新增候选数决定要不要继续。
-   *
-   * 同一段的 5 个词高度重叠（`vertical stock chart` 与 `vertical trading floor`
-   * 结果重合 9/20），连续两个词没带来新候选就说明这组词到头了 ——
-   * 继续翻页也是重复劳动，把剩下的词留给用户点「换一个」时用。
-   */
+  // 逐个词搜，连续两个词没带来新候选就说明这组词到头了
   let barren = 0;
   for (const term of terms) {
     if (ctx.signal.aborted) throw new DOMException("已取消", "AbortError");
@@ -644,13 +625,7 @@ export async function searchCandidates(
   return take();
 }
 
-/**
- * 匹配素材，阶段收尾由调用方负责。
- *
- * `onItem` 在每段素材下载完成后立刻回调，让上层能「完成一段就露一段」，
- * 而不是等整条跑完 1 分多钟才见到第一段。回调里的异常不会中断匹配 ——
- * 它只是进度通知，不该拖垮主流程。
- */
+/** 匹配素材，阶段收尾由调用方负责；`onItem` 在每段下载完成后立刻回调，回调异常不会中断匹配 */
 export async function runMaterialStage(
   ctx: TaskContext,
   transcript: Transcript,
@@ -698,6 +673,12 @@ export async function runMaterialStage(
     }
   };
 
+  /** 贴切素材不够、退到只蒙对通用词的候选时报一笔，方便回看检索词 */
+  const warnLoose = (paragraph: number, pool: MaterialInfo[]): void => {
+    const exact = pool.filter((c) => relevanceOf(c) >= 2).length;
+    ctx.log(logText("loosePick", { n: paragraph, exact }), "warn");
+  };
+
   for (let pi = 0; pi < transcript.paragraphs.length; pi++) {
     const paragraph = transcript.paragraphs[pi];
     if (!paragraph) continue;
@@ -730,16 +711,22 @@ export async function runMaterialStage(
     const content = paragraph.dialogues.map((d) => `${d.speaker}：${d.contents.join("")}`).join("\n");
     const preferred = pool.filter((c) => isAspectClose(c, ctx.options.width, ctx.options.height));
 
-    /*
-     * 视觉选片优先。只有「模型不支持图片」才把后续段落的看图关掉；
-     * 临时失败（超时/限流/格式错）不影响下一段继续尝试。
-     */
+    // 视觉选片优先；只有「模型不支持图片」才把后续段落的看图关掉
     const selection = await aiSelect(ctx, content, pool, audioLength, allowVision);
     if (selection.visionUnsupported) allowVision = false;
     let picked: PickedMaterial | null = selection.item ? fromAiPick(selection.item, audioLength, used) : null;
-    picked ??= chooseMaterial(preferred, pool, audioLength, used);
+    // 选片模型可能挑中跑题画面：只有 1 分时先用规则档位找贴切的，实在没有才认它的选择
+    if (picked && relevanceOf(picked.item) < 2) {
+      const better = chooseMaterial(preferred, pool, audioLength, used);
+      if (better?.floor === 2) picked = better.picked;
+      else if (better) warnLoose(pi + 1, pool);
+    } else if (!picked) {
+      const first = chooseMaterial(preferred, pool, audioLength, used);
+      picked = first?.picked ?? null;
+      if (first && first.floor < 2) warnLoose(pi + 1, pool);
+    }
     // 全都用过时允许复用，画面重复好过中断流程
-    picked ??= chooseMaterial(preferred, pool, audioLength, new Set());
+    picked ??= chooseMaterial(preferred, pool, audioLength, new Set())?.picked ?? null;
     if (!picked) {
       if (quoteFallback) {
         ctx.log(logText("noPickForSection", { n: pi + 1 }), "warn");
@@ -780,7 +767,9 @@ export async function runMaterialStage(
           "warn",
         );
         picked =
-          chooseMaterial(preferred, pool, audioLength, used) ?? chooseMaterial(preferred, pool, audioLength, new Set());
+          chooseMaterial(preferred, pool, audioLength, used)?.picked ??
+          chooseMaterial(preferred, pool, audioLength, new Set())?.picked ??
+          null;
       }
     }
 
@@ -807,16 +796,22 @@ export async function runMaterialStage(
       }),
     );
 
-    // 段内补充镜头：一条素材撑满整段最容易显得呆板
+    // 段内补充镜头只认贴切档（2 分），宁可不补也不要跑题画面
     const shots: MaterialInfo[] = [];
     for (let k = 1; k < shotsPerParagraph; k++) {
       const excluded = new Set([item.url, ...shots.map((s) => s.url)]);
       const extra = chooseMaterial(
-        preferred.filter((c) => !excluded.has(c.url)),
-        pool.filter((c) => !excluded.has(c.url)),
+        tierOf(
+          preferred.filter((c) => !excluded.has(c.url)),
+          2,
+        ),
+        tierOf(
+          pool.filter((c) => !excluded.has(c.url)),
+          2,
+        ),
         Math.max(1, audioLength / shotsPerParagraph),
         used,
-      );
+      )?.picked;
       if (!extra) break;
 
       try {

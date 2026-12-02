@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fitOrientation, isVisionUnsupported } from "./material.js";
+import { fitOrientation, isVisionUnsupported, pickForSegment } from "./material.js";
+import type { MaterialInfo } from "../types.js";
 
 /**
  * 画幅词兜底。
@@ -85,4 +86,59 @@ test("非 Error 输入也能判断，不会抛异常", () => {
   assert.equal(isVisionUnsupported("does not support image"), true);
   assert.equal(isVisionUnsupported(undefined), false);
   assert.equal(isVisionUnsupported(null), false);
+});
+
+/**
+ * 段内选片。
+ *
+ * 「够长」必须优先于「命中强」：早先先按命中强度收窄再筛时长，
+ * 于是命中 3 词但只有 5 秒的素材会压过命中 2 词但有 20 秒的素材，
+ * 15 秒的段落被循环铺满 —— 观感是同一段画面反复播放。
+ */
+
+const clip = (url: string, duration: number, hits: number): MaterialInfo => ({
+  id: 0,
+  url,
+  duration,
+  width: 1080,
+  height: 1920,
+  tags: "",
+  views: 0,
+  isAiGenerated: false,
+  imageUrl: "",
+  videoPath: "",
+  hits,
+});
+
+test("够长的素材优先，即使命中强度更低", () => {
+  const picked = pickForSegment([clip("short-strong", 5, 3), clip("long-weaker", 20, 2)], 15, new Set());
+  assert.equal(picked?.item.url, "long-weaker");
+  assert.equal(picked?.loop, false);
+});
+
+test("都够长时取最短的那条，够用就好不浪费", () => {
+  const picked = pickForSegment([clip("a", 30, 2), clip("b", 16, 2), clip("c", 60, 2)], 15, new Set());
+  assert.equal(picked?.item.url, "b");
+  assert.equal(picked?.loop, false);
+});
+
+test("都够长时仍按命中强度决胜", () => {
+  const picked = pickForSegment([clip("weak", 16, 1), clip("strong", 18, 3)], 15, new Set());
+  assert.equal(picked?.item.url, "strong");
+});
+
+test("没有够长的才退回循环，取命中最高里最长的", () => {
+  const picked = pickForSegment([clip("strong-short", 4, 3), clip("weak-long", 9, 1)], 15, new Set());
+  assert.equal(picked?.item.url, "strong-short");
+  assert.equal(picked?.loop, true);
+});
+
+test("用过的素材不再选；全用过则不选", () => {
+  const used = new Set(["a"]);
+  assert.equal(pickForSegment([clip("a", 20, 2), clip("b", 20, 2)], 15, used)?.item.url, "b");
+  assert.equal(pickForSegment([clip("a", 20, 2)], 15, used), null);
+});
+
+test("空候选返回 null，不会因为 Math.max 取到 -Infinity", () => {
+  assert.equal(pickForSegment([], 15, new Set()), null);
 });

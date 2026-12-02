@@ -162,6 +162,13 @@ export interface MaterialInfo {
    * 旧版 _videos.json 没有这个字段，读取时按 2 处理。
    */
   relevance?: Relevance;
+  /**
+   * 命中的内容词数，同一档位内用它排序。
+   *
+   * 整段都找不到贴切素材时只能从 1 分里挑，蒙中 2 个词的画面
+   * 比蒙中 1 个的接近稿子。缺省按 0 处理。
+   */
+  hits?: number;
 }
 
 /** 素材与检索词的贴合度，越大越贴合 */

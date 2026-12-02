@@ -224,6 +224,10 @@ export const LOG_TEXT = {
     zh: "连续两个检索词几乎没带来新素材（当前 {n} 个），停止继续检索",
     en: "Two terms in a row brought almost nothing new ({n} so far), stopping the search",
   },
+  unusableSkipped: {
+    zh: "跳过 {n} 条当不了底的素材（绿幕、烟花、图表、背景模板）",
+    en: "Skipped {n} clips unusable as a backdrop (green screen, fireworks, charts, templates)",
+  },
   reuseMaterial: {
     zh: "复用已匹配的素材（_videos.json）",
     en: "Reusing the matched footage (_videos.json)",
@@ -247,6 +251,10 @@ export const LOG_TEXT = {
   noPickForSection: {
     zh: "第 {n} 段没有可选素材，改用设计卡",
     en: "Section {n} has no usable clip; using a design card",
+  },
+  loosePick: {
+    zh: "第 {n} 段只有 {exact} 个贴切素材，放宽到只蒙对通用词的候选",
+    en: "Section {n} had only {exact} on-topic clips; allowing loosely matched ones",
   },
   loopFill: {
     zh: "第 {n} 段没有 {need}s 以上的整条素材，用 {have}s 的素材循环铺满",

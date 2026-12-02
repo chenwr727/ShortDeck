@@ -139,6 +139,8 @@ export interface MaterialInfo {
   videoPath: string;
   /** 旧版 _videos.json 没有这个字段 */
   relevance?: Relevance;
+  /** 命中的内容词数，同一档位内用它排序 */
+  hits?: number;
 }
 
 export interface MaterialItem extends MaterialInfo {
@@ -230,6 +232,10 @@ export interface CardSpec {
   compositionId: string;
   /** 章节卡关联的段号 */
   paragraph?: number;
+  /** 章节卡在全部章节卡里的序号，1 起（与段号分开，章节卡从第 2 段才插） */
+  chapterIndex?: number;
+  /** 本次实际出了几张章节卡 */
+  chapterTotal?: number;
   title: string;
   label: string;
   handle?: string;

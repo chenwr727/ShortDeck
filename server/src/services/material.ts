@@ -112,7 +112,7 @@ const STOPWORDS = new Set([
   "loop",
 ]);
 
-/** 单独命中不足以判定相关的通用词，猫、壁炉的标签里也有 room/rack */
+/** 单独命中不足以判定相关的场景词；载体词另见 CARRIER_WORDS */
 const WEAK_WORDS = new Set([
   "room",
   "rack",
@@ -131,15 +131,26 @@ const WEAK_WORDS = new Set([
   "abstract",
   "technology",
   "business",
+  "social",
+  "media",
+  "ai",
+  "generated",
+  "design",
+  "concept",
 ]);
 
-/** 标签按逗号或空格切，保留功能词（`close up` 也是标签） */
-function tagWordsOf(tags: string): string[] {
-  return tags
-    .toLowerCase()
-    .split(/[,，、\s]+/)
-    .map((s) => s.trim())
-    .filter((s) => s.length >= 2);
+/** 标签切成词，逗号内的多词标签额外拼成整词（`smart phone` → `smartphone`） */
+export function tagWordsOf(tags: string): string[] {
+  const words: string[] = [];
+  for (const phrase of tags.toLowerCase().split(/[,，、]+/)) {
+    const parts = phrase
+      .split(/\s+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2);
+    words.push(...parts);
+    if (parts.length >= 2) words.push(parts.join(""));
+  }
+  return words;
 }
 
 /** 检索词只按空格切，去掉功能词 */
@@ -151,44 +162,101 @@ function keyWordsOf(term: string): string[] {
     .filter((s) => s.length >= 2 && !STOPWORDS.has(s));
 }
 
+/** 画幅词：只决定素材是竖是横，判断贴合度时必须剔掉 */
+const ORIENTATION_WORDS = new Set(["vertical", "horizontal", "portrait", "landscape", "square"]);
+
+/** 载体词：说的是画面载体而非画面内容，既不算贴合命中也不算内容词 */
+const CARRIER_WORDS = new Set([
+  "phone",
+  "smartphone",
+  "mobilephone",
+  "mobile",
+  "cellphone",
+  "screen",
+  "app",
+  "application",
+  "internet",
+  "online",
+  "camera",
+  "device",
+  "video",
+  "footage",
+]);
+
+/** 检索词里的内容词：去掉功能词、画幅词与载体词；为空说明这个词判不了内容 */
+export function contentWordsOf(term: string): string[] {
+  return keyWordsOf(term).filter((w) => !ORIENTATION_WORDS.has(w) && !CARRIER_WORDS.has(w));
+}
+
+/** 标签侧的同形异义词，不能当作单数形式来匹配 */
+const FALSE_PLURAL = new Set(["shorts"]);
+
+/** 不能当底的画面标签：命中直接判 0 分，清单必须窄且具体 */
+const UNUSABLE_TAGS = new Set([
+  "greenscreen",
+  "chromakey",
+  "fireworks",
+  "firework",
+  "explosion",
+  "mockup",
+  "infographic",
+  "diagram",
+]);
+
+/** 同时命中即判死的相邻词对，用于识别绿幕素材 */
+const UNUSABLE_PAIRS: [string, string][] = [["green", "screen"]];
+
+/** 这段素材的实际画面能不能当底；无标签（Pexels）一律放行 */
+export function isUnusableBackdrop(tags: string): boolean {
+  const words = tagWordsOf(tags);
+  if (words.length === 0) return false;
+  // 走 sameWord 而不是精确相等：Pixabay 标签是 `fireworks`，清单里写 `firework`
+  if (words.some((w) => [...UNUSABLE_TAGS].some((u) => sameWord(w, u)))) return true;
+
+  const set = new Set(words);
+  return UNUSABLE_PAIRS.some(([a, b]) => set.has(a) && set.has(b));
+}
+
 /** 只认常见词形变化，用子串会让 ai 命中 chair、car 命中 carpet */
 function sameWord(a: string, b: string): boolean {
   if (a === b) return true;
+  if (FALSE_PLURAL.has(a) || FALSE_PLURAL.has(b)) return false;
   const [long, short] = a.length >= b.length ? [a, b] : [b, a];
   return long.slice(0, short.length) === short && /^(s|es|ing|ed)$/.test(long.slice(short.length));
 }
 
-/** 贴合度：2 命中实义词，1 只命中通用词，0 跑题 */
-function relevanceOf(tags: string, term: string): Relevance {
+/** 贴合度：2 命中实义内容词，1 只命中通用词，0 跑题 */
+export function relevanceOf(tags: string, term: string): Relevance {
   // 没有标签（Pexels）就不判，交给选片模型
   const tagWords = tagWordsOf(tags);
   if (tagWords.length === 0) return 2;
 
-  const keys = keyWordsOf(term);
-  if (keys.length === 0) return 2;
+  // 绿幕、烟花、图表这类当不了底的画面，贴不贴合都不该进候选
+  if (isUnusableBackdrop(tags)) return 0;
+
+  // 检索词剔完画幅词与载体词后什么都不剩，只能判次档
+  const keys = contentWordsOf(term);
+  if (keys.length === 0) return 1;
 
   const hitKeys = keys.filter((key) => tagWords.some((t) => sameWord(t, key)));
   if (hitKeys.length === 0) return 0;
 
-  // 只命中通用词，而检索词里还有更具体的词没命中 → 跑偏
-  const onlyWeak = hitKeys.every((k) => WEAK_WORDS.has(k)) && keys.some((k) => !WEAK_WORDS.has(k));
-  if (onlyWeak) return 1;
+  // 至少要两个强词命中才算贴合，通用词不计入
+  const strongHits = hitKeys.filter((k) => !WEAK_WORDS.has(k));
+  return strongHits.length >= 2 ? 2 : 1;
+}
 
-  return hitKeys.length * 2 >= keys.length ? 2 : 1;
+/** 命中强度：命中的强词数（通用词不计），只在同档位内排序用 */
+export function relevanceScore(tags: string, term: string): number {
+  const tagWords = tagWordsOf(tags);
+  if (tagWords.length === 0) return 0;
+  return contentWordsOf(term).filter((key) => !WEAK_WORDS.has(key) && tagWords.some((t) => sameWord(t, key))).length;
 }
 
 /** 画幅筛选词：Pixabay 用它筛竖屏，缩短检索词时必须保留 */
 const ORIENTATION_WORD = "vertical";
 
-/**
- * 长检索词降级成两个词备选。中心词多在末尾（`gpu server room` → `server room`），
- * 但修饰词也可能是图库常用标签（`data center corridor` → `data center`），
- * 所以两头都试，末尾的优先。
- *
- * **画幅词必须带过去**：`vertical senate hearing` 缩成 `senate hearing` 看着像
- * 只少了一个词，实际是把竖屏筛选整个丢掉了 —— 实测这样捡回来的全是横屏素材，
- * 前 3 段好不容易攒的竖屏命中率到这里就白费了。
- */
+/** 长检索词降级成两个词备选，末尾的优先，且保留画幅词 */
 export function shortenTerms(term: string): string[] {
   const all = keyWordsOf(term);
   const portrait = all.includes(ORIENTATION_WORD);
@@ -234,6 +302,7 @@ async function searchPixabay(term: string, query: MaterialQuery): Promise<Materi
       imageUrl: best.thumbnail ?? "",
       videoPath: "",
       relevance: relevanceOf(hit.tags ?? "", term),
+      hits: relevanceScore(hit.tags ?? "", term),
     });
   }
 
@@ -334,7 +403,7 @@ function pruneCache(keep: string): void {
 
 /** 连上后多久没有数据算挂起 */
 const DEFAULT_IDLE_TIMEOUT_MS = 15_000;
-/** 整段下载最长耗时；素材站偶尔挂起连接，不让单段拖满几分钟 */
+/** 整段下载最长耗时，防止单段拖满几分钟 */
 const DEFAULT_TOTAL_TIMEOUT_MS = 90_000;
 
 export interface DownloadMaterialOptions {
