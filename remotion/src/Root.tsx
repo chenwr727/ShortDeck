@@ -38,7 +38,7 @@ const outroDefaults: OutroCardProps = {
   title: "关注我，下期见",
   handle: "@你的账号",
   subtitle: "",
-  label: "下期见",
+  label: "THE END",
   accent: "#ff5a3c",
   width: 1080,
   height: 1920,

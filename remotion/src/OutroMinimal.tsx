@@ -9,7 +9,7 @@ export const OutroMinimal: React.FC<OutroCardProps> = ({
   title,
   handle,
   subtitle,
-  label = "下期见",
+  label = "THE END",
   accent = "#ff5a3c",
 }) => {
   const frame = useCurrentFrame();

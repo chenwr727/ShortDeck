@@ -128,19 +128,6 @@ export const QuoteCard: React.FC<QuoteCardProps> = ({ quote, label = "观点", a
           </div>
         </div>
       </AbsoluteFill>
-
-      {/* 右侧竖排细线，给空白区域一个视觉锚点 */}
-      <div
-        style={{
-          position: "absolute",
-          right: Math.round(width * 0.1),
-          top: Math.round(height * 0.3),
-          width: 2,
-          height: Math.round(height * 0.2),
-          background: `linear-gradient(to bottom, transparent, ${accent}66, transparent)`,
-          opacity: labelIn,
-        }}
-      />
     </AbsoluteFill>
   );
 };

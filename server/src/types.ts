@@ -252,6 +252,10 @@ export interface CardSpec {
   compositionId: CardComposition;
   /** 章节卡关联的段号，1 起 */
   paragraph?: number;
+  /** 章节卡在「所有章节卡」里的序号，1 起；与段落号分开，章节卡从第 2 段才插 */
+  chapterIndex?: number;
+  /** 本次实际出了几张章节卡 */
+  chapterTotal?: number;
   title: string;
   /** 角标文案，如 AI 摘要 / PART 02 */
   label: string;

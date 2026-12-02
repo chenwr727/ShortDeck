@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  abbreviateNumber,
   avatarChar,
   cardFingerprint,
   cardTopicKey,
   cleanCardText,
   compareTimes,
   draftInfoToSpec,
+  parseBarValue,
   resolveBeats,
   resolveQuote,
+  unitOf,
   type DraftInfoCard,
 } from "./cards.js";
 
@@ -28,10 +31,7 @@ test("白名单之外的信息卡模板一律丢弃", () => {
   assert.equal(draftInfoToSpec({}, ACCENT, 5, 2), null);
 });
 
-/**
- * 变体只是换排版，字段校验必须和基类完全一致。
- * 这些测试防的是「加了变体后漏走校验」——那会让半张卡通过。
- */
+/** 变体只换排版，字段校验与基类一致 */
 test("人物卡变体与基类共用同一套字段校验", () => {
   const good = { template: "PersonCard", title: "黄仁勋", role: "英伟达 CEO", line: "回归离谱" };
   for (const template of ["PersonCard", "PersonCardHero", "PersonCardCompact"]) {
@@ -199,6 +199,7 @@ test("数据卡的柱子过滤掉非正数与空标签", () => {
           { label: "股票", value: 32 },
           { label: "", value: 10 },
           { label: "房产", value: 0 },
+          { label: "债券", value: 18 },
         ],
       },
     },
@@ -207,8 +208,10 @@ test("数据卡的柱子过滤掉非正数与空标签", () => {
     2,
   );
   assert.ok(spec?.stat?.bars);
-  assert.equal(spec.stat.bars.length, 1);
+  // 空标签和 0 值被剔除，剩下两根有效柱子
+  assert.equal(spec.stat.bars.length, 2);
   assert.equal(spec.stat.bars[0]?.label, "股票");
+  assert.equal(spec.stat.bars[1]?.label, "债券");
 });
 
 test("柱子超过 4 根：尾部合并成「其他」，不静默丢弃", () => {
@@ -270,6 +273,373 @@ test("柱子正好 4 根：原样保留，不生成「其他」", () => {
   assert.equal(bars[3]?.label, "债券");
 });
 
+/** 柱子的两个来源问题：bars 放在卡片顶层，或 value 写成中文数字 */
+test("bars 放在卡片顶层也要接住（模型就是这么给的）", () => {
+  const spec = draftInfoToSpec(
+    {
+      template: "StatCard",
+      caption: "流量大，但流量不值钱",
+      bars: [
+        { label: "下沉市场用户", value: 70, hint: "%" },
+        { label: "一二线用户", value: 30, hint: "%" },
+      ],
+      stat: { value: "七成", note: "来自下沉市场", quote: "七成来自下沉市场，消费力有限" },
+    },
+    ACCENT,
+    5,
+    2,
+    undefined,
+    "七成来自下沉市场，消费力有限",
+  );
+  assert.ok(spec?.stat?.bars, "顶层 bars 不能被丢掉");
+  assert.equal(spec.stat.bars.length, 2);
+  assert.equal(spec.stat.bars[0]?.value, 70);
+  /*
+   * 顶层 caption 同样要接住 —— 但没给 title 时会提到板子顶部当标题。
+   *
+   * 实测整片三张数据卡 title 全为空，卡面顶部只剩一行灰字。
+   * 这里 caption 顶上标题位，同一句话若同时留在 stat.caption，
+   * 就会在板子顶部和数字上方各出现一次，所以原位置清空。
+   */
+  assert.equal(spec.title, "流量大，但流量不值钱");
+  assert.equal(spec.stat.caption, undefined);
+});
+
+/** 要点不能与 caption 重复 */
+test("与 caption 重复的要点要被丢掉", () => {
+  const spec = draftInfoToSpec(
+    {
+      template: "StatCard",
+      title: "日活与成本",
+      stat: { value: "1亿", caption: "日活破亿，不收会员费", quote: "日活破亿，一分钱会员费不收" },
+      beats: [
+        { text: "日活破亿不收会员费", quote: "日活破亿，一分钱会员费不收" },
+        { text: "靠广告", quote: "靠广告" },
+        { text: "几十万拍一部", quote: "几十万就拍完" },
+      ],
+    },
+    ACCENT,
+    5,
+    2,
+    undefined,
+    "日活破亿，一分钱会员费不收。靠广告，一部短剧几十万就拍完。",
+  );
+  assert.equal(spec?.stat?.caption, "日活破亿，不收会员费");
+  const texts = spec?.beats?.map((b) => b.text) ?? [];
+  assert.ok(!texts.includes("日活破亿不收会员费"), `重复的要点还在：${texts.join("/")}`);
+  assert.ok(texts.length >= 2, "去掉重复后仍应留下两条要点");
+});
+
+/** note 已覆盖的要点整条丢弃 */
+test("被 note 完整包含的要点要丢掉，note 是概括时则保留", () => {
+  const spec = draftInfoToSpec(
+    {
+      template: "StatCard",
+      title: "日活与成本",
+      stat: {
+        value: "1亿",
+        note: "日活破亿，不收会员费，靠广告",
+        quote: "日活破亿，一分钱会员费不收",
+      },
+      beats: [
+        // 整条被 note 说完
+        { text: "日活破亿", quote: "日活破亿，一分钱会员费不收" },
+        // note 只说了「靠广告」，这条给出的是具体做法，不算重复
+        { text: "每集插一段广告", quote: "每看一集就插一段" },
+        { text: "一部几十万拍完", quote: "几十万就拍完" },
+      ],
+    },
+    ACCENT,
+    5,
+    2,
+    undefined,
+    "日活破亿，一分钱会员费不收。每看一集就插一段。几十万就拍完。",
+  );
+  const texts = spec?.beats?.map((b) => b.text) ?? [];
+  assert.ok(!texts.includes("日活破亿"), `被 note 说完的要点还在：${texts.join("/")}`);
+  // note 只是概括、要点是细节时不能误删
+  assert.ok(texts.includes("每集插一段广告"), `独立的要点不该被删：${texts.join("/")}`);
+});
+
+test("只换同义词的重复也要认出来：停留时间就是收入 / 就是钱", () => {
+  const spec = draftInfoToSpec(
+    {
+      template: "StatCard",
+      title: "短剧节奏",
+      stat: { value: "3秒", caption: "节奏快得离谱", note: "停留时间就是收入", quote: "停留时间就是收入" },
+      beats: [
+        { text: "三秒一个反转", quote: "三秒一个反转" },
+        { text: "停留时间就是钱", quote: "停留时间就是钱" },
+      ],
+    },
+    ACCENT,
+    5,
+    2,
+    undefined,
+    "三秒一个反转，十秒一个爽点。停留时间就是收入。",
+  );
+  const texts = spec?.beats?.map((b) => b.text) ?? [];
+  assert.ok(!texts.includes("停留时间就是钱"), `同义改写的重复还在：${texts.join("/")}`);
+});
+
+/** 以省略号收尾的 note 是残句，不上屏 */
+test("以省略号结尾的残句 note 要丢掉", () => {
+  const spec = draftInfoToSpec(
+    {
+      template: "StatCard",
+      title: "用户结构",
+      stat: { value: "七成", caption: "来自下沉市场", note: "但七成来自下沉市…", quote: "七成来自下沉市场" },
+    },
+    ACCENT,
+    28,
+    3,
+    undefined,
+    "更麻烦的是用户结构。七成来自下沉市场，消费力有限。",
+  );
+  assert.equal(spec?.stat?.note, undefined, `残句还在：${spec?.stat?.note}`);
+  // caption 没被标题借走时留在原位
+  assert.equal(spec?.title, "用户结构");
+  assert.equal(spec?.stat?.caption, "来自下沉市场");
+});
+
+test("中文数字与约数的解析口径", () => {
+  // 阿拉伯数字：小数与带单位都能认
+  assert.equal(parseBarValue(32), 32);
+  assert.equal(parseBarValue("32"), 32);
+  assert.equal(parseBarValue("3秒"), 3);
+  assert.equal(parseBarValue("1.5"), 1.5);
+
+  // 中文数字
+  assert.equal(parseBarValue("七"), 7);
+  assert.equal(parseBarValue("十"), 10);
+  assert.equal(parseBarValue("三"), 3);
+  assert.equal(parseBarValue("一百二十"), 120);
+  assert.equal(parseBarValue("两千"), 2000);
+  // 「成」是十分之一：七成 = 70，与 70% 同量级
+  assert.equal(parseBarValue("七成"), 70);
+  assert.equal(parseBarValue("0.5成"), 5);
+
+  // 量级单位要连乘：三千万 = 3000 万，不是 3000 + 1000
+  assert.equal(parseBarValue("三千万"), 3e7);
+  assert.equal(parseBarValue("五百万"), 5e6);
+  assert.equal(parseBarValue("十万"), 1e5);
+  assert.equal(parseBarValue("十二万"), 1.2e5);
+  assert.equal(parseBarValue("一亿五千万"), 1.5e8);
+  assert.equal(parseBarValue("一万二千"), 1.2e4);
+
+  // 中文小数点
+  assert.equal(parseBarValue("一点五"), 1.5);
+  assert.equal(parseBarValue("两点三"), 2.3);
+
+  // 阿拉伯数字带中文量级
+  assert.equal(parseBarValue("1.2亿"), 1.2e8);
+  assert.equal(parseBarValue("3.5万"), 35000);
+  assert.equal(parseBarValue("30万元"), 30 * 1e4);
+  assert.equal(parseBarValue("1,200"), 1200);
+
+  // 约数还原不出确切值，返回 null 让柱子被丢掉（拿约数画长度毫无意义）
+  assert.equal(parseBarValue("几十万"), null);
+  assert.equal(parseBarValue("破亿"), null);
+  assert.equal(parseBarValue("上百"), null);
+  assert.equal(parseBarValue(""), null);
+  assert.equal(parseBarValue(undefined), null);
+  assert.equal(parseBarValue(0), null);
+  assert.equal(parseBarValue(-5), null);
+});
+
+test("中文数字的柱子不能因为 NaN 被整根丢掉", () => {
+  const spec = draftInfoToSpec(
+    {
+      template: "StatCard",
+      stat: {
+        value: "七成",
+        note: "来自下沉市场",
+        bars: [
+          { label: "下沉市场", value: "七成", hint: "成" },
+          { label: "一二线", value: "三成", hint: "成" },
+        ],
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  const bars = spec?.stat?.bars ?? [];
+  assert.equal(bars.length, 2, "两根柱子都要留下");
+  assert.equal(bars[0]?.value, 70);
+  assert.equal(bars[1]?.value, 30);
+});
+
+/** value 可能是数字类型，要先转成字符串 */
+test("大数字是数字类型时也要接住", () => {
+  const spec = draftInfoToSpec(
+    {
+      template: "StatCard",
+      stat: {
+        value: 100000000,
+        note: "日活破亿",
+        bars: [{ label: "日活", value: 100000000, hint: "人" }],
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.ok(spec, "数字型 value 不该让整张卡作废");
+  // 数字型 value 走同一条缩写链路，1 亿不会写成九个零
+  assert.equal(spec.stat?.value, "1 亿");
+});
+
+test("只有一根柱子就不画，单条满格横杠没有信息量", () => {
+  const spec = draftInfoToSpec(
+    {
+      template: "StatCard",
+      stat: { value: "1 亿", note: "日活破亿", bars: [{ label: "日活", value: 100000000, hint: "人" }] },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.equal(spec?.stat?.bars, undefined);
+});
+
+/** 柱子共用一把尺子：单位不同或量级差百倍就不画 */
+test("量纲不一致的柱子整组丢掉，别画成误导图", () => {
+  const spec = draftInfoToSpec(
+    {
+      template: "StatCard",
+      stat: {
+        value: "1 亿",
+        note: "日活破亿",
+        bars: [
+          { label: "日活", value: 100000000, hint: "人" },
+          { label: "单部制作成本", value: 300000, hint: "元" },
+        ],
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.ok(spec, "卡片本身留着");
+  assert.equal(spec.stat?.bars, undefined, "人和元不能共用一把尺子，整组不要");
+});
+
+test("单位相同但量级差 100 倍以上也不要", () => {
+  const spec = draftInfoToSpec(
+    {
+      template: "StatCard",
+      stat: {
+        value: "12 亿",
+        bars: [
+          { label: "头部", value: 1200000000, hint: "人" },
+          { label: "长尾", value: 100000, hint: "人" },
+        ],
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  // 短的那根只剩千分之一高度，等于没画
+  assert.equal(spec?.stat?.bars, undefined);
+});
+
+test("量纲一致的柱子正常保留", () => {
+  const spec = draftInfoToSpec(
+    {
+      template: "StatCard",
+      stat: {
+        value: "3",
+        note: "三秒一个反转",
+        bars: [
+          { label: "反转", value: 3, hint: "秒" },
+          { label: "爽点", value: 10, hint: "秒" },
+        ],
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.equal(spec?.stat?.bars?.length, 2);
+});
+
+test("上屏大数字按万亿缩写，别让观众数零", () => {
+  assert.equal(abbreviateNumber("100000000"), "1 亿");
+  assert.equal(abbreviateNumber("300000"), "30 万");
+  assert.equal(abbreviateNumber("125000000"), "1.25 亿");
+  // 不需要缩写的原样留着
+  assert.equal(abbreviateNumber("1200"), "1200");
+  assert.equal(abbreviateNumber("32%"), "32%");
+  assert.equal(abbreviateNumber("1 亿"), "1 亿");
+
+  const spec = draftInfoToSpec({ template: "StatCard", stat: { value: 100000000, note: "日活破亿" } }, ACCENT, 5, 2);
+  assert.equal(spec?.stat?.value, "1 亿");
+});
+
+/** note 是某个要点的半截时不显示 */
+test("note 只是要点的半截话就丢掉", () => {
+  const spec = draftInfoToSpec(
+    {
+      template: "StatCard",
+      stat: { value: "3秒", note: "一个反转" },
+      beats: [
+        { text: "三秒一个反转", quote: "三秒一个反转" },
+        { text: "十秒一个爽点", quote: "十秒一个爽点" },
+        { text: "停留时间就是钱", quote: "停留时间就是钱" },
+      ],
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.equal(spec?.stat?.note, undefined, "半截话不该上屏");
+});
+
+test("完整的 note 不受影响", () => {
+  const spec = draftInfoToSpec(
+    {
+      template: "StatCard",
+      stat: { value: "3秒", note: "节奏快得离谱" },
+      beats: [
+        { text: "三秒一个反转", quote: "三秒一个反转" },
+        { text: "十秒一个爽点", quote: "十秒一个爽点" },
+        { text: "停留时间就是钱", quote: "停留时间就是钱" },
+      ],
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.equal(spec?.stat?.note, "节奏快得离谱");
+});
+
+test("hint 里重复的数值要剥掉，只留单位", () => {
+  // 渲染侧现在拼「数值+单位」，hint 带数值会变成「3232%」
+  assert.equal(unitOf("32%"), "%");
+  assert.equal(unitOf("7 盎司"), "盎司");
+  assert.equal(unitOf("秒"), "秒");
+  assert.equal(unitOf(""), "");
+
+  const spec = draftInfoToSpec(
+    {
+      template: "StatCard",
+      stat: {
+        value: "32%",
+        bars: [
+          { label: "股票", value: 32, hint: "32%" },
+          { label: "债券", value: 18, hint: "18%" },
+        ],
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.equal(spec?.stat?.bars?.[0]?.hint, "%");
+});
+
 test("人物卡必须同时有身份或判断，只有名字不成立", () => {
   assert.equal(draftInfoToSpec({ template: "PersonCard", title: "黄仁勋" }, ACCENT, 5, 2), null);
   const ok = draftInfoToSpec({ template: "PersonCard", title: "黄仁勋", role: "英伟达 CEO" }, ACCENT, 5, 2);
@@ -286,10 +656,7 @@ test("生成的卡片带段号与稳定 id，便于去重与缓存", () => {
   assert.equal(a?.durationSec, 5);
 });
 
-/**
- * 回归：早期按字数硬切，出现「贝森特 vs 鲁比奥：改口与」这种半句话。
- * 现在优先在标点处断开，保住语义完整。
- */
+/** 超长文案优先在标点处断开，不硬切半句 */
 test("超长文案优先按标点断句，不硬切", () => {
   const spec = draftInfoToSpec(
     {
@@ -308,10 +675,7 @@ test("超长文案优先按标点断句，不硬切", () => {
   assert.equal(spec.title, "改口与沉默", "应在冒号处断开，而不是切成 20 字");
 });
 
-/**
- * 回归：模型爱写「贝森特 vs 鲁比奥」当标题，而下面两栏已经各有一个同样的名字，
- * 卡片上会出现三次，看着像排版错误。
- */
+/** 标题不重复左右栏已有的人名 */
 test("对比卡标题不复述左右人名", () => {
   const spec = draftInfoToSpec(
     {
@@ -386,10 +750,7 @@ test("兜底标题相同的对比卡，主题键按左右人名区分", () => {
   assert.equal(cardTopicKey(duplicate!), cardTopicKey(first!));
 });
 
-/**
- * 对比卡右栏的对照色此前是个死字段：组件有默认值、渲染也读了，
- * 但后端从来不给它赋值，于是主色怎么改右栏都死守默认蓝。
- */
+/** 右栏对照色要由后端赋值，否则永远用默认蓝 */
 test("对比卡右栏要有与左栏相反的冷暖色", () => {
   const palette = [ACCENT, "#3b82f6", "#22c55e", "#eab308", "#a855f7", "#f97316"];
   const spec = draftInfoToSpec(compareDraft, ACCENT, 5, 2, palette);
@@ -415,20 +776,14 @@ test("色板为空也不崩，右栏仍有颜色", () => {
   assert.notEqual(spec.rightAccent.toLowerCase(), ACCENT.toLowerCase());
 });
 
-/**
- * normalizeSpec 会把主色收敛进色板。右栏不能跟着被收敛 ——
- * 否则主色一旦落在色板外，左右两栏会同时变成 palette[0]，对比卡变成同色。
- */
+/** 右栏色不跟着收敛进色板，否则两栏会同色 */
 test("归一化主色时不把右栏对照色也吞掉", () => {
   const palette = ["#ff5a3c", "#3b82f6", "#22c55e"];
   const spec = draftInfoToSpec(compareDraft, "#ff5a3c", 5, 2, palette);
   assert.equal(spec?.rightAccent, "#3b82f6");
 });
 
-/**
- * 头像字：早先取姓名首字，于是「川普」显示成「川」、「贝森特」显示成「贝」。
- * 音译名没有姓氏，这是错的。现在只有模型显式给出、且是单个汉字时才用。
- */
+/** 头像字只认模型显式给出的单个汉字 */
 test("头像字只接受单个汉字", () => {
   assert.equal(avatarChar("黄"), "黄");
   assert.equal(avatarChar(" 张 "), "张");
@@ -529,6 +884,46 @@ test("只剩一条要点就整组丢掉：一条单独出现等于把静态卡�
   assert.equal(resolveBeats([{ text: "A", quote: "总统" }], []), undefined);
 });
 
+/** 主题键不能为空串：空串会让 includes("") 恒真，后面每段都被跳过 */
+test("没有标题的数据卡也要给出非空主题键，且键要能区分不同页", () => {
+  const mk = (value: string, caption: string) =>
+    draftInfoToSpec(
+      { template: "StatCard", stat: { value, caption, quote: "七成来自下沉市场，消费力有限" } },
+      ACCENT,
+      5,
+      2,
+      undefined,
+      "七成来自下沉市场，消费力有限",
+    )!;
+  const a = mk("七成", "来自下沉市场");
+  const b = mk("3秒", "节奏快得离谱");
+  assert.notEqual(cardTopicKey(a), "");
+  assert.notEqual(cardTopicKey(b), "");
+  // 两页讲的是不同的事，键不能撞在一起
+  assert.notEqual(cardTopicKey(a), cardTopicKey(b));
+});
+
+test("要点贴到片尾时逐条往前收，末条至少留 1.6 秒", () => {
+  const sentences = [
+    { text: "日活见顶了。", start: 3.2 },
+    { text: "广告单价还在往下滑。", start: 6.5 },
+    { text: "流量大，但流量不值钱。", start: 27.3 },
+  ];
+  const beats = [
+    { text: "日活见顶", quote: "日活见顶了" },
+    { text: "广告单价下滑", quote: "广告单价还在往下滑" },
+    { text: "流量不值钱", quote: "流量大，但流量不值钱" },
+  ];
+  const out = resolveBeats(beats, sentences, 28.5)!;
+  assert.ok(out[out.length - 1]!.at <= 28.5 - 1.6, `末条太靠后：${out[out.length - 1]!.at}`);
+  // 相邻两条不能挤在一起，否则读起来像同时出现
+  for (let i = 1; i < out.length; i++) {
+    assert.ok(out[i]!.at - out[i - 1]!.at >= 1.2, `第 ${i} 条跟前一条挤在一起`);
+  }
+  // 不传时长时保持原始定位，别影响只做定位的场景
+  assert.equal(resolveBeats(beats, sentences)![2]!.at, 27.3);
+});
+
 test("人物卡的要点要过校验：至少两条、单条不超 12 字", () => {
   const draft: DraftInfoCard = {
     template: "PersonCard",
@@ -626,10 +1021,7 @@ test("全程对不上：返回 undefined，卡片退回静态版式", () => {
   assert.equal(compareTimes(pair("总统亲自下场", "跟着亏钱"), []), undefined);
 });
 
-/**
- * 回归：硬切分支补的省略号本身占一个字，正文仍按 max 切会变成 max+1 字。
- * 标题上限 14 时多出的那一字在窄卡片上就是换行。
- */
+/** 硬切补的省略号也占一个字，正文要按 max-1 切 */
 test("字数硬切后加上省略号，结果仍不超过上限", () => {
   const long = "一二三四五六七八九十甲乙丙丁戊己庚辛壬癸";
   for (const max of [3, 4, 8, 12, 14]) {

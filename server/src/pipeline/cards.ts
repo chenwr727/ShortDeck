@@ -26,7 +26,8 @@ import { logText } from "../logs.js";
 const DEFAULT_LABEL: Record<CardKind, string> = {
   intro: "AI 摘要",
   chapter: "PART",
-  outro: "下期见",
+  // 与默认标题「关注我，下期见」错开，避免一屏重复
+  outro: "THE END",
   quote: "观点",
   info: "详解",
 };
@@ -45,6 +46,21 @@ const DEFAULT_CHAPTER_SEC = 2;
 /** 章节卡总量上限：再多的段也只插这么多张，避免成片全是卡片 */
 export const MAX_CHAPTER_CARDS = 6;
 
+/** 按实际张数给章节卡编号 1..N 并回填总数；编号上屏，指纹需重算 */
+function numberChapters(items: CardSpec[], width: number, height: number, fps: number): CardSpec[] {
+  const chapters = items
+    .filter((item) => item.kind === "chapter")
+    .sort((a, b) => (a.paragraph ?? 0) - (b.paragraph ?? 0));
+  const total = chapters.length;
+  if (total === 0) return items;
+  chapters.forEach((item, index) => {
+    item.chapterIndex = index + 1;
+    item.chapterTotal = total;
+    item.fingerprint = cardFingerprint(item, width, height, fps);
+  });
+  return items;
+}
+
 /** 三类卡片由各自时长决定：0 = 不出 */
 export function cardDefaults(cfg: AppConfig): CardPlan {
   return {
@@ -54,10 +70,7 @@ export function cardDefaults(cfg: AppConfig): CardPlan {
   };
 }
 
-/**
- * 各类卡片的实际时长。段落不足时章节卡自动取消，其余沿用 cardDefaults。
- * overrides 是绝对取值：0 = 不出这类卡，>0 = 用这个秒数，只有 undefined 才回落到配置。
- */
+/** 各类卡实际时长；overrides 为绝对值，0 = 不出，undefined 才回落配置 */
 export function cardPlan(
   cfg: AppConfig,
   paragraphs: number,
@@ -89,11 +102,7 @@ function pickAccent(value: unknown, palette: string[]): string {
   return hit ?? palette[0] ?? "#ff5a3c";
 }
 
-/**
- * 对比卡右栏的对照色：从色板里挑一个冷暖倾向跟左栏相反的。
- * 左栏通常是暖色主色，右栏必须是冷色，否则左右看起来是同一种态度；
- * 但也不能硬编码蓝色 —— 用户可能把主色设成绿色。
- */
+/** 右栏对照色：从色板挑冷暖与左栏相反的一个，不硬编码蓝色 */
 function contrastAccent(palette: string[], base: string): string {
   const hueOf = (hex: string): number | null => {
     const m = /^#([0-9a-f]{6})$/i.exec(hex.trim());
@@ -136,16 +145,7 @@ function manualAccent(prefs: CardPrefs | null | undefined, palette: string[]): s
   return palette.find((color) => color.toLowerCase() === raw) ?? null;
 }
 
-/**
- * 清理卡片文案并限制长度。
- *
- * 直接按字数硬切会把句子拦腰砍断——实测出现过「贝森特 vs 鲁比奥：改口与」
- * 「还让万斯、卢特尼」这种半句话，卡片上读起来像是出了故障。
- *
- * 断点分强弱：
- *   强（。！？：；）本身就是一个语义单元，可以断得很早，留 25% 即可；
- *   弱（，、）只是句内停顿，断太早会丢信息，要求至少 45%。
- */
+/** 清理并限长文案，优先断在标点：强断点留 25%，弱断点留 45%，否则硬切 */
 export function cleanCardText(value: unknown, max: number): string {
   const text = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
   if (!text) return "";
@@ -157,7 +157,7 @@ export function cleanCardText(value: unknown, max: number): string {
   const strong = /[。.！!？?；;：:…—]/;
   const weak = /[，,、]/;
 
-  // 先找强断点：允许断到上限的 25%
+  // 强断点允许更早断，弱断点要求断得更晚一些
   for (let i = cut.length - 1; i >= Math.max(3, Math.floor(max * 0.25)); i--) {
     if (strong.test(cut[i] as string)) return stripTailPunct(cut.slice(0, i + 1).join(""));
   }
@@ -175,9 +175,185 @@ function stripTailPunct(text: string): string {
   return text.replace(/[，,。.；;：:！!？?、…\-—]+$/g, "");
 }
 
+/** 大数字按「万 / 亿」缩写：100000000 → 1 亿，少于一万原样返回 */
+export function abbreviateNumber(text: string): string {
+  // 只处理纯数字（可带小数），带单位或汉字的写法原样返回
+  const m = text.trim().match(/^(\d+)(\.\d+)?$/);
+  if (!m) return text;
+  const n = Number(text);
+  if (!Number.isFinite(n) || n < 1e4) return text;
+
+  const units: { scale: number; suffix: string }[] = [
+    { scale: 1e8, suffix: "亿" },
+    { scale: 1e4, suffix: "万" },
+  ];
+  for (const { scale, suffix } of units) {
+    if (n >= scale) {
+      // 去掉小数尾零：1.0 亿写成 1 亿，1.25 亿照留
+      const short = String(Number((n / scale).toFixed(2)));
+      return `${short} ${suffix}`;
+    }
+  }
+  return text;
+}
+
+/** 剥掉 hint 里的数值只留单位：`32%` → `%`，避免渲染成「3232%」 */
+export function unitOf(hint: string): string {
+  return hint.replace(/^[\d.\s]+/, "").trim();
+}
+
+/** 中文数字字表，支持到「亿」量级（数据卡的实际用不到更大） */
+const CN_DIGITS: Record<string, number> = {
+  零: 0,
+  一: 1,
+  二: 2,
+  两: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9,
+};
+
+/** 位数单位：逐级乘在已累计的小节上 */
+const CN_SMALL_UNITS: Record<string, number> = { 十: 10, 百: 100, 千: 1000 };
+/** 量级单位：收尾一段并把整段乘上它 */
+const CN_BIG_UNITS: Record<string, number> = { 万: 1e4, 亿: 1e8 };
+
+/** 阿拉伯数字后面跟着的中文量级后缀 */
+const CN_MAGNITUDE: Record<string, number> = { 万: 1e4, 亿: 1e8, 千: 1e3, 百: 100 };
+
+/**
+ * 解析柱子数值，认阿拉伯数字与中文数字；约数（几十万）无法还原，返回 null。
+ */
+export function parseBarValue(raw: unknown): number | null {
+  if (typeof raw === "number") return Number.isFinite(raw) && raw > 0 ? raw : null;
+  const text = typeof raw === "string" ? raw.trim() : "";
+  if (!text) return null;
+
+  // 阿拉伯数字（可带小数与千分位），后面可能跟中文量级
+  const arabic = text.match(/^([\d,]+(?:\.\d+)?)\s*([亿万千百])?/);
+  if (arabic) {
+    const n = Number((arabic[1] as string).replace(/,/g, ""));
+    if (!Number.isFinite(n) || n <= 0) return null;
+    const unit = arabic[2];
+    if (unit === undefined) {
+      // 「0.5成」按十分之一算，其余（3秒 / 32% / 30万元）只取数值
+      return text.trimEnd().endsWith("成") ? n * 10 : n;
+    }
+    // 「30万元」的「万」是元的量级，与「1.2亿」同口径
+    return n * (CN_MAGNITUDE[unit] as number);
+  }
+
+  // 约数不画柱子：几十万、上百、破亿 都没有确切值
+  if (/[几数近约上破余]/.test(text)) return null;
+
+  /** 「一成」是十分之一；「成」收在量级之外单独算 */
+  let total = 0;
+  /** 尚未乘上量级单位的累计值 */
+  let section = 0;
+  /** 当前待用数字，null 表示还没有 */
+  let digit: number | null = null;
+  /** 本小节是否已经出现过数字，用来区分「十」与「三千万」里的空位 */
+  let sectionStarted = false;
+  /** 小数点后的位数，>0 时按小数处理 */
+  let decimals = 0;
+  let matched = false;
+
+  /** 取出待用数字；本小节还没有数字时才用 fallback */
+  const takeDigit = (fallback: number): number => {
+    const value = digit ?? fallback;
+    digit = null;
+    sectionStarted = true;
+    return value;
+  };
+
+  for (const ch of text) {
+    if (CN_DIGITS[ch] !== undefined) {
+      const d = CN_DIGITS[ch] as number;
+      matched = true;
+      if (decimals > 0) {
+        // 小数位：1.5 → 一又五 —— 按位累加
+        section += d / 10 ** decimals;
+        decimals += 1;
+        continue;
+      }
+      if (digit !== null && d > 0 && digit === 0) {
+        // 「一零五」这类连写不做数位展开，保持直觉值
+        digit = d;
+        continue;
+      }
+      digit = d;
+      continue;
+    }
+
+    if (ch === "点" || ch === ".") {
+      // 「一点五」的小数点：把已有值落进 section，后续数字按小数位累加
+      matched = true;
+      section += takeDigit(0);
+      decimals = 1;
+      continue;
+    }
+
+    const small = CN_SMALL_UNITS[ch];
+    if (small !== undefined) {
+      matched = true;
+      // 本小节还没出现过数字时「十」等于 10；已有数字则按位相乘
+      const factor = digit ?? (sectionStarted ? 0 : 1);
+      digit = null;
+      sectionStarted = true;
+      section += factor * small;
+      decimals = 0;
+      continue;
+    }
+
+    const big = CN_BIG_UNITS[ch];
+    if (big !== undefined) {
+      matched = true;
+      // 量级单位把当前整段乘上去，再并入 total 等待下一段
+      const factor = digit ?? (sectionStarted ? 0 : 1);
+      digit = null;
+      section = (section + factor) * big;
+      total += section;
+      section = 0;
+      sectionStarted = false;
+      decimals = 0;
+      continue;
+    }
+
+    if (ch === "成") {
+      matched = true;
+      total += (section + takeDigit(1)) * 10;
+      section = 0;
+      sectionStarted = false;
+      decimals = 0;
+      continue;
+    }
+    // 其他字（单位、标点）直接跳过
+  }
+
+  const result = total + section + (digit ?? 0);
+  return matched && result > 0 ? Math.round(result * 1e6) / 1e6 : null;
+}
+
 /** 只留字：去掉标点与空白，用于把「台词片段」对到具体某一句 */
 function normalizeLine(text: string): string {
   return text.replace(/[\s，,。.！!？?；;：:、“”‘’"'（）()《》〈〉【】…—\-·~]/g, "");
+}
+
+/**
+ * 两行是否在说同一句：一方包含另一方，或字面重合度 ≥ 75%（至少 4 字）。
+ */
+function sameSaying(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  if (a.includes(b) || b.includes(a)) return true;
+  const short = Array.from(a.length <= b.length ? a : b);
+  if (short.length < 4) return false;
+  const long = a.length <= b.length ? b : a;
+  const hit = short.filter((ch) => long.includes(ch)).length;
+  return hit / short.length >= 0.75;
 }
 
 /** 引用去标点后必须是台词子串，至少 3 字 */
@@ -192,12 +368,7 @@ export interface BeatSentence {
   start: number;
 }
 
-/**
- * 把台词片段对齐到分句，返回那一句的起始秒数。
- *
- * 片段对不上（模型改述了、或者写错字）就返回 null ——
- * 宁可这条要点不出现，也不能让它挂在错的时间上，那比静止更难看。
- */
+/** 台词片段对齐到分句的起始秒数；对不上返回 null，宁可不出现也不挂错时间 */
 export function resolveQuote(quote: string | undefined, sentences: BeatSentence[]): number | null {
   const needle = normalizeLine(quote ?? "");
   if (needle.length < 2) return null;
@@ -207,13 +378,17 @@ export function resolveQuote(quote: string | undefined, sentences: BeatSentence[
   return null;
 }
 
-/**
- * 把要点解析成「什么时候出现 + 写什么」，按时间排序。
- * 少于两条就整组丢掉：一条要点单独出现，等于把静态卡片延迟了一秒。
- */
+/** 最后一条要点至少留这么久给人看，否则刚浮上来就换场 */
+const BEAT_MIN_TAIL = 1.6;
+
+/** 相邻两条要点至少隔这么久，否则读起来像同时出现 */
+const BEAT_MIN_GAP = 1.2;
+
+/** 要点解析成「何时出现 + 写什么」并排序；少于两条整组丢弃。传 durationSec 时从后往前收住片尾 */
 export function resolveBeats(
   beats: CardBeat[] | undefined,
   sentences: BeatSentence[],
+  durationSec = 0,
 ): { text: string; at: number }[] | undefined {
   if (!beats || beats.length === 0 || sentences.length === 0) return undefined;
   const out: { text: string; at: number }[] = [];
@@ -223,11 +398,29 @@ export function resolveBeats(
     out.push({ text: beat.text, at: Math.round(at * 100) / 100 });
   }
   if (out.length < 2) return undefined;
-  return out.sort((a, b) => a.at - b.at);
+  out.sort((a, b) => a.at - b.at);
+
+  if (durationSec > 0) {
+    /* 从后往前压：每条不晚于下一条的窗口上界，也不与它挤在 BEAT_MIN_GAP 内 */
+    let ceiling = durationSec - Math.min(BEAT_MIN_TAIL, durationSec * 0.25);
+    for (let i = out.length - 1; i >= 0; i--) {
+      const beat = out[i]!;
+      if (beat.at > ceiling) beat.at = Math.round(Math.max(0, ceiling) * 100) / 100;
+      ceiling = Math.min(ceiling, beat.at - BEAT_MIN_GAP);
+    }
+  }
+
+  return out;
 }
 
 // 渲染行为变更时 +1，让旧缓存失效
-const CARD_RENDER_VERSION = 2;
+// v3：信息板改为跟着内容出现，旧的空板产物不能复用
+// v4：对比卡两栏摊平成 left/right、玻璃板改半透明、数字按字宽收缩 ——
+//     这几处改的是渲染逻辑，数据没变，指纹不跟着动就会一直复用旧产物
+// v5：v4 的产物是在 clipProps 还没转发 left/right 时渲的，两栏是空的，必须作废
+// v6：数据卡的柱子改为「数值+单位」拼接，旧产物只显示一个孤立单位，必须重渲
+// v7：堆叠对比卡去掉了贴在文字下沿的栏底线（观感是给正文加下划线）
+const CARD_RENDER_VERSION = 7;
 
 /** 只算影响画面的字段：参数不变就命中缓存 */
 export function cardFingerprint(spec: CardSpec, width: number, height: number, fps: number): string {
@@ -253,6 +446,9 @@ export function cardFingerprint(spec: CardSpec, width: number, height: number, f
       spec.timeline ?? null,
       spec.stat ?? null,
       spec.beats ?? null,
+      // 章节卡的序号直接画在画面中央，不参与指纹就会一直命中旧编号
+      spec.chapterIndex ?? null,
+      spec.chapterTotal ?? null,
     ]),
   ].join("|");
   return createHash("md5").update(payload).digest("hex").slice(0, 12);
@@ -296,18 +492,10 @@ interface DraftCard {
   template?: string;
 }
 
-/**
- * 立场文案上限。
- * 模型给的立场常在 20-30 字（「权力完全依附于川普，因此立刻改口」），
- * 截到 10 字会把语义拦腰砍断，卡片上反而看不出对立关系。
- * 卡片本身按栏宽折行，这里只防极端超长。
- */
+/** 立场文案上限：卡片按栏宽折行，这里只防极端超长 */
 const MAX_STANCE = 24;
 const MAX_NOTE = 18;
-/**
- * 对比卡标题要容得下「贝森特 vs 鲁比奥：改口与沉默」这种对照结构，
- * 14 字会断在「改口与」这种地方，等于把对照关系砍掉一半。
- */
+/** 对比卡标题上限，要容得下「A vs B：改口与沉默」这类对照结构 */
 const MAX_COMPARE_TITLE = 20;
 /** 人物身份常带修饰语（「美国总统·幕后头号推手」），18 字不够 */
 const MAX_ROLE = 22;
@@ -341,13 +529,7 @@ function sideQuote(value: string | undefined): string | undefined {
   return normalizeLine(quote).length >= 3 ? quote : undefined;
 }
 
-/**
- * 头像位上的字：只接受 1 个汉字。
- *
- * 为什么这么严：模型很容易把「川普」的首字「川」当头像，
- * 但音译名没有姓氏，这等于在卡片上写出一个错的身份。
- * 除了长度，还要求是 CJK 汉字 —— 拒绝「A」「1」「？」这类占位符。
- */
+/** 头像位只接受 1 个汉字：音译名取首字会认错人，也拒绝占位符 */
 export function avatarChar(value: unknown): string {
   const text = typeof value === "string" ? value.trim() : "";
   const chars = Array.from(text);
@@ -355,10 +537,7 @@ export function avatarChar(value: unknown): string {
   return /[\u4e00-\u9fa5]/.test(chars[0] as string) ? (chars[0] as string) : "";
 }
 
-/**
- * 变体映射到基类：字段校验按基类走，只有 compositionId 保留变体 id。
- * 新增变体只需在这里加一行，不用动校验分支。
- */
+/** 变体映射到基类：校验按基类走，compositionId 保留变体 id */
 const VARIANT_BASE: Record<string, string> = {
   PersonCardHero: "PersonCard",
   PersonCardCompact: "PersonCard",
@@ -374,12 +553,7 @@ const VARIANT_NAME: Record<string, string> = {
   StatCardSplit: "split",
 };
 
-/**
- * 把模型给的信息卡草稿转成 CardSpec。
- *
- * 模型输出一律按不可信处理：模板不在 info 白名单、必备字段缺失或超长，
- * 这张卡就整张丢掉，不猜、不补齐 —— 半张信息卡比没有更糟。
- */
+/** 模型草稿转 CardSpec；模板越界或必备字段缺失就整张丢弃，不猜不补 */
 export function draftInfoToSpec(
   draft: DraftInfoCard,
   accent: string,
@@ -491,20 +665,41 @@ export function draftInfoToSpec(
   }
 
   if (baseTemplate === "StatCard") {
-    const value = cleanCardText(draft.stat?.value, 10);
+    /*
+     * 大数字可能是数字类型：提示词要求 value 用阿拉伯数字，
+     * 模型就照做给了 `"value": 3` 而不是 `"3"`。
+     * cleanCardText 只认字符串，数字会被当成空值 —— 整张卡就被判「没有主数字」丢掉。
+     * 数字本来就该是数字，这里转成字符串再洗。
+     */
+    const rawValue = typeof draft.stat?.value === "number" ? String(draft.stat.value) : draft.stat?.value;
+    // 先缩写再洗：100000000 是九个字符，先 cleanCardText(…, 10) 会把更长的数字拦腰截断
+    const value = cleanCardText(abbreviateNumber(String(rawValue ?? "")), 10);
     if (!value) return null;
     if (ground && !citedBy(draft.stat?.quote, ground)) return null;
 
-    const cleaned = (draft.stat?.bars ?? [])
-      .map((bar) => {
-        const n = Number(bar?.value);
-        return {
-          label: cleanCardText(bar?.label, MAX_NOTE),
-          value: Number.isFinite(n) ? n : 0,
-          hint: cleanCardText(bar?.hint, 10) || undefined,
-        };
-      })
+    // 模型常把 bars 放在卡片顶层，两处都接住（见 DraftInfoCard.bars 的注释）
+    const rawBars = draft.stat?.bars ?? draft.bars ?? [];
+
+    const cleaned = rawBars
+      .map((bar) => ({
+        label: cleanCardText(bar?.label, MAX_NOTE),
+        // 模型常写中文数字（七成 / 破亿），Number() 会得到 NaN 把柱子整根丢掉
+        value: parseBarValue(bar?.value) ?? 0,
+        // hint 可能自带数值（"32%"），剥掉后只留单位，渲染侧会拼成「数值+单位」
+        hint: unitOf(cleanCardText(bar?.hint, 10)) || undefined,
+      }))
       .filter((bar) => bar.label && bar.value > 0);
+
+    /* 柱子共用一把尺子：单位不同，或量级差 100 倍以上就不画 */
+    const units = [...new Set(cleaned.map((bar) => bar.hint ?? "").filter(Boolean))];
+    const magnitudeOk = (() => {
+      if (cleaned.length < 2) return true;
+      const values = cleaned.map((bar) => Math.abs(bar.value)).filter((n) => n > 0);
+      if (values.length < 2) return true;
+      return Math.max(...values) / Math.min(...values) < 100;
+    })();
+    // 一根柱子没有对比对象，画出来只是一条满格横杠，不提供任何信息
+    const comparable = cleaned.length >= 2 && units.length <= 1 && magnitudeOk;
 
     /*
      * 最多画 STAT_MAX_BARS 根柱子。超出的不是直接丢掉 —— 那样旁白念了 6 个数、
@@ -514,8 +709,9 @@ export function draftInfoToSpec(
      * 不把第 4 根本身也算进「其他」，否则那根真实数据会莫名消失。
      */
     const detailCount = STAT_MAX_BARS - 1;
-    const kept = cleaned.slice(0, detailCount);
-    const rest = cleaned.slice(detailCount);
+    // 量纲对不齐就整组不要：合并成「其他」只会把人和元加在一起，错得更离谱
+    const kept = comparable ? cleaned.slice(0, detailCount) : [];
+    const rest = comparable ? cleaned.slice(detailCount) : [];
     if (rest.length > 0) {
       const sum = rest.reduce((acc, bar) => acc + bar.value, 0);
       kept.push({
@@ -525,26 +721,123 @@ export function draftInfoToSpec(
       });
     }
 
+    /*
+     * 标题和大数字不能是同一个词。
+     *
+     * 模型经常把 title 写成跟 stat.value 一模一样的短语（「日活破亿」配「日活破亿」），
+     * 上屏就是标题一行、下面再放一遍超大号的同样四个字 —— 一屏说两遍，等于没说。
+     * 撞上了就只留大数字：数字本身已经是最强的信息，标题这时是纯冗余。
+     */
+    const rawTitle = cleanCardText(draft.title, MAX_TITLE);
+    const draftTitle = rawTitle && normalizeLine(rawTitle) !== normalizeLine(value) ? rawTitle : undefined;
+
+    /*
+     * 要点也不能重复大数字。
+     *
+     * 大数字「日活破亿」配要点「日活破亿不收会员费」时，观众先读到一遍大字，
+     * 紧接着又读一遍同样的开头，第二遍读到一半才出现新信息 —— 那半行是白占的。
+     * 把与大数字开头重复的那条丢掉，剩下两条仍然构成「要点」。
+     */
+    const deduped = parseBeats(draft, ground)?.filter(
+      (beat) => !normalizeLine(beat.text).startsWith(normalizeLine(value)),
+    );
+
+    /*
+     * 纯数字型的大数字必须带说明。
+     *
+     * 「七成」「35%」这种 value 自己说不清是什么的七成 —— 观众看到的第一眼
+     * 只有一个大号百分数，caption 空着就等于让人猜。而「日活破亿」这类
+     * 自带主语的 value 不需要。
+     * 模型没给 caption 时，把 note 的第一句挪上来顶上，总比空着强。
+     */
+    const needsCaption = /^[\d.]+%?[万亿千百十]?[成倍]?$|^[零一二三四五六七八九十百千万亿两]+[成倍]$/.test(
+      value.trim(),
+    );
+    // 同 bars，模型也常把 caption 提到卡片顶层
+    const rawCaption = cleanCardText(draft.stat?.caption ?? draft.caption, MAX_NOTE);
+    const rawNote = cleanCardText(draft.stat?.note, MAX_TITLE);
+    /* 省略号会被 stripTailPunct 剥掉，洗之前先记下是不是残句 */
+    const rawNoteIsFragment = /[…]\s*$|\.\.\.\s*$/.test(String(draft.stat?.note ?? "").trim());
+
+    /*
+     * caption 从 note 里借过来时，note 要把借走的还回去。
+     *
+     * 否则「七成」下面先是 caption「用户来自下沉市场」，
+     * 紧接着 note 又来一遍「用户来自下沉市场，消费力有限」—— 同一句话隔两行说两次。
+     * 借走第一句后 note 只留剩下的；剩下没有内容就不显示了。
+     */
+    const borrowed =
+      !rawCaption && needsCaption && rawNote ? rawNote.split(/[，,。；;]/)[0]?.slice(0, MAX_NOTE) : undefined;
+    const caption = rawCaption || borrowed || undefined;
+    const noteRest = borrowed
+      ? rawNote
+          .slice(borrowed.length)
+          .replace(/^[，,。；;]+/, "")
+          .trim()
+      : rawNote;
+
+    /* 要点不与 caption 重复；caption 是数字的注解且位置更靠上，要点让位 */
+    const captionKey = caption ? normalizeLine(caption) : "";
+    const beatsKept = deduped?.filter((beat) => {
+      if (!captionKey) return true;
+      return !sameSaying(captionKey, normalizeLine(beat.text));
+    });
+
+    /*
+     * note 不能是要点里的半截话。
+     *
+     * 模型常把 note 写成某个要点的片段：大数字「3秒」下面单起一行「一个反转」，
+     * 而要点已经有一整条「三秒一个反转」—— 同一件事说两遍，还只说了半句，
+     * 单看这行根本不知道「一个反转」承接的是什么。
+     * 要点已经说全了，note 再重复半句就是噪音，丢掉。
+     */
+    /* 以省略号收尾的 note 是残句，直接丢掉 */
+    const noteKept =
+      noteRest &&
+      !rawNoteIsFragment &&
+      !(
+        Array.from(noteRest).length <= 8 &&
+        (beatsKept ?? []).some((beat) => normalizeLine(beat.text).includes(normalizeLine(noteRest)))
+      )
+        ? noteRest
+        : undefined;
+
+    /* note 已说完整的要点整条丢掉；只丢高度重合的，概括与细节不算重复 */
+    const noteKey = noteKept ? normalizeLine(noteKept) : "";
+    const beatsFinal = noteKey
+      ? beatsKept?.filter((beat) => !sameSaying(noteKey, normalizeLine(beat.text)))
+      : beatsKept;
+
+    /* 标题兜底顺序：模型标题 → caption → 大数字；借 caption 时要清掉 stat.caption */
+    const borrowedTitle = !draftTitle && caption ? caption : undefined;
+    const title = draftTitle ?? borrowedTitle ?? (needsCaption ? undefined : value);
+
     return {
       ...base,
-      title: cleanCardText(draft.title, MAX_TITLE) || value,
+      ...(title ? { title } : {}),
       stat: {
         value,
-        caption: cleanCardText(draft.stat?.caption, MAX_NOTE) || undefined,
-        note: cleanCardText(draft.stat?.note, MAX_TITLE) || undefined,
+        caption: borrowedTitle ? undefined : caption,
+        note: noteKept,
         bars: kept.length > 0 ? kept : undefined,
       },
-      beats: parseBeats(draft, ground),
+      // 少于两条就整组不要，与 parseBeats 的既有规则保持一致
+      beats: beatsFinal && beatsFinal.length >= 2 ? beatsFinal : undefined,
     };
   }
 
   return null;
 }
 
-/** 跨段去重的主题键：对比卡按双方人名，避免兜底标题「两种反应」相互撞车 */
+/**
+ * 跨段去重用的主题键。不能返回空串：空串会让 includes("") 恒真，后面每段都被跳过。
+ */
 export function cardTopicKey(spec: CardSpec): string {
   if (spec.compare) return `${spec.compare.left.name} vs ${spec.compare.right.name}`;
-  return spec.title;
+  const title = (spec.title ?? "").trim();
+  if (title) return title;
+  if (spec.stat) return [spec.stat.caption, spec.stat.value].filter(Boolean).join(" · ");
+  return "";
 }
 
 interface DraftChapters {
@@ -574,26 +867,25 @@ export interface DraftInfoCard {
   /** 逐条上屏的要点：text 上屏，quote 定位它在第几句被讲到 */
   beats?: { text?: string; quote?: string }[];
   stat?: {
-    value?: string;
+    /** 声明成 unknown：模型按「阿拉伯数字」的要求会直接给数字 3，不是字符串 "3" */
+    value?: unknown;
     caption?: string;
     note?: string;
     /** 台词出处 */
     quote?: string;
-    bars?: { label?: string; value?: number; hint?: string }[];
+    /** 柱子 value 声明为 unknown：模型会给字符串或数字，统一交给 parseBarValue */
+    bars?: { label?: string; value?: unknown; hint?: string }[];
   };
+  /** 模型常把 bars / caption 放在卡片顶层，两处都接住 */
+  caption?: string;
+  bars?: { label?: string; value?: unknown; hint?: string }[];
 }
 
 function templateList(kind: CardKind): string {
   return CARD_TEMPLATES[kind].map((template) => `${template.id}（${template.name}：${template.hint}）`).join(" / ");
 }
 
-/**
- * 取一段的台词正文。
- *
- * transcript 有两套结构：内存里的 Dialogue 用 contents: string[]，
- * 而 _transcript.json 落盘时是 content: string。写盘格式与类型不一致是既有问题，
- * 这里两种都兼容 —— 否则提示词里的「内容」整段为空，模型只能靠段落描述瞎猜。
- */
+/** 取台词正文，兼容 contents: string[] 与 content: string 两种结构 */
 function dialogueText(dialogue: { contents?: string[]; content?: string }): string {
   if (Array.isArray(dialogue.contents)) return dialogue.contents.join("");
   return typeof dialogue.content === "string" ? dialogue.content : "";
@@ -748,7 +1040,11 @@ function fallbackManifest(
     );
   }
 
-  return { items, style: "内置模板", signature: cardSignature(transcript, width, height) };
+  return {
+    items: numberChapters(items, width, height, fps),
+    style: "内置模板",
+    signature: cardSignature(transcript, width, height),
+  };
 }
 
 /** 按内置模板补建指定类型（wanted 只放真正缺的类型），规则与 fallbackManifest 一致 */
@@ -809,7 +1105,7 @@ export function buildCards(
     });
   }
 
-  return items;
+  return numberChapters(items, width, height, fps);
 }
 
 /** 一次 LLM 调用产出整份清单，失败退回内置模板，不阻塞流水线 */
@@ -951,14 +1247,15 @@ export async function runCardsStage(
   // 结果挂在 material.items[].infoCard 上。版式阶段只管片头/章节/片尾。
 
   const style = cleanCardText(draft.style, 24) || "AI 定制";
-  ctx.log(logText("cardsGenerated", { n: items.length, style }));
-  for (const item of items) {
+  const numbered = numberChapters(items, width, height, fps);
+  ctx.log(logText("cardsGenerated", { n: numbered.length, style }));
+  for (const item of numbered) {
     const where = item.paragraph ? `第 ${item.paragraph} 段` : item.kind === "intro" ? "片头" : "片尾";
     ctx.log(`  ${where}：${item.title}（${item.durationSec}s · ${item.compositionId}）`);
   }
 
   return {
-    items,
+    items: numbered,
     style,
     signature: cardSignature(transcript, width, height),
     prefsSignature: cardPrefsSignature(prefs),
@@ -1019,6 +1316,11 @@ export function normalizeCard(spec: CardSpec, cfg: AppConfig, width: number, hei
   return normalizeSpec(spec, cfg, width, height, fps);
 }
 
+/** 原地补齐章节卡序号，供从磁盘读回的旧清单使用 */
+export function fillChapterNumbers(items: CardSpec[], width: number, height: number, fps: number): CardSpec[] {
+  return numberChapters(items, width, height, fps);
+}
+
 /** 文件名带指纹：改了参数就不会复用旧产物 */
 export function cardFiles(workspace: string, spec: CardSpec): { video: string; still: string } {
   const dir = path.join(workspace, "cards");
@@ -1026,8 +1328,14 @@ export function cardFiles(workspace: string, spec: CardSpec): { video: string; s
   return { video: path.join(dir, `${base}.mp4`), still: path.join(dir, `${base}.png`) };
 }
 
+/** 章节卡的「第几张 / 共几张」，用 numberChapters 回填的值 */
+function chapterIndex(spec: CardSpec): number {
+  return spec.chapterIndex ?? spec.paragraph ?? 1;
+}
+
 function chapterTotal(spec: CardSpec, total: number): number {
-  return spec.kind === "chapter" ? Math.max(total, spec.paragraph ?? 1) : total;
+  if (spec.kind !== "chapter") return total;
+  return spec.chapterTotal ?? Math.max(total, spec.paragraph ?? 1);
 }
 
 /** 信息卡专属字段的渲染参数，视频与静帧共用 */
@@ -1036,7 +1344,9 @@ interface InfoCardProps {
   role?: string;
   line?: string;
   rightAccent?: string;
-  compare?: unknown;
+  /** CompareCard 的左右两栏。组件签名是平铺的 left / right，不是嵌套的 compare */
+  left?: unknown;
+  right?: unknown;
   timeline?: unknown;
   stat?: unknown;
   bgImage?: string;
@@ -1044,10 +1354,7 @@ interface InfoCardProps {
   variant?: string;
 }
 
-/**
- * 把 CardSpec 上的信息卡专属字段摊平成渲染参数。
- * 视频与静帧共用这一份，避免两处各自扩展导致字段漂移。
- */
+/** 信息卡专属字段摊平成渲染参数，视频与静帧共用 */
 function infoCardProps(spec: CardSpec): InfoCardProps {
   const out: InfoCardProps = {};
   // compositionId 是白名单里的变体 id，组件需要的是 variant 名
@@ -1057,17 +1364,29 @@ function infoCardProps(spec: CardSpec): InfoCardProps {
   if (spec.role !== undefined) out.role = spec.role;
   if (spec.line !== undefined) out.line = spec.line;
   if (spec.rightAccent !== undefined) out.rightAccent = spec.rightAccent;
-  if (spec.compare !== undefined) out.compare = spec.compare;
+  /* 对比卡两栏摊平成 left / right：CompareCard 的组件签名是平铺的 */
+  if (spec.compare) {
+    out.left = spec.compare.left;
+    out.right = spec.compare.right;
+  }
   if (spec.timeline !== undefined) out.timeline = spec.timeline;
   if (spec.stat !== undefined) out.stat = spec.stat;
   if (spec.bgImage !== undefined) out.bgImage = spec.bgImage;
   return out;
 }
 
+/** 两栏最晚隔这么久出现，避免一栏等到段落快结束才亮 */
+const COMPARE_MAX_SPAN = 6;
+
+/** 后出现的一栏至少要留这么久给人读，否则等于没出现 */
+const COMPARE_MIN_TAIL = 5;
+
 /** 对比卡两栏各自的出现时刻；只对上一栏时另一栏错开 0.4 秒，别同时砸出来 */
 export function compareTimes(
   compare: CardSpec["compare"],
   sentences: BeatSentence[],
+  /** 本段时长：用来收住「一栏等到片尾才亮」的极端情况 */
+  durationSec = 0,
 ): { left: number; right: number } | undefined {
   if (!compare || sentences.length === 0) return undefined;
   const left = resolveQuote(compare.left.quote, sentences);
@@ -1080,14 +1399,22 @@ export function compareTimes(
    */
   const both = left !== null && right !== null;
   const leftAt = both ? Math.min(left, right) : (left ?? Math.max(0, (right ?? 0) - 0.4));
-  const rightAt = both ? Math.max(left, right) : (right ?? leftAt + 0.4);
+  let rightAt = both ? Math.max(left, right) : (right ?? leftAt + 0.4);
+
+  /*
+   * 收两栏的跨度，再兜一次「右栏没有展示时间」。
+   * 两道限制可能互相打架（跨度上限比重算出的还晚），取更小的那个。
+   */
+  if (durationSec > 0) {
+    const bySpan = leftAt + Math.min(COMPARE_MAX_SPAN, durationSec * 0.4);
+    const byTail = Math.max(leftAt + 0.4, durationSec - Math.min(COMPARE_MIN_TAIL, durationSec * 0.35));
+    rightAt = Math.min(rightAt, Math.min(bySpan, byTail));
+  }
+
   return { left: Math.round(leftAt * 100) / 100, right: Math.round(rightAt * 100) / 100 };
 }
 
-/**
- * 时间点也要进指纹：同一句话的配音时长变了，
- * 要点出现的秒数就变了，产物必须重渲。
- */
+/** 出现时刻进指纹：配音时长变了，要点秒数就变了，产物必须重渲 */
 function timingSuffix(beats: { text: string; at: number }[] | undefined, compareAt: unknown): string {
   if (!beats && !compareAt) return "";
   const hash = createHash("md5")
@@ -1097,12 +1424,7 @@ function timingSuffix(beats: { text: string; at: number }[] | undefined, compare
   return `-t${hash}`;
 }
 
-/**
- * 渲染一张卡并缓存。
- *
- * durationSec 覆盖 spec 里的时长：信息卡要撑满整段旁白，而版式阶段拿不到段落时长，
- * 只能由合成阶段传进来。否则 3 秒的卡会在 27 秒的段落里循环重播，观众只看得到入场动画。
- */
+/** 渲染一张卡并缓存；durationSec 由合成阶段传入，让信息卡撑满整段旁白 */
 export async function ensureCardVideo(
   ctx: TaskContext,
   spec: CardSpec,
@@ -1111,8 +1433,8 @@ export async function ensureCardVideo(
   sentences?: BeatSentence[],
 ): Promise<string | null> {
   const finalSec = durationSec && durationSec > 0 ? durationSec : spec.durationSec;
-  const beats = resolveBeats(spec.beats, sentences ?? []);
-  const compareAt = compareTimes(spec.compare, sentences ?? []);
+  const beats = resolveBeats(spec.beats, sentences ?? [], finalSec);
+  const compareAt = compareTimes(spec.compare, sentences ?? [], finalSec);
   // 时长变了产物就不一样：把它并进指纹，避免命中旧的短卡
   const renderSpec: CardSpec = {
     ...spec,
@@ -1134,8 +1456,8 @@ export async function ensureCardVideo(
     label: renderSpec.label,
     handle: renderSpec.handle,
     accent: spec.accent,
-    index: spec.paragraph ?? 1,
-    total: chapterTotal(spec, total),
+    index: chapterIndex(renderSpec),
+    total: chapterTotal(renderSpec, total),
     ...infoCardProps(spec),
     beats,
     compareAt,
@@ -1158,13 +1480,7 @@ export async function ensureCardVideo(
   return video;
 }
 
-/**
- * 静帧渲染排队。
- *
- * 素材页一进来就会同时请求 6 张卡，每张都要拉起一个 headless Chrome。
- * 实测并发时互相抢 CPU，单张从 6 秒涨到远超前端耐心；串行后每张稳定在 6 秒左右。
- * 排的是这个进程内的所有静帧任务，不只是同一张卡。
- */
+/** 静帧渲染串行排队：并发拉起多个 headless Chrome 会互相抢 CPU */
 let stillChain: Promise<unknown> = Promise.resolve();
 
 export function ensureCardStill(ctx: TaskContext, spec: CardSpec, total: number): Promise<string | null> {
@@ -1182,6 +1498,21 @@ async function renderCardStillNow(ctx: TaskContext, spec: CardSpec, total: numbe
   }
 
   ensureDir(path.dirname(still));
+  /*
+   * 静帧与成片共用同一份参数。静帧没有分句时间，
+   * 按「前半段走完」铺开：第一条 10%，均匀推进，最后一条落在 55%。
+   */
+  const N = spec.beats?.length ?? 0;
+  const beats =
+    spec.beats && N > 0
+      ? spec.beats.map((beat, i) => ({
+          text: beat.text,
+          at: Math.round((0.1 + (i / Math.max(1, N - 1)) * 0.45) * spec.durationSec * 100) / 100,
+        }))
+      : undefined;
+  const compareAt =
+    spec.compare && spec.compare.left && spec.compare.right ? { left: 0, right: 0.15 * spec.durationSec } : undefined;
+
   const ok = await renderCardStill({
     compositionId: spec.compositionId,
     title: spec.title,
@@ -1189,7 +1520,14 @@ async function renderCardStillNow(ctx: TaskContext, spec: CardSpec, total: numbe
     handle: spec.handle,
     accent: spec.accent,
     ...infoCardProps(spec),
-    index: spec.paragraph ?? 1,
+    beats,
+    compareAt,
+    /*
+     * 有逐条要点时取 78% —— 默认的 62% 对「最后一条要到 55% 才出现」的卡
+     * 太靠前，入场动画还没走完；78% 时所有元素都稳定下来了，也不会太接近片尾。
+     */
+    ...(beats && beats.length > 0 ? { frame: Math.round(spec.durationSec * 0.78 * ctx.options.fps) } : {}),
+    index: chapterIndex(spec),
     total: chapterTotal(spec, total),
     width: ctx.options.width,
     height: ctx.options.height,
@@ -1207,13 +1545,7 @@ async function renderCardStillNow(ctx: TaskContext, spec: CardSpec, total: numbe
   return still;
 }
 
-/**
- * 为单段生成信息卡：AI 读这一段台词，判断该用哪种卡并填好字段。
- *
- * 与版式阶段的区别：版式阶段一次读全篇、决定「哪几段配卡」；
- * 这里是用户在素材页针对某一段点「换成信息卡」时才调用，
- * 只关心这一段怎么讲得最清楚，不受其它段落影响。
- */
+/** 为单段生成信息卡：只读这一段，由素材页手动触发 */
 export async function generateInfoCardForParagraph(
   ctx: TaskContext,
   paragraph: number,
@@ -1222,11 +1554,7 @@ export async function generateInfoCardForParagraph(
   accent: string,
   /** 指定模板时跳过模型判断，直接按该模板生成 */
   forceTemplate?: string,
-  /**
-   * 一键配置时已用过的主题（人名/对立标题）。
-   * 逐段独立判断会让相邻段落抽到同一个主角（第 1 段和第 6 段都出「黄仁勋」），
-   * 把这些传进去让模型避开，相邻重复比缺一张卡更难看。
-   */
+  /** 一键配置时已用过的主题，传给后面的段避免重复主角 */
   usedTopics?: string[],
 ): Promise<CardSpec | null> {
   // 从工作区读剧本：TaskContext 不带 state，这条路径由素材页按需调用
@@ -1261,9 +1589,15 @@ export async function generateInfoCardForParagraph(
     return null;
   }
 
-  // 一键配置时，同一主题已经出现在别的段落就别再出一张 —— 两张同名卡比没有更难看
+  /*
+   * 一键配置时，同一主题已经出现在别的段落就别再出一张 —— 两张同名卡比没有更难看。
+   *
+   * topic 为空表示这张卡自己说不出主题（模型只给了 stat 字段）。
+   * 空串不能参与去重：`includes("")` 恒为真，一张没有标题的卡会把后面全挡掉。
+   * 说不清主题的卡按「不重复」处理，宁可多出一张，也不整片断卡。
+   */
   const topic = cardTopicKey(spec);
-  if (usedTopics && usedTopics.length > 0 && usedTopics.includes(topic)) {
+  if (topic && usedTopics && usedTopics.length > 0 && usedTopics.includes(topic)) {
     ctx.log(logText("titleUsed", { n: paragraph, title: topic }), "warn");
     return null;
   }
@@ -1321,13 +1655,7 @@ async function askInfoCard(
   return spec;
 }
 
-/**
- * 抽一帧素材当信息层的底图，转成 data URI。
- *
- * 为什么不直接用 <Img src={file://...}>：Remotion 的 bundle 配置了 publicDir: null，
- * 本地绝对路径在渲染进程里读不到。而 1080×1920 的 JPEG 约 140KB，
- * Base64 后 190KB 左右，塞进 props.json 完全在可接受范围内。
- */
+/** 抽一帧素材当底图并转 data URI：bundle 的 publicDir 为 null，读不到本地路径 */
 export async function materialFrameDataUri(
   videoPath: string,
   width: number,
@@ -1363,12 +1691,7 @@ export async function materialFrameDataUri(
   }
 }
 
-/**
- * 渲染信息卡的透明层（VP9 alpha），叠在素材上。
- *
- * 与 ensureCardVideo 的区别：产出是 webm 透明层，不是整段画面。
- * 素材由 renderParagraph 照常渲染（保留运镜），这里只出信息部分。
- */
+/** 渲染信息卡的 VP9 透明层，叠在素材上；素材本身由 renderParagraph 渲染 */
 export async function ensureCardLayer(
   ctx: TaskContext,
   spec: CardSpec,
@@ -1377,17 +1700,20 @@ export async function ensureCardLayer(
   sentences?: BeatSentence[],
 ): Promise<string | null> {
   const finalSec = durationSec && durationSec > 0 ? durationSec : spec.durationSec;
-  const beats = resolveBeats(spec.beats, sentences ?? []);
-  const compareAt = compareTimes(spec.compare, sentences ?? []);
+  const beats = resolveBeats(spec.beats, sentences ?? [], finalSec);
+  const compareAt = compareTimes(spec.compare, sentences ?? [], finalSec);
   /*
    * 时长进指纹：换段落时长就要重渲图层。
-   * Lv2 是图层缓存版本：v1 的图层里误画了静帧底图（整框不透明，把素材盖成死图），
-   * 不升版本就会一直命中那批坏图层。
+   * Lv4 是图层缓存版本：
+   *   v1 的图层里误画了静帧底图（整框不透明，把素材盖成死图）；
+   *   v2 的图层是「板子第 0 帧就挂上」的空板；
+   *   v3 的对比卡会等右栏的台词一直等到段落快结束（板子半边空着）。
+   * 不升版本就会一直命中那批旧图层。
    */
   const layerSpec: CardSpec = {
     ...spec,
     durationSec: finalSec,
-    fingerprint: `${spec.fingerprint ?? "raw"}-Lv2-${Math.round(finalSec * 10)}${timingSuffix(beats, compareAt)}`,
+    fingerprint: `${spec.fingerprint ?? "raw"}-Lv4-${Math.round(finalSec * 10)}${timingSuffix(beats, compareAt)}`,
   };
   const dir = path.join(ctx.workspace, "cards");
   const file = path.join(dir, `${layerSpec.id}-${layerSpec.fingerprint}.webm`);
@@ -1401,7 +1727,7 @@ export async function ensureCardLayer(
     label: layerSpec.label,
     handle: layerSpec.handle,
     accent: layerSpec.accent,
-    index: layerSpec.paragraph ?? 1,
+    index: chapterIndex(layerSpec),
     total: chapterTotal(layerSpec, total),
     ...infoCardProps(layerSpec),
     beats,

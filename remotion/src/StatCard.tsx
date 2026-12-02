@@ -1,12 +1,7 @@
 import { AbsoluteFill, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
-import { BeatList, CardBackdrop, OverlayPlate, riseIn, snapPx, springIn, type Beat } from "./card-kit";
+import { BeatList, CardBackdrop, OverlayPlate, plateStartFrame, riseIn, snapPx, springIn, type Beat } from "./card-kit";
 
-/**
- * 数据卡。
- *
- * 新闻评论里「跌了 12%」「占家庭财富的三成」这类信息，念出来观众记不住，
- * 用一个放大的数字 + 柱状对比，冲击力强得多。
- */
+/** 数据卡：放大的主数字配柱状对比 */
 export type StatBar = {
   label: string;
   value: number;
@@ -34,11 +29,7 @@ export type StatCardProps = {
   accent?: string;
   /** 底图（素材帧的 data URI）；传了就走「叠加」形态 */
   bgImage?: string;
-  /**
-   * 排版：
-   *   stack  —— 数字在上、柱状在下（默认，数字最有冲击力）
-   *   split  —— 数字在左、柱状在右（横向，画面更扁，适合带底图时）
-   */
+  /** 排版：stack 数字在上柱状在下（默认），split 左右并排 */
   variant?: StatVariant;
   /** 只输出透明的信息层，不含背景，给 ffmpeg overlay 用 */
   transparent?: boolean;
@@ -56,6 +47,7 @@ const EMPTY_STAT: StatPayload = { value: "—" };
 export type StatVariant = "stack" | "split";
 
 export const StatCard: React.FC<StatCardProps> = ({
+  title = "",
   stat = EMPTY_STAT,
   beats,
   label = "数据",
@@ -74,18 +66,33 @@ export const StatCard: React.FC<StatCardProps> = ({
   const list = bars.slice(0, MAX_BARS);
   const max = Math.max(...list.map((b) => Math.abs(b.value)), 1);
 
-  const captionIn = springIn(frame, fps, 0);
-  const valueIn = springIn(frame, fps, 4);
-  const noteIn = springIn(frame, fps, 12);
-  const plateIn = springIn(frame, fps, 0, "float");
+  /*
+   * 板子跟着内容出现：叠加形态下有要点就从第一条要说的事开始，
+   * 其余元素相对板子入场错开。
+   */
+  const startFrame = overlay && beats && beats.length > 0 ? plateStartFrame(fps, ...beats.map((b) => b.at)) : 0;
+  const captionIn = springIn(frame, fps, startFrame);
+  const valueIn = springIn(frame, fps, startFrame + 4);
+  const noteIn = springIn(frame, fps, startFrame + 12);
+  const plateIn = springIn(frame, fps, startFrame, "float");
 
   // 数字轻微上浮收束，读起来有「落定」的感觉
-  const settle = interpolate(frame, [4, 30], [1.06, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
+  const settle = interpolate(frame - startFrame, [4, 30], [1.06, 1], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+  });
 
-  // 数字长度自适应：字符越多字号越小；split 时数字只占一侧，字号收小
+  /*
+   * 字号按「这段字占多宽」定：汉字宽≈字号，阿拉伯数字约半字宽，
+   * 折算成等效字数后收进可用宽度。
+   */
   const rawSize = width * (split ? 0.16 : overlay ? 0.2 : 0.27);
-  const fit = Math.min(1, Math.max(0.42, 6 / Math.max(1, [...value].length)));
-  const valueSize = Math.round(rawSize * fit);
+  const valueWidthUnits = [...value].reduce((sum, ch) => sum + (/[\u4e00-\u9fff]/.test(ch) ? 1 : 0.58), 0);
+  const plateInner = width - (overlay ? Math.round(width * 0.075) * 2 : Math.round(width * 0.1) * 2);
+  // 0.86 给两侧留余量，汉字撑满整行会挤得没有呼吸
+  const valueRoom = (split ? Math.round(width * 0.44) : plateInner) * 0.86;
+  const fitByWidth = valueWidthUnits > 0 ? valueRoom / (valueWidthUnits * rawSize) : 1;
+  const valueSize = Math.round(rawSize * Math.min(1, Math.max(0.34, fitByWidth)));
 
   /* 左半：主数字与说明；split 时与柱状并排，stack 时上下排列 */
   const headBlock = (
@@ -121,11 +128,22 @@ export const StatCard: React.FC<StatCardProps> = ({
       </div>
 
       {beats && beats.length > 0 ? (
-        <BeatList beats={beats} accent={accent} width={width} size={Math.round(width * (overlay ? 0.04 : 0.046))} />
-      ) : note ? (
+        <BeatList
+          beats={beats}
+          accent={accent}
+          width={width}
+          size={Math.round(width * (overlay ? 0.04 : 0.046))}
+          /* 可用宽度分三种：split 只占左半栏，overlay 多一层 margin，其余是内宽 */
+          room={split ? Math.round(width * 0.44) : overlay ? width - pad * 3 : width - pad * 2}
+          /* split 时上方是 160px 高的数字，需要更多呼吸 */
+          gapTop={split ? Math.round(width * 0.05) : undefined}
+        />
+      ) : null}
+
+      {note ? (
         <div
           style={{
-            marginTop: Math.round(width * (overlay ? 0.03 : 0.045)),
+            marginTop: Math.round(width * (beats && beats.length > 0 ? 0.022 : overlay ? 0.03 : 0.045)),
             color: "rgba(245,247,255,0.82)",
             fontSize: Math.round(width * (overlay ? 0.036 : 0.042)),
             lineHeight: 1.45,
@@ -152,9 +170,11 @@ export const StatCard: React.FC<StatCardProps> = ({
         }}
       >
         {list.map((bar, i) => {
-          const grow = springIn(frame, fps, 16 + i * 5, "linear");
+          const grow = springIn(frame, fps, startFrame + 16 + i * 5, "linear");
           const ratio = Math.abs(bar.value) / max;
-          const color = i === 0 ? accent : "rgba(255,255,255,0.25)";
+          // 高亮最高的一项；并列最高的会一起亮，正好画出「没再涨」
+          const peak = Math.abs(bar.value) === max;
+          const color = peak ? accent : "rgba(255,255,255,0.25)";
 
           return (
             <div key={`${bar.label}-${i}`}>
@@ -173,17 +193,13 @@ export const StatCard: React.FC<StatCardProps> = ({
                 </span>
                 <span
                   style={{
-                    color: i === 0 ? accent : "rgba(245,247,255,0.5)",
+                    color: peak ? accent : "rgba(245,247,255,0.5)",
                     fontSize: Math.round(width * 0.032),
                     fontWeight: 600,
                   }}
                 >
-                  {/*
-                    没给 hint 就只显示数值。这里原来补了一个 `%`：
-                    数据卡不一定是占比（黄金 7 盎司、用户 1200 人），
-                    硬加百分号会把真实数据说错，比不显示单位更糟。
-                  */}
-                  {bar.hint ?? String(bar.value)}
+                  {/* 数值 + 单位一起显示；不硬补 %，数据卡不一定是占比 */}
+                  {`${bar.value}${bar.hint ?? ""}`}
                 </span>
               </div>
               <div
@@ -210,16 +226,34 @@ export const StatCard: React.FC<StatCardProps> = ({
       </div>
     ) : null;
 
-  const body = split ? (
-    /* 左右并排：数字在左、柱状在右 */
-    <div style={{ display: "flex", alignItems: "center", gap: Math.round(width * 0.06) }}>
-      <div style={{ flexShrink: 0, maxWidth: Math.round(width * 0.44) }}>{headBlock}</div>
-      {barsBlock}
-    </div>
-  ) : (
+  const body = (
     <>
-      {headBlock}
-      {barsBlock}
+      {title ? (
+        <div
+          style={{
+            color: "#f5f7ff",
+            fontSize: Math.round(width * (overlay ? 0.044 : 0.05)),
+            fontWeight: 700,
+            marginBottom: Math.round(width * (overlay ? 0.045 : 0.075)),
+            ...riseIn(captionIn, 16),
+          }}
+        >
+          {title}
+        </div>
+      ) : null}
+
+      {split ? (
+        /* 左右并排：数字在左、柱状在右 */
+        <div style={{ display: "flex", alignItems: "center", gap: Math.round(width * 0.06) }}>
+          <div style={{ flexShrink: 0, maxWidth: Math.round(width * 0.44) }}>{headBlock}</div>
+          {barsBlock}
+        </div>
+      ) : (
+        <>
+          {headBlock}
+          {barsBlock}
+        </>
+      )}
     </>
   );
 
@@ -256,11 +290,12 @@ export const StatCard: React.FC<StatCardProps> = ({
           </AbsoluteFill>
         </>
       )}
+      {/* 角标贴在玻璃板下沿外侧，与卡片成组 */}
       <div
         style={{
           position: "absolute",
           left: pad,
-          bottom: Math.round(height * (overlay ? 0.06 : 0.12)),
+          bottom: Math.round(height * (overlay ? 0.42 : 0.12)),
           color: "rgba(255,255,255,0.45)",
           fontSize: Math.round(width * 0.026),
           letterSpacing: "0.24em",

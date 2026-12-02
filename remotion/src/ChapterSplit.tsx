@@ -16,7 +16,6 @@ export const ChapterSplit: React.FC<ChapterCardProps> = ({ title, index, total, 
   const fontSize = Math.round(width * 0.085);
   const lines = wrapTitle(title, Math.max(5, Math.floor((width * 0.52) / (fontSize * 1.02))));
   const scale = interpolate(frame, [0, durationInFrames], [1.04, 1], { extrapolateRight: "clamp" });
-  const progress = total > 0 ? Math.min(1, index / total) : 0;
 
   return (
     <AbsoluteFill style={{ backgroundColor: "#080b12", fontFamily: FONT }}>
@@ -54,7 +53,19 @@ export const ChapterSplit: React.FC<ChapterCardProps> = ({ title, index, total, 
           >
             {number}
           </div>
-          <div style={{ width: 2, height: Math.round(height * 0.16), backgroundColor: `${accent}66` }} />
+          {/*
+            数字下方一根渐隐的延长线。
+            早先是一根等宽的实心竖线，从数字底部一路垂到画面中部，
+            既没有分隔任何东西，又像一根断掉的柱子悬在那里。
+            改成渐变淡出，它就成了数字的收笔，而不是半个边框。
+          */}
+          <div
+            style={{
+              width: 2,
+              height: Math.round(height * 0.12),
+              background: `linear-gradient(to bottom, ${accent}88, transparent)`,
+            }}
+          />
         </div>
 
         {/* 右侧：角标 + 标题 + 进度 */}
@@ -99,6 +110,11 @@ export const ChapterSplit: React.FC<ChapterCardProps> = ({ title, index, total, 
             </div>
           ))}
 
+          {/*
+            进度只由这一排小段表达，不再额外标百分比。
+            早先下面还挂了一行「25%」，和顶部「PART 1 / 4」、这排亮段说的是同一件事，
+            一屏三处进度：多余的那个还是个孤零零的小字，读起来像没写完的注脚。
+          */}
           <div style={{ display: "flex", gap: Math.round(width * 0.008), marginTop: Math.round(width * 0.022) }}>
             {Array.from({ length: Math.min(total, 8) }).map((_, dot) => (
               <div
@@ -111,12 +127,6 @@ export const ChapterSplit: React.FC<ChapterCardProps> = ({ title, index, total, 
                 }}
               />
             ))}
-          </div>
-
-          <div
-            style={{ marginTop: Math.round(width * 0.01), color: `${accent}cc`, fontSize: Math.round(width * 0.022) }}
-          >
-            {(progress * 100).toFixed(0)}%
           </div>
         </div>
       </AbsoluteFill>

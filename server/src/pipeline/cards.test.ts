@@ -199,7 +199,8 @@ test("段落太少时只砍章节卡，片头片尾照旧", () => {
  */
 test("默认配置下开箱就有片头与章节卡", () => {
   const plan = cardPlan(DEFAULTS, 6);
-  assert.deepEqual(plan, { introSec: 1.6, chapterSec: 2, outroSec: 0 });
+  // 2.4 秒：1.6 秒下片头入场动画正好占满整段，一秒都没停稳
+  assert.deepEqual(plan, { introSec: 2.4, chapterSec: 2, outroSec: 0 });
 });
 
 test("版式参数指纹随时长与配色变化", () => {

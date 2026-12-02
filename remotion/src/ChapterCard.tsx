@@ -29,6 +29,7 @@ export const ChapterCard: React.FC<ChapterCardProps> = ({
   const number = String(index).padStart(2, "0");
   const titleSize = Math.round(width * 0.056);
   const lines = wrapTitle(title, Math.max(6, Math.floor((width * 0.78) / (titleSize * 1.05))));
+  const watermark = [...(title || "")][0] ?? "";
 
   const labelIn = spring({ frame: frame - 2, fps, config: { damping: 200 }, durationInFrames: 16 });
   const numberIn = spring({ frame: frame - 4, fps, config: { damping: 200, stiffness: 110 }, durationInFrames: 24 });
@@ -36,7 +37,6 @@ export const ChapterCard: React.FC<ChapterCardProps> = ({
   const titleIn = spring({ frame: frame - 12, fps, config: { damping: 200 }, durationInFrames: 20 });
 
   const scale = interpolate(frame, [0, durationInFrames], [1, 1.03], { extrapolateRight: "clamp" });
-  const ghost = interpolate(frame, [0, durationInFrames], [0.05, 0.09], { extrapolateRight: "clamp" });
 
   return (
     <AbsoluteFill style={{ backgroundColor: "#080b12", fontFamily: FONT }}>
@@ -53,23 +53,30 @@ export const ChapterCard: React.FC<ChapterCardProps> = ({
         style={{ boxShadow: `inset 0 0 ${Math.round(width * 0.3)}px ${Math.round(width * 0.12)}px rgba(0,0,0,0.82)` }}
       />
 
-      {/* 背景水印数字 */}
-      <div
-        style={{
-          position: "absolute",
-          right: `-${Math.round(width * 0.04)}px`,
-          top: Math.round(height * 0.12),
-          fontFamily: FONT,
-          fontSize: Math.round(width * 0.62),
-          fontWeight: 900,
-          lineHeight: 0.85,
-          color: "#ffffff",
-          opacity: ghost,
-          letterSpacing: "-0.06em",
-        }}
-      >
-        {number}
-      </div>
+      {/*
+        背景水印：用标题首字，不用序号。
+        原先这里放的是同一个序号，和左边的橙色大数字完全重复 ——
+        同一屏出现两遍「01」，第二遍纯属噪音，删掉后又显得右上角空。
+        换成标题首字，既不重复，又和这一段要讲的内容呼应。
+      */}
+      {watermark ? (
+        <div
+          style={{
+            position: "absolute",
+            right: `-${Math.round(width * 0.05)}px`,
+            top: Math.round(height * 0.1),
+            fontSize: Math.round(width * 0.52),
+            fontWeight: 900,
+            lineHeight: 1,
+            color: "#ffffff",
+            opacity: 0.05,
+            letterSpacing: "-0.04em",
+            userSelect: "none",
+          }}
+        >
+          {watermark}
+        </div>
+      ) : null}
 
       <AbsoluteFill
         style={{
@@ -102,15 +109,18 @@ export const ChapterCard: React.FC<ChapterCardProps> = ({
             >
               {label}
             </span>
-            <span
-              style={{
-                color: "rgba(255,255,255,0.32)",
-                fontSize: Math.round(width * 0.024),
-                letterSpacing: "0.1em",
-              }}
-            >
-              {index} / {total}
-            </span>
+            {/* 只有一张章节卡时「1 / 1」毫无信息量，不如不显示 */}
+            {total > 1 ? (
+              <span
+                style={{
+                  color: "rgba(255,255,255,0.32)",
+                  fontSize: Math.round(width * 0.024),
+                  letterSpacing: "0.1em",
+                }}
+              >
+                {index} / {total}
+              </span>
+            ) : null}
           </div>
 
           <div
