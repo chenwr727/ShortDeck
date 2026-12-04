@@ -75,7 +75,38 @@ function resolveBrowser() {
 
 const browserExecutable = resolveBrowser();
 
-const composition = await selectComposition({ serveUrl, id: compositionId, inputProps, browserExecutable });
+/*
+ * Windows 上 Hyper-V / WSL 常把 3001-3100 整段列为保留端口，
+ * 而 Remotion 默认只在这一段里找预览服务端口，绑不上就整张卡渲不出来。
+ * 这里依次试几个区间外的端口，都不可用再退回默认行为。
+ */
+const PORT_CANDIDATES = [3900, 3901, 3902, 3903];
+
+/** 逐个试端口；返回选中的端口与已建好的 composition */
+async function selectWithPort() {
+  let lastError;
+  for (const port of PORT_CANDIDATES) {
+    try {
+      const composition = await selectComposition({
+        serveUrl,
+        id: compositionId,
+        inputProps,
+        browserExecutable,
+        port,
+      });
+      return { composition, port };
+    } catch (error) {
+      lastError = error;
+      if (!String(error?.message ?? error).includes("No available ports found")) throw error;
+    }
+  }
+  // 候选端口全被占用时交给 Remotion 自己决定
+  const composition = await selectComposition({ serveUrl, id: compositionId, inputProps, browserExecutable });
+  return { composition, port: undefined, lastError };
+}
+
+const { composition, port } = await selectWithPort();
+const PORT_OPTIONS = port === undefined ? {} : { port };
 
 // 带 still 时只出一张静帧，供预览页秒开；否则渲染整段视频
 if (still !== undefined) {
@@ -85,6 +116,7 @@ if (still !== undefined) {
     output,
     inputProps,
     browserExecutable,
+    ...PORT_OPTIONS,
     frame: Math.max(0, Math.min(composition.durationInFrames - 1, Number(still) || 0)),
     imageFormat: output.endsWith(".jpg") || output.endsWith(".jpeg") ? "jpeg" : "png",
     overwrite: true,
@@ -100,6 +132,7 @@ await renderMedia({
   outputLocation: output,
   inputProps,
   browserExecutable,
+  ...PORT_OPTIONS,
   // VP9 的 alpha 走独立平面，必须 png 帧；jpeg 没有 alpha 通道会被丢弃
   ...(alpha
     ? { pixelFormat: "yuva420p", imageFormat: "png", crf: 28, concurrency: 4 }
