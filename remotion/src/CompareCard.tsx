@@ -1,6 +1,6 @@
 import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
 import { CardBackdrop, OverlayPlate, PLATE_LATEST, plateStartFrame, riseIn, snapPx, springIn } from "./card-kit";
-import { wrapTitle } from "./text";
+import { wrapPhrase } from "./text";
 
 /**
  * 立场对比卡。
@@ -184,8 +184,8 @@ export const CompareCard: React.FC<CompareCardProps> = ({
    */
   const columnWidth = stacked ? width - pad * 2 : (width - pad * 2 - Math.round(width * 0.05)) / 2;
   const perLine = Math.max(3, Math.floor(columnWidth / (stanceSize * 1.02)));
-  const leftLines = wrapTitle(left.stance, perLine);
-  const rightLines = wrapTitle(right.stance, perLine);
+  const leftLines = wrapPhrase(left.stance, perLine);
+  const rightLines = wrapPhrase(right.stance, perLine);
 
   /*
    * 有台词定位就跟旁白走：讲到谁，谁才出现；没有就按固定错位。
