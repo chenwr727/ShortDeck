@@ -43,7 +43,11 @@ import { logText } from "../logs.js";
 
 /** 其他平台由 libass 回退 */
 const SUBTITLE_FONT = "Microsoft YaHei";
-const SUBTITLE_POSITION_RATIO = 0.667;
+/**
+ * 字幕底边落在 0.75H，下方留 0.25H 安全区。
+ * 配合卡片板底 0.62H，双行字幕顶边 0.66H，与角标仍有 24px 间隔。
+ */
+const SUBTITLE_POSITION_RATIO = 0.75;
 const SUBTITLE_STROKE_RATIO = 1 / 24;
 const TITLE_STROKE_RATIO = 1 / 20;
 const MIN_STROKE = 1;

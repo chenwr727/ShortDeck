@@ -1,5 +1,15 @@
 import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
-import { BeatList, CardBackdrop, OverlayPlate, popIn, riseIn, snapPx, springIn, type Beat } from "./card-kit";
+import {
+  BeatList,
+  CardBackdrop,
+  OverlayPlate,
+  PLATE_BOTTOM_RATIO,
+  popIn,
+  riseIn,
+  snapPx,
+  springIn,
+  type Beat,
+} from "./card-kit";
 import { wrapTitle } from "./text";
 
 /** 人物/实体名条卡：谁 + 什么身份 + 一句核心判断 */
@@ -221,8 +231,8 @@ export const PersonCard: React.FC<PersonCardProps> = ({
             <AbsoluteFill style={{ justifyContent: "flex-end", alignItems: "flex-end" }}>
               <div
                 style={{
-                  // 底板留出字幕带（y≈1105 起），小条只在其上
-                  margin: `0 ${Math.round(pad * 0.6)}px ${Math.round(height * 0.45)}px`,
+                  // 底板与普通叠层同一条底边，小条只在其上
+                  margin: `0 ${Math.round(pad * 0.6)}px ${Math.round(height * PLATE_BOTTOM_RATIO)}px`,
                   maxWidth: Math.round(width * 0.72),
                   padding: `${Math.round(width * 0.032)}px ${Math.round(width * 0.04)}px`,
                   borderRadius: Math.round(width * 0.03),

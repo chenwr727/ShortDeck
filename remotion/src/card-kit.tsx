@@ -72,6 +72,11 @@ export const CardBackdrop: React.FC<CardBackdropProps> = ({ accent, origin = "24
   );
 };
 
+/** 叠加形态纵向排版：板子在字幕带以上垂直居中，并有最小高度保底 */
+export const PLATE_BOTTOM_RATIO = 0.38;
+/** 板子最小高度占屏高的比例，保证短卡也占住中下部 */
+export const PLATE_MIN_HEIGHT_RATIO = 0.42;
+
 /** 叠在实拍素材上的信息层基座：下半部一块半透明玻璃板，素材继续可见 */
 export type OverlayPlateProps = {
   accent: string;
@@ -79,14 +84,18 @@ export type OverlayPlateProps = {
   progress: number;
   width: number;
   height: number;
+  /** 板子下沿外侧的角标，与板子同组，跟着板子走 */
+  label?: string;
   children: React.ReactNode;
 };
 
-export const OverlayPlate: React.FC<OverlayPlateProps> = ({ accent, progress, width, height, children }) => {
+export const OverlayPlate: React.FC<OverlayPlateProps> = ({ accent, progress, width, height, label, children }) => {
   const pad = Math.round(width * 0.075);
+  // 字幕带以上的可用区域，板子在这块里垂直居中
+  const bandBottom = Math.round(height * PLATE_BOTTOM_RATIO);
 
   return (
-    <AbsoluteFill style={{ justifyContent: "flex-end", alignItems: "stretch" }}>
+    <AbsoluteFill style={{ alignItems: "stretch" }}>
       {/* 自上而下压暗，到板子上沿附近加深 */}
       <AbsoluteFill
         style={{
@@ -102,25 +111,56 @@ export const OverlayPlate: React.FC<OverlayPlateProps> = ({ accent, progress, wi
           opacity: progress,
         }}
       />
+      {/* 内容区：字幕带以上，板子与角标作为一组垂直居中 */}
       <div
         style={{
-          position: "relative",
-          // 底边留出字幕带：0.45H 对应板底 y≈1056，字幕顶边约 y=1105
-          margin: `0 ${Math.round(pad * 0.5)}px ${Math.round(height * 0.45)}px`,
-          padding: `${Math.round(width * 0.04)}px ${pad}px`,
-          borderRadius: Math.round(width * 0.04),
-          // 半透明玻璃板 + 背景模糊：底图仍可见，文字靠暗度兜底
-          background: "linear-gradient(160deg, rgba(10,15,26,0.62) 0%, rgba(7,10,16,0.74) 100%)",
-          backdropFilter: "blur(14px)",
-          WebkitBackdropFilter: "blur(14px)",
-          border: `${Math.max(1, Math.round(width * 0.0022))}px solid ${accent}55`,
-          boxShadow: `0 ${Math.round(width * 0.02)}px ${Math.round(width * 0.06)}px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.06)`,
-          opacity: progress,
-          transform: `translateY(${snapPx((1 - progress) * 56)}px)`,
-          willChange: "transform, opacity",
+          position: "absolute",
+          left: 0,
+          right: 0,
+          top: 0,
+          bottom: bandBottom,
+          display: "flex",
+          flexDirection: "column",
+          justifyContent: "center",
+          padding: `0 ${Math.round(pad * 0.5)}px`,
         }}
       >
-        {children}
+        <div
+          style={{
+            position: "relative",
+            minHeight: Math.round(height * PLATE_MIN_HEIGHT_RATIO),
+            display: "flex",
+            flexDirection: "column",
+            justifyContent: "center",
+            padding: `${Math.round(width * 0.04)}px ${pad}px`,
+            borderRadius: Math.round(width * 0.04),
+            // 半透明玻璃板 + 背景模糊：底图仍可见，文字靠暗度兜底
+            background: "linear-gradient(160deg, rgba(10,15,26,0.62) 0%, rgba(7,10,16,0.74) 100%)",
+            backdropFilter: "blur(14px)",
+            WebkitBackdropFilter: "blur(14px)",
+            border: `${Math.max(1, Math.round(width * 0.0022))}px solid ${accent}55`,
+            boxShadow: `0 ${Math.round(width * 0.02)}px ${Math.round(width * 0.06)}px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.06)`,
+            opacity: progress,
+            transform: `translateY(${snapPx((1 - progress) * 56)}px)`,
+            willChange: "transform, opacity",
+          }}
+        >
+          {children}
+        </div>
+        {label ? (
+          <div
+            style={{
+              marginTop: Math.round(width * 0.03),
+              paddingLeft: Math.round(pad * 0.5),
+              color: "rgba(255,255,255,0.45)",
+              fontSize: Math.round(width * 0.026),
+              letterSpacing: "0.24em",
+              opacity: progress,
+            }}
+          >
+            {label}
+          </div>
+        ) : null}
       </div>
     </AbsoluteFill>
   );

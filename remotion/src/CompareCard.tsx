@@ -337,7 +337,7 @@ export const CompareCard: React.FC<CompareCardProps> = ({
               }}
             />
           ) : null}
-          <OverlayPlate accent={accent} progress={plateIn} width={width} height={height}>
+          <OverlayPlate accent={accent} progress={plateIn} width={width} height={height} label={label}>
             {body}
           </OverlayPlate>
         </>
@@ -357,26 +357,23 @@ export const CompareCard: React.FC<CompareCardProps> = ({
         </>
       )}
 
-      {/*
-        角标贴在玻璃板下沿外侧，与卡片成组。
-        板子 marginBottom 是 0.45H，bottom 是「距屏幕底边」，取 0.42H 让它落在板子下方。
-        原先写死 0.06H —— 两者差了近四成屏高，成片里那个「详解」孤零零
-        飘在画面最下方，和卡片看不出任何关系。
-      */}
-      <div
-        style={{
-          position: "absolute",
-          left: pad,
-          bottom: Math.round(height * (overlay ? 0.42 : 0.12)),
-          color: "rgba(255,255,255,0.45)",
-          fontSize: Math.round(width * 0.026),
-          letterSpacing: "0.24em",
-          opacity: divider,
-          transform: `translateY(${snapPx((1 - divider) * 10)}px)`,
-        }}
-      >
-        {label}
-      </div>
+      {/* 叠加形态下角标由 OverlayPlate 一起排，这里只管纯设计卡 */}
+      {overlay ? null : (
+        <div
+          style={{
+            position: "absolute",
+            left: pad,
+            bottom: Math.round(height * 0.12),
+            color: "rgba(255,255,255,0.45)",
+            fontSize: Math.round(width * 0.026),
+            letterSpacing: "0.24em",
+            opacity: divider,
+            transform: `translateY(${snapPx((1 - divider) * 10)}px)`,
+          }}
+        >
+          {label}
+        </div>
+      )}
     </AbsoluteFill>
   );
 };

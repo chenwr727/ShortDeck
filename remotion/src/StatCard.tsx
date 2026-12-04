@@ -271,7 +271,7 @@ export const StatCard: React.FC<StatCardProps> = ({
               }}
             />
           ) : null}
-          <OverlayPlate accent={accent} progress={plateIn} width={width} height={height}>
+          <OverlayPlate accent={accent} progress={plateIn} width={width} height={height} label={label}>
             {body}
           </OverlayPlate>
         </>
@@ -290,20 +290,22 @@ export const StatCard: React.FC<StatCardProps> = ({
           </AbsoluteFill>
         </>
       )}
-      {/* 角标贴在玻璃板下沿外侧，与卡片成组 */}
-      <div
-        style={{
-          position: "absolute",
-          left: pad,
-          bottom: Math.round(height * (overlay ? 0.42 : 0.12)),
-          color: "rgba(255,255,255,0.45)",
-          fontSize: Math.round(width * 0.026),
-          letterSpacing: "0.24em",
-          opacity: captionIn,
-        }}
-      >
-        {label}
-      </div>
+      {/* 叠加形态下角标由 OverlayPlate 一起排，这里只管纯设计卡 */}
+      {overlay ? null : (
+        <div
+          style={{
+            position: "absolute",
+            left: pad,
+            bottom: Math.round(height * 0.12),
+            color: "rgba(255,255,255,0.45)",
+            fontSize: Math.round(width * 0.026),
+            letterSpacing: "0.24em",
+            opacity: captionIn,
+          }}
+        >
+          {label}
+        </div>
+      )}
     </AbsoluteFill>
   );
 };
