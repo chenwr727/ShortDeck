@@ -199,6 +199,25 @@ test("时间线的长日期不被截断", () => {
   assert.ok(!spec.timeline[0]?.time.includes("…"), "日期不该带省略号");
 });
 
+test("时间线标题与首节点重名时改用次节点", () => {
+  const spec = draftInfoToSpec(
+    {
+      template: "TimelineCard",
+      title: "纳指涨86%，他亏19%",
+      timeline: [
+        { time: "1999年", text: "纳指涨86%，他亏19%" },
+        { time: "亏损后", text: "赎回压力铺天盖地" },
+      ],
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.ok(spec?.timeline);
+  assert.notEqual(spec.title, "纳指涨86%，他亏19%", "标题不该和首节点重复");
+  assert.equal(spec.title, "赎回压力铺天盖地");
+});
+
 test("时间线节点缺时间或缺内容会被剔除", () => {
   const spec = draftInfoToSpec(
     {

@@ -664,8 +664,11 @@ export function draftInfoToSpec(
       .filter((node) => (seen.has(node.time) ? false : (seen.add(node.time), true)));
     // 少于两个节点就构不成「先后」，退回实拍更有意义
     if (nodes.length < 2) return null;
-    // 模型偶尔不给标题，用首个节点兜底，避免卡面顶部空着
-    const title = cleanCardText(draft.title, MAX_TITLE) || cleanCardText(nodes[0]?.text, MAX_TITLE) || "时间线";
+    // 标题与首个节点重名时换用次个节点，否则卡面上同一句话出现两次
+    const draftTitle = cleanCardText(draft.title, MAX_TITLE);
+    const sameAsFirst = draftTitle && nodes[0]?.text === draftTitle;
+    const title =
+      (sameAsFirst ? "" : draftTitle) || cleanCardText(nodes[sameAsFirst ? 1 : 0]?.text, MAX_TITLE) || "时间线";
     return { ...base, title, timeline: nodes };
   }
 
