@@ -1,7 +1,9 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
+import path from "node:path";
 import { promisify } from "node:util";
 import { findBinary } from "./deps.js";
+import { runFfmpeg } from "./ffmpeg.js";
 import { userError } from "../errors.js";
 
 const execFileAsync = promisify(execFile);
@@ -202,4 +204,48 @@ export async function audioDuration(file: string): Promise<number> {
   if (fromFfmpeg) return fromFfmpeg;
 
   throw userError("audioProbeFailedBoth", 500, { file });
+}
+
+/** 尾部保留的静音时长，留气口避免咬字被切 */
+const TAIL_KEEP_SEC = 0.08;
+/** 短于此长度不裁 */
+const TRIM_MIN_SEC = 0.3;
+
+/** 裁掉尾部静音并原地覆盖，失败时保留原文件 */
+export async function trimTailSilence(file: string, signal?: AbortSignal): Promise<boolean> {
+  const before = await audioDuration(file).catch(() => 0);
+  if (before < TRIM_MIN_SEC) return false;
+
+  const ext = path.extname(file).toLowerCase();
+  const temp = `${file}.trim${ext}`;
+  try {
+    await runFfmpeg(
+      [
+        "-i",
+        file,
+        "-af",
+        `silenceremove=start_periods=0:stop_periods=-1:stop_duration=${TAIL_KEEP_SEC}:stop_threshold=-45dB,areverse,silenceremove=start_periods=1:start_duration=${TAIL_KEEP_SEC}:start_threshold=-45dB,areverse`,
+        "-c:a",
+        ext === ".wav" ? "pcm_s16le" : "libmp3lame",
+        "-q:a",
+        "2",
+        temp,
+      ],
+      { signal, idleTimeoutMs: 30_000 },
+    );
+
+    const after = await audioDuration(temp).catch(() => 0);
+    // 没变短或短于下限都判失败，保住原音频
+    if (!(after > 0) || after >= before - 0.05 || after < TRIM_MIN_SEC) {
+      fs.rmSync(temp, { force: true });
+      return false;
+    }
+
+    fs.rmSync(file, { force: true });
+    fs.renameSync(temp, file);
+    return true;
+  } catch {
+    fs.rmSync(temp, { force: true });
+    return false;
+  }
 }

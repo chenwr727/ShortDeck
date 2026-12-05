@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { loadConfig, num } from "../config.js";
-import { audioDuration, detectAudioExt } from "../services/audio.js";
+import { audioDuration, detectAudioExt, trimTailSilence } from "../services/audio.js";
 import { createTtsEngine, type TtsEngineRuntime } from "../services/tts.js";
 import type {
   AudioDialogue,
@@ -158,6 +158,8 @@ export async function runTtsStage(
           const buf = await synthesizeWithRetry(ctx, engine, text, voice);
           file = path.join(ctx.workspace, `${base}_${si + 1}.${detectAudioExt(buf)}`);
           fs.writeFileSync(file, buf);
+          // 裁掉引擎附加的尾部静音
+          await trimTailSilence(file, ctx.signal);
         }
 
         const duration = await audioDuration(file);

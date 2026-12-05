@@ -54,6 +54,10 @@ const MIN_STROKE = 1;
 /** AABBGGRR */
 const SHADOW_COLOUR = "&H80000000";
 const BGM_VOLUME = 0.1;
+/** 配音统一增益，给 BGM 叠加留余量 */
+const VOICE_GAIN_DB = 4;
+/** 峰值上限，避免与 BGM 叠加时削波 */
+const VOICE_LIMIT = 0.89;
 const CLIP_CRF = "18";
 const CLIP_PRESET = "veryfast";
 const CLIP_SIG_SUFFIX = ".json";
@@ -661,8 +665,11 @@ async function renderParagraph(
     filters.push("[a0]anull[a]");
   }
 
+  // 配音统一增益并限峰
+  filters.push(`[a]volume=${VOICE_GAIN_DB}dB,alimiter=limit=${VOICE_LIMIT}:level=disabled[ag]`);
+
   // 补齐尾部留白，避免音轨短于画面导致 acrossfade 错位
-  filters.push(`[a]apad=whole_dur=${plan.duration.toFixed(3)}[apad]`);
+  filters.push(`[ag]apad=whole_dur=${plan.duration.toFixed(3)}[apad]`);
 
   args.push(
     "-filter_complex",
