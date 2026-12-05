@@ -94,7 +94,7 @@ function splitAtWords(chars: string[], perLine: number): string[] {
     if (end < chars.length) {
       // 断点卡在词中间就回收，落到词边界为止
       for (let guard = 0; guard < perLine && end > cursor + 1 && isWordSplit(chars, end); guard++) {
-        const next = isEnglishSplit(chars, end) ? backToWordStart(chars, cursor, end) : end - 1;
+        const next = retreatTo(chars, cursor, end);
         // 整词放不下时保持原断点，避免空行与死循环
         if (next === end || next <= cursor) break;
         end = next;
@@ -121,9 +121,13 @@ function splitAtWords(chars: string[], perLine: number): string[] {
   return out;
 }
 
-/** 断点两侧是否都是英文字母 */
-function isEnglishSplit(chars: string[], end: number): boolean {
-  return /[A-Za-z]/.test(chars[end - 1] ?? "") && /[A-Za-z]/.test(chars[end] ?? "");
+/** 断在英文单词或数字串里时退到其起点，其余情况退一格 */
+function retreatTo(chars: string[], start: number, end: number): number {
+  const left = chars[end - 1] ?? "";
+  const right = chars[end] ?? "";
+  if (/[A-Za-z]/.test(left) && /[A-Za-z]/.test(right)) return backToWordStart(chars, start, end);
+  if (/[0-9]/.test(left) && /[0-9]/.test(right)) return backToNumberStart(chars, start, end);
+  return end - 1;
 }
 
 /** 回退到当前英文单词的起点，退不过行首就保持原断点 */
@@ -133,7 +137,14 @@ function backToWordStart(chars: string[], start: number, end: number): number {
   return at > start ? at : end;
 }
 
-/** 断点是否落在词中间：常见双字词或英文单词 */
+/** 回退到数字串起点；数字在行首放不下时保持原断点 */
+function backToNumberStart(chars: string[], start: number, end: number): number {
+  let at = end;
+  while (at > start && /[0-9]/.test(chars[at - 1] ?? "")) at -= 1;
+  return at > start ? at : end;
+}
+
+/** 断点是否落在词中间：常见双字词、英文单词或数字里 */
 function isWordSplit(chars: string[], end: number): boolean {
   if (end <= 0 || end >= chars.length) return false;
   const left = chars[end - 1] ?? "";
@@ -142,9 +153,22 @@ function isWordSplit(chars: string[], end: number): boolean {
   // 英文单词不拆：断点两侧都是字母就算词中间
   if (/[A-Za-z]/.test(left) && /[A-Za-z]/.test(right)) return true;
 
+  // 数字不拆：148% 断成 1 / 48% 会让整句读不通
+  if (/[0-9]/.test(left) && /[0-9]/.test(right)) return true;
+  if (/[0-9]/.test(left) && NUMERIC_UNITS.has(right)) return true;
+
   if (!/[\u4e00-\u9fff]/.test(left) || !/[\u4e00-\u9fff]/.test(right)) return false;
+
+  // 中文数字与量词连写（二十天、三百块）不拆
+  if (CN_DIGITS.has(left) && (CN_DIGITS.has(right) || NUMERIC_UNITS.has(right))) return true;
   return COMMON_WORDS.has(`${left}${right}`);
 }
+
+/** 中文数字，与量词连写时视为整体 */
+const CN_DIGITS = new Set(Array.from("零一二三四五六七八九十百千万亿两半"));
+
+/** 紧跟在数字后的单位与量词，和数字绑在一起不拆 */
+const NUMERIC_UNITS = new Set(Array.from("％%万亿千百十元块倍年月日号点分秒米克吨人个只条件次度岁天周号"));
 
 /** 高频双字词，只用于避免在词中间断行 */
 const COMMON_WORDS = new Set([
@@ -199,10 +223,20 @@ export function wrapTitle(text: string, perLine: number): string[] {
   const total = first.reduce((sum, line) => sum + Array.from(line).length, 0);
   const ideal = Math.ceil(total / first.length);
 
-  if (ideal >= perLine) return avoidPunctuationStart(balance(first));
+  const picked =
+    ideal >= perLine
+      ? first
+      : (() => {
+          const second = breakLines(text, ideal);
+          return second.length >= 2 ? second : first;
+        })();
 
-  const second = breakLines(text, ideal);
-  return avoidPunctuationStart(balance(second.length >= 2 ? second : first));
+  const settled = avoidPunctuationStart(balance(picked));
+  // 含数字的标题走 evenSplit，字符级挪动容易把 230亿 / 二十天 这类拆开
+  if (/[\d零一二三四五六七八九十百千万亿两半]/.test(text)) {
+    return avoidPunctuationStart(evenSplit(text, perLine));
+  }
+  return settled;
 }
 
 /** 中文避头尾：标点不能出现在行首，把上一行最后一个字带下来 */
@@ -214,8 +248,13 @@ function avoidPunctuationStart(lines: string[]): string[] {
     const prev = lines[i - 1] ?? "";
     if (!bad.test(current) || prev.length <= 1) continue;
 
-    lines[i - 1] = prev.slice(0, -1);
-    lines[i] = prev.slice(-1) + current;
+    const head = prev.slice(0, -1);
+    const tail = prev.slice(-1) + current;
+    // 把上一行末字带下来时可能切开数字，宁可行首带标点也别断数字
+    if (isTokenBroken(head, tail)) continue;
+
+    lines[i - 1] = head;
+    lines[i] = tail;
   }
 
   return lines;
@@ -233,7 +272,21 @@ function balance(lines: string[]): string[] {
   const move = prev.length - target;
   if (move <= 0) return lines;
 
-  lines[lines.length - 2] = prev.slice(0, target);
-  lines[lines.length - 1] = prev.slice(target) + last;
+  // 回移落在数字或英文中间会让整句读不通，放弃这次凑匀
+  const head = prev.slice(0, target);
+  const tail = prev.slice(target) + last;
+  if (isTokenBroken(head, tail)) return lines;
+
+  lines[lines.length - 2] = head;
+  lines[lines.length - 1] = tail;
   return lines;
+}
+
+/** 两段拼接处是否切开了数字或英文单词 */
+function isTokenBroken(head: string, tail: string): boolean {
+  const left = Array.from(head).pop() ?? "";
+  const right = Array.from(tail)[0] ?? "";
+  if (/[0-9]/.test(left) && /[0-9]/.test(right)) return true;
+  if (/[0-9]/.test(left) && NUMERIC_UNITS.has(right)) return true;
+  return /[A-Za-z]/.test(left) && /[A-Za-z]/.test(right);
 }
