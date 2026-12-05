@@ -502,6 +502,8 @@ const MAX_ROLE = 22;
 const MAX_COMPARE_NAME = 8;
 const MAX_TIMELINE_NODES = 4;
 const MAX_TIMELINE_TEXT = 16;
+/** 时间标签上限 */
+const MAX_TIMELINE_TIME = 10;
 /** 数据卡最多画 4 根柱子，再多柱宽就挤成一条线；超出的合并成「其他」 */
 const STAT_MAX_BARS = 4;
 /** 一页卡最多三条要点：再多就不叫要点，等于把字幕搬到画面上 */
@@ -649,14 +651,17 @@ export function draftInfoToSpec(
   }
 
   if (baseTemplate === "TimelineCard") {
+    const seen = new Set<string>();
     const nodes = (draft.timeline ?? [])
       .slice(0, MAX_TIMELINE_NODES)
       .filter((node) => !ground || citedBy(node?.quote, ground))
       .map((node) => ({
-        time: cleanCardText(node?.time, 8),
+        time: cleanCardText(node?.time, MAX_TIMELINE_TIME),
         text: cleanCardText(node?.text, MAX_TIMELINE_TEXT),
       }))
-      .filter((node) => node.time && node.text);
+      .filter((node) => node.time && node.text)
+      // 同时间标签只留首个，避免时间轴读不出先后
+      .filter((node) => (seen.has(node.time) ? false : (seen.add(node.time), true)));
     // 少于两个节点就构不成「先后」，退回实拍更有意义
     if (nodes.length < 2) return null;
     // 模型偶尔不给标题，用首个节点兜底，避免卡面顶部空着

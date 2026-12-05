@@ -711,6 +711,16 @@ export async function runMaterialStage(
     const content = paragraph.dialogues.map((d) => `${d.speaker}：${d.contents.join("")}`).join("\n");
     const preferred = pool.filter((c) => isAspectClose(c, ctx.options.width, ctx.options.height));
 
+    // 全段无贴切素材时直接出设计卡，不用跑题画面
+    const hasExact = pool.some((c) => relevanceOf(c) >= 2);
+    if (!hasExact && quoteFallback) {
+      ctx.log(logText("noExactForSection", { n: pi + 1 }), "warn");
+      const placeholder = fallbackItem(pi + 1, paragraphTerms);
+      items.push(placeholder);
+      await report(placeholder);
+      continue;
+    }
+
     // 视觉选片优先；只有「模型不支持图片」才把后续段落的看图关掉
     const selection = await aiSelect(ctx, content, pool, audioLength, allowVision);
     if (selection.visionUnsupported) allowVision = false;

@@ -252,6 +252,10 @@ export const LOG_TEXT = {
     zh: "第 {n} 段没有可选素材，改用设计卡",
     en: "Section {n} has no usable clip; using a design card",
   },
+  noExactForSection: {
+    zh: "第 {n} 段没有贴切素材，改用设计卡",
+    en: "Section {n} has no on-topic clip; using a design card",
+  },
   loosePick: {
     zh: "第 {n} 段只有 {exact} 个贴切素材，放宽到只蒙对通用词的候选",
     en: "Section {n} had only {exact} on-topic clips; allowing loosely matched ones",

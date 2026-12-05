@@ -157,6 +157,48 @@ test("时间线卡没给标题时用首个节点兜底", () => {
   assert.equal(spec?.title, "加州禁止竞业");
 });
 
+test("时间线重复的时间标签只留首个", () => {
+  const spec = draftInfoToSpec(
+    {
+      template: "TimelineCard",
+      title: "减值清账",
+      timeline: [
+        { time: "2020年", text: "一口气减值40亿" },
+        { time: "2020年", text: "当年直接亏损" },
+        { time: "2025年", text: "减值全清完" },
+      ],
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.ok(spec?.timeline);
+  assert.equal(spec.timeline.length, 2, "重复时间标签应被去重");
+  assert.deepEqual(
+    spec.timeline.map((node) => node.time),
+    ["2020年", "2025年"],
+  );
+});
+
+test("时间线的长日期不被截断", () => {
+  const spec = draftInfoToSpec(
+    {
+      template: "TimelineCard",
+      title: "清盘与见顶",
+      timeline: [
+        { time: "2000年头两个月", text: "又亏13%" },
+        { time: "2000年3月30日", text: "宣布清盘" },
+      ],
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.ok(spec?.timeline);
+  assert.equal(spec.timeline[0]?.time, "2000年头两个月");
+  assert.ok(!spec.timeline[0]?.time.includes("…"), "日期不该带省略号");
+});
+
 test("时间线节点缺时间或缺内容会被剔除", () => {
   const spec = draftInfoToSpec(
     {
