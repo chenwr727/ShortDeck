@@ -145,35 +145,72 @@ function manualAccent(prefs: CardPrefs | null | undefined, palette: string[]): s
   return palette.find((color) => color.toLowerCase() === raw) ?? null;
 }
 
+/** 显示宽度：半角按半个汉字折算，避免「Anthropic」被当成九个字 */
+function widthOf(text: string): number {
+  let width = 0;
+  for (const char of text) width += char.charCodeAt(0) <= 0x7f ? 0.5 : 1;
+  return width;
+}
+
+/** 按显示宽度切到上限以内，返回切出的字符数组 */
+function sliceByWidth(chars: string[], max: number): string[] {
+  const out: string[] = [];
+  let width = 0;
+  for (const char of chars) {
+    const next = width + (char.charCodeAt(0) <= 0x7f ? 0.5 : 1);
+    if (next > max) break;
+    out.push(char);
+    width = next;
+  }
+  return out;
+}
+
 /** 清理并限长文案，优先断在标点：强断点留 25%，弱断点留 45%，否则硬切 */
-export function cleanCardText(value: unknown, max: number): string {
+export function cleanCardText(
+  value: unknown,
+  max: number,
+  /** 词边界截断时是否补省略号；人物姓名不需要，补了反而像名字没说完 */
+  options: { ellipsisOnWordBreak?: boolean } = {},
+): string {
   const text = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
   if (!text) return "";
 
   const chars = Array.from(text);
-  if (chars.length <= max) return stripTailPunct(text);
+  if (widthOf(text) <= max) return stripTailPunct(text);
 
-  const cut = chars.slice(0, max);
+  const cut = sliceByWidth(chars, max);
   const strong = /[。.！!？?；;：:…—]/;
   const weak = /[，,、]/;
 
   // 强断点允许更早断，弱断点要求断得更晚一些
-  for (let i = cut.length - 1; i >= Math.max(3, Math.floor(max * 0.25)); i--) {
+  for (let i = cut.length - 1; i >= Math.max(3, Math.floor(cut.length * 0.25)); i--) {
     if (strong.test(cut[i] as string)) return stripTailPunct(cut.slice(0, i + 1).join(""));
   }
   // 再找弱断点：要求断到上限的 45%
-  for (let i = cut.length - 1; i >= Math.max(4, Math.floor(max * 0.45)); i--) {
+  for (let i = cut.length - 1; i >= Math.max(4, Math.floor(cut.length * 0.45)); i--) {
     if (weak.test(cut[i] as string)) return stripTailPunct(cut.slice(0, i + 1).join(""));
   }
 
-  // 没有标点可断：按字数切，并补一个省略号提示下文还有。
-  // 省略号本身占一个字，所以正文只切 max-1，否则结果会超出调用方给的上限。
-  return `${stripTailPunct(cut.slice(0, Math.max(1, max - 1)).join(""))}…`;
+  // 空格同样是断点，拉丁姓名不切在词中间
+  for (let i = cut.length - 1; i >= Math.max(4, Math.floor(cut.length * 0.45)); i--) {
+    if (cut[i] !== " ") continue;
+    const head = cut.slice(0, i);
+    const text = stripTailPunct(head.join(""));
+    if (options.ellipsisOnWordBreak === false) return text;
+    // 省略号也占宽度，正文先让出一格
+    return `${stripTailPunct(sliceByWidth(head, max - 1).join(""))}…`;
+  }
+
+  // 没有断点可依：切到上限内，补省略号提示下文还有
+  return `${stripTailPunct(sliceByWidth(cut, max - 1).join(""))}…`;
 }
 
 function stripTailPunct(text: string): string {
   return text.replace(/[，,。.；;：:！!？?、…\-—]+$/g, "");
 }
+
+/** 把柱子数值/单位拼进正则前转义 */
+const escapeRe = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** 大数字按「万 / 亿」缩写：100000000 → 1 亿，少于一万原样返回 */
 export function abbreviateNumber(text: string): string {
@@ -420,7 +457,8 @@ export function resolveBeats(
 // v5：v4 的产物是在 clipProps 还没转发 left/right 时渲的，两栏是空的，必须作废
 // v6：数据卡的柱子改为「数值+单位」拼接，旧产物只显示一个孤立单位，必须重渲
 // v7：堆叠对比卡去掉了贴在文字下沿的栏底线（观感是给正文加下划线）
-const CARD_RENDER_VERSION = 7;
+// v8：比例值字号、时间线点亮节奏、卡片板高度与内边距调整，旧产物必须重渲
+const CARD_RENDER_VERSION = 8;
 
 /** 只算影响画面的字段：参数不变就命中缓存 */
 export function cardFingerprint(spec: CardSpec, width: number, height: number, fps: number): string {
@@ -494,12 +532,14 @@ interface DraftCard {
 
 /** 立场文案上限：卡片按栏宽折行，这里只防极端超长 */
 const MAX_STANCE = 24;
-const MAX_NOTE = 18;
+const MAX_NOTE = 22;
 /** 对比卡标题上限，要容得下「A vs B：改口与沉默」这类对照结构 */
 const MAX_COMPARE_TITLE = 20;
 /** 人物身份常带修饰语（「美国总统·幕后头号推手」），18 字不够 */
 const MAX_ROLE = 22;
 const MAX_COMPARE_NAME = 8;
+/** 人物卡姓名要容下拉丁全名（Martin Shkreli 是 15 字），截断就认不出是谁 */
+const MAX_PERSON_NAME = 18;
 const MAX_TIMELINE_NODES = 4;
 const MAX_TIMELINE_TEXT = 16;
 /** 时间标签上限 */
@@ -508,7 +548,7 @@ const MAX_TIMELINE_TIME = 10;
 const STAT_MAX_BARS = 4;
 /** 一页卡最多三条要点：再多就不叫要点，等于把字幕搬到画面上 */
 const MAX_BEATS = 3;
-const MAX_BEAT_TEXT = 12;
+const MAX_BEAT_TEXT = 14;
 /** 定位用的台词片段上限，够长才好对上，太长说明模型在复述整句 */
 const MAX_QUOTE = 24;
 
@@ -588,7 +628,7 @@ export function draftInfoToSpec(
   };
 
   if (baseTemplate === "PersonCard") {
-    const name = cleanCardText(draft.title, MAX_COMPARE_NAME);
+    const name = cleanCardText(draft.title, MAX_PERSON_NAME, { ellipsisOnWordBreak: false });
     if (!name) return null;
     const role = cleanCardText(draft.role, MAX_ROLE);
     // 判断句要能讲完整：截到 14 字会把「…是幕后推手」砍成「…是幕后」。
@@ -723,9 +763,10 @@ export function draftInfoToSpec(
     if (rest.length > 0) {
       const sum = rest.reduce((acc, bar) => acc + bar.value, 0);
       kept.push({
-        label: rest.length === 1 ? (rest[0]?.label ?? "其他") : "其他",
+        // 合并项的条数写进 label：hint 是拼在数值后面的单位，写「2 项合计」会变成「102 项合计」
+        label: rest.length === 1 ? (rest[0]?.label ?? "其他") : `其他（${rest.length} 项）`,
         value: sum,
-        hint: rest.length === 1 ? rest[0]?.hint : `${rest.length} 项合计`,
+        hint: units[0] || undefined,
       });
     }
 
@@ -737,7 +778,8 @@ export function draftInfoToSpec(
      * 撞上了就只留大数字：数字本身已经是最强的信息，标题这时是纯冗余。
      */
     const rawTitle = cleanCardText(draft.title, MAX_TITLE);
-    const draftTitle = rawTitle && normalizeLine(rawTitle) !== normalizeLine(value) ? rawTitle : undefined;
+    const titleEchoesValue = Boolean(rawTitle) && normalizeLine(rawTitle) === normalizeLine(value);
+    const draftTitle = rawTitle && !titleEchoesValue ? rawTitle : undefined;
 
     /*
      * 要点也不能重复大数字。
@@ -763,7 +805,7 @@ export function draftInfoToSpec(
     );
     // 同 bars，模型也常把 caption 提到卡片顶层
     const rawCaption = cleanCardText(draft.stat?.caption ?? draft.caption, MAX_NOTE);
-    const rawNote = cleanCardText(draft.stat?.note, MAX_TITLE);
+    const rawNote = cleanCardText(draft.stat?.note, MAX_NOTE);
     /* 省略号会被 stripTailPunct 剥掉，洗之前先记下是不是残句 */
     const rawNoteIsFragment = /[…]\s*$|\.\.\.\s*$/.test(String(draft.stat?.note ?? "").trim());
 
@@ -799,10 +841,30 @@ export function draftInfoToSpec(
      * 单看这行根本不知道「一个反转」承接的是什么。
      * 要点已经说全了，note 再重复半句就是噪音，丢掉。
      */
+    /*
+     * note 不能只是把某根柱子翻译成一句话。
+     *
+     * 「全球AI芯片总产量只有35到45吉瓦」紧挨着柱状图的「全球AI芯片 45吉瓦」，
+     * 卡面上同一组数字隔两行说两次。note 里出现柱子已经画出的数字就丢掉；
+     * 讲代价、对比、成因的 note 用的是别的数，不受影响。
+     */
+    const noteNumbers = (noteRest.match(/\d+(?:\.\d+)?/g) ?? []).map((n) => n.replace(/\.0+$/, ""));
+    /*
+     * 只认「数值 + 单位」都撞上的复述：柱子「3 家」和 note「3 个月前」
+     * 不是同一件事，只比数字会把有用的说明误删。
+     */
+    const noteEchoesBars = noteNumbers.some((n) => {
+      const bar = kept.find((entry) => String(Math.abs(entry.value)) === n);
+      if (!bar) return false;
+      const unit = bar.hint ?? "";
+      return !unit || new RegExp(`${escapeRe(n)}\\s*${escapeRe(unit)}`).test(noteRest);
+    });
+
     /* 以省略号收尾的 note 是残句，直接丢掉 */
     const noteKept =
       noteRest &&
       !rawNoteIsFragment &&
+      !noteEchoesBars &&
       !(
         Array.from(noteRest).length <= 8 &&
         (beatsKept ?? []).some((beat) => normalizeLine(beat.text).includes(normalizeLine(noteRest)))
@@ -818,11 +880,13 @@ export function draftInfoToSpec(
 
     /* 标题兜底顺序：模型标题 → caption → 大数字；借 caption 时要清掉 stat.caption */
     const borrowedTitle = !draftTitle && caption ? caption : undefined;
-    const title = draftTitle ?? borrowedTitle ?? (needsCaption ? undefined : value);
+    // 标题原本就和大数字同词时，别再兜底回大数字，否则又变成一屏说两遍
+    const title = draftTitle ?? borrowedTitle ?? (needsCaption || titleEchoesValue ? undefined : value);
 
     return {
       ...base,
-      ...(title ? { title } : {}),
+      // 始终覆盖 base 里的原始标题：去重后 title 为 undefined 时必须真的清空
+      title: title ?? "",
       stat: {
         value,
         caption: borrowedTitle ? undefined : caption,
@@ -839,6 +903,9 @@ export function draftInfoToSpec(
 
 /**
  * 跨段去重用的主题键。不能返回空串：空串会让 includes("") 恒真，后面每段都被跳过。
+ *
+ * 对比卡用左右两侧而不是标题：标题容易被写成「两种反应」这类空话，
+ * 真正区分两张卡的是它比的是谁。标题重复由 cardTitleKey 单独兜。
  */
 export function cardTopicKey(spec: CardSpec): string {
   if (spec.compare) return `${spec.compare.left.name} vs ${spec.compare.right.name}`;
@@ -846,6 +913,11 @@ export function cardTopicKey(spec: CardSpec): string {
   if (title) return title;
   if (spec.stat) return [spec.stat.caption, spec.stat.value].filter(Boolean).join(" · ");
   return "";
+}
+
+/** 上屏标题，用来拦住两张同名的卡 */
+export function cardTitleKey(spec: CardSpec): string {
+  return normalizeLine((spec.title ?? "").trim());
 }
 
 interface DraftChapters {
@@ -1564,6 +1636,8 @@ export async function generateInfoCardForParagraph(
   forceTemplate?: string,
   /** 一键配置时已用过的主题，传给后面的段避免重复主角 */
   usedTopics?: string[],
+  /** 已上屏的标题，重复时把后一张的标题摘掉 */
+  usedTitles?: string[],
 ): Promise<CardSpec | null> {
   // 从工作区读剧本：TaskContext 不带 state，这条路径由素材页按需调用
   let para: { description?: string; dialogues: { contents?: string[]; content?: string }[] } | undefined;
@@ -1610,7 +1684,16 @@ export async function generateInfoCardForParagraph(
     return null;
   }
 
-  return normalizeSpec(spec, cfg, ctx.options.width, ctx.options.height, ctx.options.fps);
+  // 先按上屏尺寸规整，再用规整后的标题去重：截断后的标题才是观众看到的
+  const normalized = normalizeSpec(spec, cfg, ctx.options.width, ctx.options.height, ctx.options.fps);
+  const titleKey = cardTitleKey(normalized);
+  if (titleKey && usedTitles?.includes(titleKey)) {
+    ctx.log(logText("titleRepeated", { n: paragraph, title: normalized.title ?? "" }), "warn");
+    normalized.title = "";
+    normalized.fingerprint = cardFingerprint(normalized, ctx.options.width, ctx.options.height, ctx.options.fps);
+  }
+
+  return normalized;
 }
 
 /** 让模型为一段内容挑卡并填字段，失败返回 null */

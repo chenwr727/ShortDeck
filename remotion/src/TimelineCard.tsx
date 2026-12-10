@@ -49,8 +49,8 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
 
   const list = timeline.slice(0, MAX_ITEMS);
 
-  // 节点均匀铺开，总时长扣掉入场，保证最后一个节点在片子结束前亮完
-  const step = Math.max(6, Math.floor((durationInFrames - 30) / Math.max(1, list.length)));
+  // 节点在前半段逐个点亮，后半段整条时间线都能读
+  const step = Math.max(6, Math.floor((durationInFrames * 0.45 - 10) / Math.max(1, list.length - 1)));
 
   /*
    * 时间线卡不必延后：节点从第 10 帧起就逐个点亮，板子一开始就有内容，
@@ -59,12 +59,14 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
   const titleIn = springIn(frame, fps, 0);
   const plateIn = springIn(frame, fps, 0, "float");
 
+  // 节点多时收紧字号与行距，否则四节点会顶出玻璃板
+  const dense = list.length >= 4;
   const timeSize = Math.round(width * (overlay ? 0.03 : 0.034));
-  const textSize = Math.round(width * (overlay ? 0.038 : 0.044));
+  const textSize = Math.round(width * (overlay ? (dense ? 0.034 : 0.038) : 0.044));
   const dotSize = Math.round(width * 0.018);
   const railX = Math.round(width * 0.006);
   const contentPadLeft = Math.round(width * 0.075);
-  const gapY = Math.round(width * (overlay ? 0.05 : 0.075));
+  const gapY = Math.round(width * (overlay ? (dense ? 0.042 : 0.05) : 0.075));
   const timeColWidth = Math.round(width * 0.15);
   const colGap = Math.round(width * 0.045);
 
@@ -157,7 +159,7 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
                   color: active ? "#f5f7ff" : "rgba(245,247,255,0.28)",
                   fontSize: textSize,
                   fontWeight: 500,
-                  lineHeight: 1.42,
+                  lineHeight: dense ? 1.34 : 1.42,
                   opacity: 0.35 + appear * 0.65,
                   transform: `translateX(${snapPx((1 - appear) * 12)}px)`,
                 }}

@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef, useState } from "react";
 import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { wrapPhrase } from "./text";
 
@@ -74,8 +75,8 @@ export const CardBackdrop: React.FC<CardBackdropProps> = ({ accent, origin = "24
 
 /** 叠加形态纵向排版：板子在字幕带以上垂直居中，并有最小高度保底 */
 export const PLATE_BOTTOM_RATIO = 0.38;
-/** 板子最小高度占屏高的比例，保证短卡也占住中下部 */
-export const PLATE_MIN_HEIGHT_RATIO = 0.42;
+/** 板子最小高度占屏高的比例；只给极短卡保底，正常卡由内容加内边距撑开 */
+export const PLATE_MIN_HEIGHT_RATIO = 0.28;
 
 /** 叠在实拍素材上的信息层基座：下半部一块半透明玻璃板，素材继续可见 */
 export type OverlayPlateProps = {
@@ -93,6 +94,23 @@ export const OverlayPlate: React.FC<OverlayPlateProps> = ({ accent, progress, wi
   const pad = Math.round(width * 0.075);
   // 字幕带以上的可用区域，板子在这块里垂直居中
   const bandBottom = Math.round(height * PLATE_BOTTOM_RATIO);
+  const available = height - bandBottom - Math.round(width * 0.03);
+  const groupRef = useRef<HTMLDivElement>(null);
+  const [fit, setFit] = useState(1);
+
+  /*
+   * 内容拉满时（标题 + 说明 + 大数字 + 要点 + note + 四根柱子）板子会高过可用带，
+   * 被 flex 压扁后文字溢出到画面顶部和字幕区。量一次实际高度，整体等比缩小。
+   * transform 不改变布局高度，所以量出来的值稳定，不会来回抖。
+   */
+  useLayoutEffect(() => {
+    const group = groupRef.current;
+    if (!group) return;
+    const needed = group.offsetHeight;
+    if (needed <= 0) return;
+    const next = needed > available ? Math.max(0.7, available / needed) : 1;
+    setFit((current) => (Math.abs(current - next) > 0.005 ? next : current));
+  });
 
   return (
     <AbsoluteFill style={{ alignItems: "stretch" }}>
@@ -126,41 +144,51 @@ export const OverlayPlate: React.FC<OverlayPlateProps> = ({ accent, progress, wi
         }}
       >
         <div
+          ref={groupRef}
           style={{
-            position: "relative",
-            minHeight: Math.round(height * PLATE_MIN_HEIGHT_RATIO),
-            display: "flex",
-            flexDirection: "column",
-            justifyContent: "center",
-            padding: `${Math.round(width * 0.04)}px ${pad}px`,
-            borderRadius: Math.round(width * 0.04),
-            // 半透明玻璃板 + 背景模糊：底图仍可见，文字靠暗度兜底
-            background: "linear-gradient(160deg, rgba(10,15,26,0.62) 0%, rgba(7,10,16,0.74) 100%)",
-            backdropFilter: "blur(14px)",
-            WebkitBackdropFilter: "blur(14px)",
-            border: `${Math.max(1, Math.round(width * 0.0022))}px solid ${accent}55`,
-            boxShadow: `0 ${Math.round(width * 0.02)}px ${Math.round(width * 0.06)}px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.06)`,
-            opacity: progress,
-            transform: `translateY(${snapPx((1 - progress) * 56)}px)`,
-            willChange: "transform, opacity",
+            // 不参与 flex 压缩：高度先按内容自然撑开，再由上面的 fit 缩放收进带内
+            flexShrink: 0,
+            transform: fit < 1 ? `scale(${fit.toFixed(4)})` : undefined,
+            transformOrigin: "center center",
           }}
         >
-          {children}
-        </div>
-        {label ? (
           <div
             style={{
-              marginTop: Math.round(width * 0.03),
-              paddingLeft: Math.round(pad * 0.5),
-              color: "rgba(255,255,255,0.45)",
-              fontSize: Math.round(width * 0.026),
-              letterSpacing: "0.24em",
+              position: "relative",
+              minHeight: Math.round(height * PLATE_MIN_HEIGHT_RATIO),
+              display: "flex",
+              flexDirection: "column",
+              justifyContent: "center",
+              padding: `${Math.round(width * 0.075)}px ${pad}px`,
+              borderRadius: Math.round(width * 0.04),
+              // 半透明玻璃板 + 背景模糊：底图仍可见，文字靠暗度兜底
+              background: "linear-gradient(160deg, rgba(10,15,26,0.62) 0%, rgba(7,10,16,0.74) 100%)",
+              backdropFilter: "blur(14px)",
+              WebkitBackdropFilter: "blur(14px)",
+              border: `${Math.max(1, Math.round(width * 0.0022))}px solid ${accent}55`,
+              boxShadow: `0 ${Math.round(width * 0.02)}px ${Math.round(width * 0.06)}px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.06)`,
               opacity: progress,
+              transform: `translateY(${snapPx((1 - progress) * 56)}px)`,
+              willChange: "transform, opacity",
             }}
           >
-            {label}
+            {children}
           </div>
-        ) : null}
+          {label ? (
+            <div
+              style={{
+                marginTop: Math.round(width * 0.03),
+                paddingLeft: Math.round(pad * 0.5),
+                color: "rgba(255,255,255,0.45)",
+                fontSize: Math.round(width * 0.026),
+                letterSpacing: "0.24em",
+                opacity: progress,
+              }}
+            >
+              {label}
+            </div>
+          ) : null}
+        </div>
       </div>
     </AbsoluteFill>
   );

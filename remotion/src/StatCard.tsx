@@ -92,7 +92,16 @@ export const StatCard: React.FC<StatCardProps> = ({
   // 0.86 给两侧留余量，汉字撑满整行会挤得没有呼吸
   const valueRoom = (split ? Math.round(width * 0.44) : plateInner) * 0.86;
   const fitByWidth = valueWidthUnits > 0 ? valueRoom / (valueWidthUnits * rawSize) : 1;
-  const valueSize = Math.round(rawSize * Math.min(1, Math.max(0.34, fitByWidth)));
+  /*
+   * 比例值（「五分之一」「三分之一」）不是数量，按整行大字铺满会喧宾夺主，
+   * 旁边的说明反而被挤到板子下部。这类值收到七成字号，读起来才像一句判断。
+   * 「百分之二十」是百分比不是分数，仍然按大数字排。
+   */
+  const isRatio = /^(?!百分之)[零一二三四五六七八九十百千万几]+分之[零一二三四五六七八九十百千万几]+$/.test(
+    value.trim(),
+  );
+  const ratioScale = isRatio ? 0.7 : 1;
+  const valueSize = Math.round(rawSize * ratioScale * Math.min(1, Math.max(0.34, fitByWidth)));
 
   /* 左半：主数字与说明；split 时与柱状并排，stack 时上下排列 */
   const headBlock = (

@@ -5,6 +5,7 @@ import {
   avatarChar,
   cardFingerprint,
   cardTopicKey,
+  cardTitleKey,
   cleanCardText,
   compareTimes,
   draftInfoToSpec,
@@ -306,9 +307,52 @@ test("柱子超过 4 根：尾部合并成「其他」，不静默丢弃", () =>
   assert.equal(bars[0]?.label, "股票");
   assert.equal(bars[1]?.label, "房产");
   assert.equal(bars[2]?.label, "现金");
-  assert.equal(bars[3]?.label, "其他");
+  // 条数写进 label；hint 是拼在数值后的单位，不能放「3 项合计」
+  assert.equal(bars[3]?.label, "其他（3 项）");
   assert.equal(bars[3]?.value, 21);
-  assert.equal(bars[3]?.hint, "3 项合计");
+  assert.equal(bars[3]?.hint, undefined);
+});
+
+test("合并柱子时单位留在 hint，不会拼出「102 项合计」", () => {
+  const spec = draftInfoToSpec(
+    {
+      template: "StatCard",
+      title: "成本结构",
+      stat: {
+        value: "100万",
+        bars: [
+          { label: "A", value: 10, hint: "万" },
+          { label: "B", value: 20, hint: "万" },
+          { label: "C", value: 30, hint: "万" },
+          { label: "D", value: 40, hint: "万" },
+          { label: "E", value: 50, hint: "万" },
+        ],
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  const bars = spec?.stat?.bars ?? [];
+  assert.equal(bars.length, 4);
+  assert.equal(bars[3]?.label, "其他（2 项）");
+  assert.equal(bars[3]?.value, 90);
+  assert.equal(bars[3]?.hint, "万");
+});
+
+test("标题与大数字同词时真的清空标题，不再兜底回大数字", () => {
+  const spec = draftInfoToSpec(
+    {
+      template: "StatCard",
+      title: "日活破亿",
+      stat: { value: "日活破亿", note: "一分钱会员费不收" },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.equal(spec?.title, "");
+  assert.equal(spec?.stat?.value, "日活破亿");
 });
 
 test("柱子正好 4 根：原样保留，不生成「其他」", () => {
@@ -551,6 +595,71 @@ test("大数字是数字类型时也要接住", () => {
   assert.equal(spec.stat?.value, "1 亿");
 });
 
+/** note 不能复述柱子已经画出的数字 */
+test("note 里的数字柱子已经画过就丢掉，别把同一组数说两遍", () => {
+  const spec = draftInfoToSpec(
+    {
+      template: "StatCard",
+      stat: {
+        value: "30倍",
+        caption: "目标是全球AI芯片总产量的倍数",
+        note: "全球AI芯片总产量只有35到45吉瓦",
+        bars: [
+          { label: "目标产能", value: 1000, hint: "吉瓦" },
+          { label: "全球AI芯片", value: 45, hint: "吉瓦" },
+        ],
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.equal(spec?.stat?.note, undefined, `复述柱子的 note 还在：${spec?.stat?.note}`);
+});
+
+test("note 讲的是柱子以外的数就保留", () => {
+  const spec = draftInfoToSpec(
+    {
+      template: "StatCard",
+      stat: {
+        value: "75.6亿",
+        caption: "AI业务单季营收",
+        note: "同比暴涨830%，首次超过星链",
+        bars: [
+          { label: "AI业务", value: 75.6, hint: "亿" },
+          { label: "星链", value: 113, hint: "亿" },
+        ],
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.equal(spec?.stat?.note, "同比暴涨830%，首次超过星链");
+});
+
+/** 只比数值会把「3 个月前」误判成复述柱子「3 家」 */
+test("note 数字撞上柱值但单位不同时不丢", () => {
+  const spec = draftInfoToSpec(
+    {
+      template: "StatCard",
+      stat: {
+        value: "3家",
+        caption: "门店扩张速度",
+        note: "3 个月前才开出第一家",
+        bars: [
+          { label: "门店", value: 3, hint: "家" },
+          { label: "目标", value: 20, hint: "家" },
+        ],
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.equal(spec?.stat?.note, "3 个月前才开出第一家");
+});
+
 test("只有一根柱子就不画，单条满格横杠没有信息量", () => {
   const spec = draftInfoToSpec(
     {
@@ -656,6 +765,24 @@ test("note 只是要点的半截话就丢掉", () => {
     2,
   );
   assert.equal(spec?.stat?.note, undefined, "半截话不该上屏");
+});
+
+/** note 用注释的长度上限，不能被标题的 14 字卡住 */
+test("note 按注释长度限制，不会被标题上限截断", () => {
+  const spec = draftInfoToSpec(
+    {
+      template: "StatCard",
+      stat: {
+        value: "1太瓦",
+        caption: "芯片厂目标年产一太瓦",
+        note: "全球AI芯片总产量仅35到45吉瓦",
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.equal(spec?.stat?.note, "全球AI芯片总产量仅35到45吉瓦");
 });
 
 test("完整的 note 不受影响", () => {
@@ -985,7 +1112,7 @@ test("要点贴到片尾时逐条往前收，末条至少留 1.6 秒", () => {
   assert.equal(resolveBeats(beats, sentences)![2]!.at, 27.3);
 });
 
-test("人物卡的要点要过校验：至少两条、单条不超 12 字", () => {
+test("人物卡的要点要过校验：至少两条、单条有长度上限", () => {
   const draft: DraftInfoCard = {
     template: "PersonCard",
     title: "川普",
@@ -997,8 +1124,8 @@ test("人物卡的要点要过校验：至少两条、单条不超 12 字", () =
   };
   const spec = draftInfoToSpec(draft, ACCENT, 5, 2);
   assert.equal(spec?.beats?.length, 2);
-  // 12 字上限，截断时末尾补一个「…」占位，所以实际最多 13 个字符
-  assert.ok([...(spec?.beats?.[0]?.text ?? "")].length <= 13, spec?.beats?.[0]?.text ?? "");
+  // 14 字上限，截断时末尾补一个「…」占位，所以实际最多 15 个字符
+  assert.ok([...(spec?.beats?.[0]?.text ?? "")].length <= 15, spec?.beats?.[0]?.text ?? "");
 
   // 只有一条要点：不成立，退回静态的一句判断
   const [firstBeat] = draft.beats ?? [];
@@ -1093,6 +1220,29 @@ test("字数硬切后加上省略号，结果仍不超过上限", () => {
   }
   // 正好等于上限时不截断，也就不该补省略号
   assert.equal(cleanCardText(long, 20), long);
+});
+
+/** 拉丁姓名不能切在词中间，否则「Martin Shkreli」上屏只剩「Martin」 */ test("带空格的名字在词边界截断，不留半截单词", () => {
+  // 拉丁按半个汉字算宽度，放不下时才在空格处断开
+  const out = cleanCardText("Martin Shkreli 前对冲基金经理以及别的一长串后缀", 18, {
+    ellipsisOnWordBreak: false,
+  });
+  assert.equal(out, "Martin Shkreli");
+  assert.ok(!out.includes("…"), "词边界截断不该补省略号");
+});
+
+test("其他字段在空格处截断要补省略号，不能假装话说完了", () => {
+  assert.equal(cleanCardText("OpenAI 的 GPT-5 与算力军备竞赛", 14), "OpenAI 的 GPT-5…");
+});
+
+test("拉丁专有名词按显示宽度算，不被中文字数上限误伤", () => {
+  assert.equal(cleanCardText("Martin Shkreli 前对冲基金经理", 18), "Martin Shkreli 前对冲基金经理");
+  assert.equal(cleanCardText("Anthropic每月付12.5亿租算力", 14), "Anthropic每月付12.5亿租算力");
+});
+
+test("能放下的拉丁全名原样保留", () => {
+  assert.equal(cleanCardText("Martin Shkreli", 18), "Martin Shkreli");
+  assert.equal(cleanCardText("Dan Roberts", 18), "Dan Roberts");
 });
 
 // ——— 溯源校验：卡面内容必须指得回台词 ———
@@ -1249,4 +1399,33 @@ test("要点里指不回原句的那条被丢掉，剩一条就整组不上屏",
 
 test("不传 ground 时行为不变：历史和测试调用不受影响", () => {
   assert.ok(draftInfoToSpec(compareDraft, ACCENT, 5, 2));
+});
+
+/** 两张卡正文不同但标题都叫「两种反应」时，上屏就是同一句话发两遍 */
+test("标题键按去标点后的文案判重，不同的对比卡也能撞标题", () => {
+  const a = draftInfoToSpec(
+    {
+      template: "CompareCard",
+      title: "两种反应",
+      left: { name: "门店实卖", stance: "十块就卖", quote: "门店吃十块" },
+      right: { name: "平台原价", stance: "标到二十四", quote: "原价标二十四" },
+    },
+    ACCENT,
+    5,
+    2,
+  )!;
+  const b = draftInfoToSpec(
+    {
+      template: "CompareCard",
+      title: "两种反应。",
+      left: { name: "大店", stance: "砸钱买排名", quote: "连锁有预算砸" },
+      right: { name: "十元店", stance: "只够生活", quote: "十元店只够生活" },
+    },
+    ACCENT,
+    5,
+    3,
+  )!;
+  // 主题不同，所以才需要单独的标题键
+  assert.notEqual(cardTopicKey(a), cardTopicKey(b));
+  assert.equal(cardTitleKey(a), cardTitleKey(b));
 });

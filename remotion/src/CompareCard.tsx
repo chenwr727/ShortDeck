@@ -108,10 +108,13 @@ const Column: React.FC<{
         <div
           style={{
             marginTop: Math.round(width * 0.022),
+            maxWidth: "100%",
             color: "rgba(245,247,255,0.55)",
             fontSize: noteSize,
             lineHeight: 1.45,
-            whiteSpace: "nowrap",
+            // 对比卡的备注可能很长：按栏宽折行，不能 nowrap 顶出画面
+            whiteSpace: "normal",
+            overflowWrap: "break-word",
           }}
         >
           {note}
