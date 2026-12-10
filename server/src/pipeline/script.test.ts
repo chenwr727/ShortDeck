@@ -55,7 +55,10 @@ test("结尾落在总结或建议上要报问题", () => {
   const script = makeScript();
   script.paragraphs.at(-1)!.dialogues.at(-1)!.content = "说到底，比的还是体系。";
   const issues = scriptIssues(script, RULES);
-  assert.ok(issues.some((issue) => issue.includes("结尾像总结")), issues.join(" / "));
+  assert.ok(
+    issues.some((issue) => issue.includes("结尾像总结")),
+    issues.join(" / "),
+  );
 });
 
 test("结尾前三句里的总结句也要拦", () => {

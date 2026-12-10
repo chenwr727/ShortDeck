@@ -302,10 +302,7 @@ function isBetter(candidate: string[], current: string[]): boolean {
 
 /** 稿子体量：台词总显示宽度与段落数 */
 function scriptSize(raw: RawTranscript): { width: number; paragraphs: number } {
-  const width = raw.paragraphs.reduce(
-    (sum, p) => sum + p.dialogues.reduce((s, d) => s + countChars(d.content), 0),
-    0,
-  );
+  const width = raw.paragraphs.reduce((sum, p) => sum + p.dialogues.reduce((s, d) => s + countChars(d.content), 0), 0);
   return { width, paragraphs: raw.paragraphs.length };
 }
 
@@ -474,8 +471,7 @@ export function parsePlan(answer: string): ScriptPlan | null {
         : text(data.bitChain);
     const story = text(data.story);
     const bottom = text(data.bottom);
-    const section =
-      text(data.section) || [story, chain, bottom ? `底：${bottom}` : ""].filter(Boolean).join("；");
+    const section = text(data.section) || [story, chain, bottom ? `底：${bottom}` : ""].filter(Boolean).join("；");
     if (!question || !section) return null;
     const mustKeep = Array.isArray(data.mustKeep)
       ? data.mustKeep.filter((v): v is string => typeof v === "string" && v.trim().length > 0).slice(0, 6)

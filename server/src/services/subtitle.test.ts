@@ -143,7 +143,8 @@ test("字号越大每行能放的字越少", () => {
 });
 
 test("超长字幕切成多条：每段不超过行数上限，时间首尾相接", () => {
-  const text = "先说结论，他们不是输在技术上，而是输在把技术当成了全部，等反应过来的时候，市场已经换了赛道，钱也烧完了。";
+  const text =
+    "先说结论，他们不是输在技术上，而是输在把技术当成了全部，等反应过来的时候，市场已经换了赛道，钱也烧完了。";
   const cue = { text, start: 10, end: 16, style: "Subtitle" as const };
   const pieces = splitLongCue(cue, MAX96);
 

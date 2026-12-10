@@ -722,8 +722,7 @@ export async function runMaterialStage(
     // 标签侧的 relevanceOf 对谁都返回 1，这个分判不了内容，不能当作可用素材。
     // 无标签素材（Pexels）的 2 分代表「交给选片模型」，不受影响。
     const tagJudged = pool.some((c) => Boolean(c.tags));
-    const relevanceTrustworthy =
-      !tagJudged || paragraphTerms.some((term) => contentWordsOf(term).length > 0);
+    const relevanceTrustworthy = !tagJudged || paragraphTerms.some((term) => contentWordsOf(term).length > 0);
     const hasUsable = relevanceTrustworthy && pool.some((c) => relevanceOf(c) >= 1);
     if (!hasUsable && quoteFallback) {
       ctx.log(logText("noExactForSection", { n: pi + 1 }), "warn");
