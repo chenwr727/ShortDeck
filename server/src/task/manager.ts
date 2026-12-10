@@ -9,6 +9,7 @@ import {
   cardFiles,
   cardPrefsSignature,
   cardTopicKey,
+  cardTitleKey,
   ensureCardStill,
   nextAccent,
   buildCards,
@@ -727,6 +728,12 @@ class TaskManager {
           .map((item) => (item.infoCard ? cardTopicKey(item.infoCard) : null))
           .filter((topic): topic is string => Boolean(topic));
 
+    const usedTitles: string[] = options.overwrite
+      ? []
+      : state.material.items
+          .map((item) => (item.infoCard ? cardTitleKey(item.infoCard) : null))
+          .filter((title): title is string => Boolean(title));
+
     const pending = options.overwrite
       ? paragraphs.length
       : paragraphs.filter(
@@ -749,12 +756,14 @@ class TaskManager {
         continue;
       }
       try {
-        const card = await this.applyInfoCard(paragraph, undefined, usedTopics);
+        const card = await this.applyInfoCard(paragraph, undefined, usedTopics, usedTitles);
         if (card) {
           applied.push(paragraph);
           // 空主题不入表：它会把后面每一段都判成重复（见 cardTopicKey 的注释）
           const topic = cardTopicKey(card);
           if (topic) usedTopics.push(topic);
+          const title = cardTitleKey(card);
+          if (title) usedTitles.push(title);
           // 逐段留痕：配卡要串行调好几次模型，只报总数用户会以为卡住了
           this.log(
             logText("infoCardAdded", { n: paragraph, kind: card.compositionId, title: card.title }),
@@ -791,6 +800,7 @@ class TaskManager {
     accent: string,
     usedTopics?: string[],
     template?: string,
+    usedTitles?: string[],
   ): Promise<CardSpec | null> {
     const ctx = this.makeCtx(this.controller ?? new AbortController(), "material");
     if (!ctx) return null;
@@ -798,7 +808,16 @@ class TaskManager {
     const audio = this.state?.audio?.paragraphs.find((entry) => entry.index === paragraph);
     const durationSec = Math.max(3, audio?.duration ?? item.duration ?? 5);
 
-    const spec = await generateInfoCardForParagraph(ctx, paragraph, total, durationSec, accent, template, usedTopics);
+    const spec = await generateInfoCardForParagraph(
+      ctx,
+      paragraph,
+      total,
+      durationSec,
+      accent,
+      template,
+      usedTopics,
+      usedTitles,
+    );
     if (!spec) return null;
 
     // 有实拍就抽一帧当底图：素材自带运镜，信息层压在上面画面才是活的。
@@ -824,7 +843,12 @@ class TaskManager {
   }
 
   /** 把某一段的画面换成信息卡；template 不传则让模型读完这段台词自己挑 */
-  async applyInfoCard(paragraph: number, template?: string, usedTopics?: string[]): Promise<CardSpec | null> {
+  async applyInfoCard(
+    paragraph: number,
+    template?: string,
+    usedTopics?: string[],
+    usedTitles?: string[],
+  ): Promise<CardSpec | null> {
     const state = this.requireState();
     /*
      * 允许完成态也能改：卡片和实拍一样是「素材」，用户看到成片后想换一张卡
@@ -850,7 +874,18 @@ class TaskManager {
       // 传段落总数才和成片一致（素材条目数可能因候选替换而变动）
       const total = state.transcript?.paragraphs.length ?? state.material.items.length;
 
-      const spec = await this.generateInfoCardFor(item, paragraph, total, accent, usedTopics, template);
+      /*
+       * 手动加卡不带使用列表：从其他段落兜底，避免新卡和已在屏上的主题/标题撞车。
+       * 排除当前段 —— 重新生成自己那张卡不算重复。
+       */
+      const others = state.material.items
+        .filter((entry) => entry.paragraph !== paragraph)
+        .map((entry) => entry.infoCard)
+        .filter((card): card is CardSpec => Boolean(card));
+      const topics = usedTopics ?? others.map((card) => cardTopicKey(card)).filter(Boolean);
+      const titles = usedTitles ?? others.map((card) => cardTitleKey(card)).filter(Boolean);
+
+      const spec = await this.generateInfoCardFor(item, paragraph, total, accent, topics, template, titles);
       if (!spec) return null;
 
       item.infoCard = spec;
@@ -1297,6 +1332,7 @@ class TaskManager {
       // 逐段推进：每段素材连信息卡、版式卡一起推给前端
       const autoCards = this.state?.options.autoInfoCards !== false;
       const usedTopics: string[] = [];
+      const usedTitles: string[] = [];
       let carded = 0;
       let cardFailed = 0;
 
@@ -1362,12 +1398,22 @@ class TaskManager {
           const total = transcript.paragraphs.length;
           const accent = cardAccentPalette(loadConfig())[0] ?? "#ff5a3c";
           try {
-            const spec = await this.generateInfoCardFor(item, item.paragraph, total, accent, usedTopics);
+            const spec = await this.generateInfoCardFor(
+              item,
+              item.paragraph,
+              total,
+              accent,
+              usedTopics,
+              undefined,
+              usedTitles,
+            );
             if (spec) {
               item.infoCard = spec;
               // 同上：空主题不入表，否则后面每段都会被判成重复
               const topic = cardTopicKey(spec);
               if (topic) usedTopics.push(topic);
+              const title = cardTitleKey(spec);
+              if (title) usedTitles.push(title);
               carded++;
               this.log(
                 logText("infoCardAdded", { n: item.paragraph, kind: spec.compositionId, title: spec.title }),

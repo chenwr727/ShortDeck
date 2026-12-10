@@ -8,6 +8,8 @@ import { userError } from "../errors.js";
 export interface PromptPair {
   writer: string;
   rewriter: string;
+  /** 先定问题和断面的策划提示；旧 prompt 文件没有这个键时为 undefined */
+  planner?: string;
 }
 
 /** 运行时替换的角色名占位符 */
@@ -92,9 +94,13 @@ export function applyPromptVars(template: string, vars: Record<string, string>):
 /** 读取 <风格>.json，填充角色名占位符 */
 export function loadPrompts(source: string, speakers?: SpeakerNames): PromptPair {
   const names = speakers ?? speakerNames();
+  const file = `${source}.json`;
+  // 策划是可选步骤：没有这个键的风格维持原来的一步写稿
+  const planner = pickFrom(userPath(file), "prompt_planner") ?? pickFrom(builtinPath(file), "prompt_planner");
   return {
-    writer: applySpeakers(readPrompt(`${source}.json`, "prompt_writer"), names),
-    rewriter: applySpeakers(readPrompt(`${source}.json`, "prompt_rewriter"), names),
+    writer: applySpeakers(readPrompt(file, "prompt_writer"), names),
+    rewriter: applySpeakers(readPrompt(file, "prompt_rewriter"), names),
+    ...(planner ? { planner: applySpeakers(planner, names) } : {}),
   };
 }
 
