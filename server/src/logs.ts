@@ -124,6 +124,10 @@ export const LOG_TEXT = {
   reuseHtml: { zh: "复用已抓取的正文", en: "Reusing the fetched article" },
   reuseDraft: { zh: "复用已生成的草稿", en: "Reusing the generated draft" },
   writingDraft: { zh: "正在用「{style}」风格撰写草稿…", en: "Drafting in the “{style}” style…" },
+  planningScript: { zh: "先定问题和断面…", en: "Picking the one question and angle…" },
+  planReady: { zh: "主线：{question}", en: "Main line: {question}" },
+  planUnparsable: { zh: "策划结果无法解析，直接写稿", en: "Couldn't parse the plan; writing directly" },
+  planFailed: { zh: "策划失败，直接写稿：{reason}", en: "Planning failed; writing directly: {reason}" },
   rulesMissed: {
     zh: "剧本未达约束：{issue}{more}",
     en: "Script missed the constraints: {issue}{more}",
@@ -138,11 +142,22 @@ export const LOG_TEXT = {
     en: "Still {n} items off after the repair",
   },
   rulesFixed: { zh: "约束已修正", en: "Constraints now satisfied" },
+  retryScript: { zh: "稿子不达标，重新生成一版", en: "Script missed constraints, generating another take" },
+  retryKept: { zh: "重新生成的版本更好，换成这一版", en: "The new take is better, keeping it" },
+  retryDropped: { zh: "重新生成的还不如原稿，保留原稿", en: "The new take is worse, keeping the first" },
+  retryFailed: {
+    zh: "重新生成失败，保留原稿：{reason}",
+    en: "The retry failed; keeping the first take: {reason}",
+  },
   critiqueUnparsable: {
     zh: "审稿结果无法解析，跳过返修",
     en: "Couldn't parse the review, skipping the repair",
   },
   critiqueFailed: { zh: "审稿失败，跳过：{reason}", en: "Review failed, skipping: {reason}" },
+  critiqueMustFix: {
+    zh: "审稿判定必须返修：{issue}",
+    en: "The review requires a repair: {issue}",
+  },
   critiqueScore: {
     zh: "审稿评分 {score} 分（阈值 {threshold}）{first}",
     en: "Review score {score} (threshold {threshold}){first}",
@@ -151,6 +166,10 @@ export const LOG_TEXT = {
   repairWorse: {
     zh: "返修后约束变差，保留原稿",
     en: "The repair made things worse; keeping the original",
+  },
+  repairShrunk: {
+    zh: "返修后篇幅明显缩水，保留原稿",
+    en: "The repair shrank the script noticeably; keeping the original",
   },
   scriptReadyLog: { zh: "剧本已就绪：{title}", en: "Script ready: {title}" },
 
@@ -253,8 +272,8 @@ export const LOG_TEXT = {
     en: "Section {n} has no usable clip; using a design card",
   },
   noExactForSection: {
-    zh: "第 {n} 段没有贴切素材，改用设计卡",
-    en: "Section {n} has no on-topic clip; using a design card",
+    zh: "第 {n} 段没有内容匹配的素材，改用设计卡",
+    en: "Section {n} has no content-matched clip; using a design card",
   },
   loosePick: {
     zh: "第 {n} 段只有 {exact} 个贴切素材，放宽到只蒙对通用词的候选",
@@ -326,6 +345,10 @@ export const LOG_TEXT = {
   titleUsed: {
     zh: "第 {n} 段的主题「{title}」已在别处用过，跳过以免重复",
     en: "The title “{title}” for section {n} is already used elsewhere; skipping it",
+  },
+  titleRepeated: {
+    zh: "第 {n} 段的标题「{title}」与前一张重复，这张不带标题",
+    en: "Section {n} repeats the title “{title}”; this card renders without it",
   },
   infoLayerRenderFailed: {
     zh: "「{title}」信息层渲染失败：{reason}",
