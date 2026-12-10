@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { charsPerLine, escapeAssText, wrapAssText } from "./subtitle.js";
+import { charsPerLine, escapeAssText, MAX_SUBTITLE_LINES, splitLongCue, wrapAssText, wrapLines } from "./subtitle.js";
 
 /** 96 号字在 1080 宽、左右各 108 边距下的容量 */
 const MAX96 = charsPerLine(1080 - 108 - 108, 96);
@@ -140,4 +140,28 @@ test("字号越大每行能放的字越少", () => {
   const area = 1080 - 108 - 108;
   assert.ok(charsPerLine(area, 96) < charsPerLine(area, 72));
   assert.equal(charsPerLine(area, 0), 0);
+});
+
+test("超长字幕切成多条：每段不超过行数上限，时间首尾相接", () => {
+  const text = "先说结论，他们不是输在技术上，而是输在把技术当成了全部，等反应过来的时候，市场已经换了赛道，钱也烧完了。";
+  const cue = { text, start: 10, end: 16, style: "Subtitle" as const };
+  const pieces = splitLongCue(cue, MAX96);
+
+  assert.ok(pieces.length > 1, "超长字幕应该被拆开");
+  assert.equal(pieces[0]?.start, 10);
+  assert.equal(pieces.at(-1)?.end, 16);
+  for (let i = 1; i < pieces.length; i++) assert.equal(pieces[i]?.start, pieces[i - 1]?.end);
+  for (const piece of pieces) {
+    assert.ok(wrapLines(escapeAssText(piece.text), MAX96).length <= MAX_SUBTITLE_LINES, piece.text);
+  }
+  // 拆开只是分段显示，文字不能丢
+  assert.equal(pieces.map((piece) => piece.text).join(""), text);
+});
+
+test("短字幕和标题字幕不拆", () => {
+  const short = { text: "就这一句", start: 0, end: 2, style: "Subtitle" as const };
+  assert.deepEqual(splitLongCue(short, MAX96), [short]);
+
+  const title = { text: "很长的一条标题也不会被拆成多段", start: 0, end: 2, style: "Title" as const };
+  assert.deepEqual(splitLongCue(title, MAX96), [title]);
 });

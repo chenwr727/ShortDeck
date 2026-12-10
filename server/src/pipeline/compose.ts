@@ -28,7 +28,7 @@ import {
 import { ensureCardLayer, ensureCardVideo, fillChapterNumbers, normalizeCard } from "./cards.js";
 import { transcriptFingerprint } from "./tts.js";
 import { probeVideo } from "../services/probe.js";
-import { buildAss, charsPerLine, layoutCueText, type SubtitleCue } from "../services/subtitle.js";
+import { buildAss, charsPerLine, layoutCueText, splitLongCue, type SubtitleCue } from "../services/subtitle.js";
 import type {
   AudioManifest,
   CardManifest,
@@ -96,6 +96,9 @@ interface RenderOptions {
   videoFadeIn: number;
   videoFadeOut: number;
 }
+
+/** 叠信息层时给素材的补偿提亮，抵消信息层自身的压暗 */
+const DARK_CLIP_LIFT = 0.06;
 
 /** 画面观感参数，改动会写进片段签名 */
 interface LookOptions {
@@ -185,6 +188,12 @@ function motionChain(
     default:
       return `zoompan=z='${maxZoom.toFixed(3)}':x='${centerX}':y='(ih-ih/zoom)*(1-on/${frames})':${tail}`;
   }
+}
+
+/** 在素材链末尾补一段提亮，供叠信息层时抵消压暗 */
+function liftDark(chain: string[], brightness: number): string[] {
+  if (brightness <= 0) return chain;
+  return [...chain, `eq=brightness=${brightness.toFixed(3)}:gamma=0.95`];
 }
 
 /** 统一调色：把不同来源的库存素材拉到同一套观感上 */
@@ -572,7 +581,10 @@ async function renderParagraph(
   const sigFile = path.join(clipsDir, `${plan.index}.mp4${CLIP_SIG_SUFFIX}`);
   const signature = clipSignature(plan, materialPaths, width, height, fps, lookKey(effective, seed));
   // 叠了信息层的片段，签名还要带上图层：换了卡片内容必须重渲
-  const fullSignature = overlayLayer ? `${signature}|layer:${path.basename(overlayLayer)}` : signature;
+  // liftv2：带 lift 的初版因返回值被丢弃实际没提亮，旧缓存要作废重渲一次
+  const fullSignature = overlayLayer
+    ? `${signature}|layer:${path.basename(overlayLayer)}|liftv2:${DARK_CLIP_LIFT}`
+    : signature;
 
   if (fs.existsSync(clipFile) && fs.statSync(clipFile).size > 0) {
     let cached = "";
@@ -604,12 +616,14 @@ async function renderParagraph(
   // 运镜需要推近余量：先放大到 1.15 倍再缩回目标尺寸，避免推近时露出边缘
   const scaledWidth = effective.motion > 0 ? Math.round((width * MOTION_PAD) / 2) * 2 : width;
   const scaledHeight = effective.motion > 0 ? Math.round((height * MOTION_PAD) / 2) * 2 : height;
-  const baseChain = [
+  // 信息层的压暗会叠在素材上：素材偏暗时先提亮，否则整段几乎变黑屏
+  let baseChain = [
     `scale=${scaledWidth}:${scaledHeight}:force_original_aspect_ratio=increase:flags=lanczos`,
     `crop=${scaledWidth}:${scaledHeight}`,
     "setsar=1",
     `fps=${fps}`,
   ];
+  if (overlayLayer) baseChain = liftDark(baseChain, DARK_CLIP_LIFT);
 
   // 运镜与调色作用于整段（拼接之后），保证跨镜头连续
   const postChain: string[] = [];
@@ -1510,16 +1524,19 @@ export async function runComposeStage(
     });
     if (merged.length === 0) return null;
 
+    // 太长的字幕先切成多条：一条折出四五行会压住信息板
+    const cues = merged.flatMap((cue) => splitLongCue(cue, style.maxChars));
+
     if (wantRemotion) {
       // 折行交给后端算，两条路径的断行结果才会逐字一致
-      const cues = merged.map((cue) => ({
+      const remotionCues = cues.map((cue) => ({
         lines: layoutCueText(cue.text, style).split("\\N"),
         start: cue.start,
         end: cue.end,
         style: cue.style,
       }));
       const ok = await renderSubtitleLayer({
-        cues,
+        cues: remotionCues,
         fps,
         durationSec: totalDurationMs / 1000,
         output: layerFile,
@@ -1530,7 +1547,7 @@ export async function runComposeStage(
       ctx.log(logText("remotionSubtitleUnavailable", { reason: lastRenderErrorMessage() }), "warn");
     }
 
-    fs.writeFileSync(subsFile, buildAss(merged, style), "utf-8");
+    fs.writeFileSync(subsFile, buildAss(cues, style), "utf-8");
     return { file: "subs/all.ass", kind: "ass" };
   };
 

@@ -290,9 +290,9 @@ function optLines(chars: string[], width: number[], maxChars: number, levels: Ui
   return preferred ?? relaxed;
 }
 
-/** 按可见宽度折行，行间用 \N */
-export function wrapAssText(text: string, maxChars: number): string {
-  if (maxChars < 4) return text;
+/** 按可见宽度折行，返回每行文本 */
+export function wrapLines(text: string, maxChars: number): string[] {
+  if (maxChars < 4) return [text];
 
   const chars = [...text];
   // width[i]：前 i 个字的累计可见宽度
@@ -300,11 +300,11 @@ export function wrapAssText(text: string, maxChars: number): string {
   for (const ch of chars) width.push((width[width.length - 1] as number) + charWidth(ch));
   const total = width[width.length - 1] as number;
   const n = chars.length;
-  if (total <= maxChars) return text;
+  if (total <= maxChars) return [text];
 
   const levels = breakLevels(text, n);
   const cuts = optLines(chars, width, maxChars, levels);
-  if (!cuts) return text;
+  if (!cuts) return [text];
 
   const lines: string[] = [];
   let at = 0;
@@ -312,8 +312,53 @@ export function wrapAssText(text: string, maxChars: number): string {
     lines.push(chars.slice(at, cut).join(""));
     at = cut;
   }
+  return lines;
+}
 
-  return lines.join("\\N");
+/** 按可见宽度折行，行间用 \N */
+export function wrapAssText(text: string, maxChars: number): string {
+  return wrapLines(text, maxChars).join("\\N");
+}
+
+/** 单条字幕最多渲染的行数；再多会顶进画面中部的信息板 */
+export const MAX_SUBTITLE_LINES = 3;
+
+/** 可见宽度：汉字 1，半角 0.5 */
+export function textWidth(text: string): number {
+  let width = 0;
+  for (const ch of text) width += charWidth(ch);
+  return width;
+}
+
+/**
+ * 超长字幕切成多条按时间先后播放。
+ *
+ * 一条台词折出四五行时，顶上几行会压住信息板；这里按折行结果切成
+ * 每段最多 MAX_SUBTITLE_LINES 行，时长按各段可见宽度分配，读音不变。
+ */
+export function splitLongCue(cue: SubtitleCue, maxChars: number): SubtitleCue[] {
+  if (cue.style !== "Subtitle" || cue.end <= cue.start) return [cue];
+
+  const lines = wrapLines(escapeAssText(cue.text), maxChars);
+  if (lines.length <= MAX_SUBTITLE_LINES) return [cue];
+
+  const chunks: string[] = [];
+  for (let i = 0; i < lines.length; i += MAX_SUBTITLE_LINES) {
+    chunks.push(lines.slice(i, i + MAX_SUBTITLE_LINES).join(""));
+  }
+
+  const widths = chunks.map((chunk) => textWidth(chunk));
+  const total = widths.reduce((sum, width) => sum + width, 0) || 1;
+  const duration = cue.end - cue.start;
+
+  const pieces: SubtitleCue[] = [];
+  let start = cue.start;
+  chunks.forEach((chunk, i) => {
+    const end = i === chunks.length - 1 ? cue.end : start + (duration * (widths[i] ?? 0)) / total;
+    pieces.push({ ...cue, text: chunk, start, end });
+    start = end;
+  });
+  return pieces;
 }
 
 /** 转义后折行 */
