@@ -3,7 +3,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { bool, loadConfig, num, numberOrZero } from "../config.js";
 import { chat, extractJsonArray, extractJsonObject } from "../services/llm.js";
-import { downloadMaterial, isUnusableBackdrop, searchMaterials, shortenTerms } from "../services/material.js";
+import {
+  contentWordsOf,
+  downloadMaterial,
+  isUnusableBackdrop,
+  searchMaterials,
+  shortenTerms,
+} from "../services/material.js";
 import { loadSearchTermsPrompt, loadVideoSelectPrompt, loadVisionSelectPrompt } from "../services/prompts.js";
 import type {
   AudioManifest,
@@ -473,7 +479,7 @@ function termsPromptStamp(): string {
 }
 
 /** 相关性判定规则的版本号；改 `relevanceOf` 的判定口径时手动加一，否则旧分数会被当成有效缓存复用 */
-const RELEVANCE_RULE_VERSION = 7;
+const RELEVANCE_RULE_VERSION = 8;
 
 /** 来源、画幅、时长门槛、选片方式、镜头数、检索词与相关性规则任一变化都要重新匹配 */
 function materialSignature(
@@ -711,9 +717,15 @@ export async function runMaterialStage(
     const content = paragraph.dialogues.map((d) => `${d.speaker}：${d.contents.join("")}`).join("\n");
     const preferred = pool.filter((c) => isAspectClose(c, ctx.options.width, ctx.options.height));
 
-    // 全段无贴切素材时直接出设计卡，不用跑题画面
-    const hasExact = pool.some((c) => relevanceOf(c) >= 2);
-    if (!hasExact && quoteFallback) {
+    // 次档素材照用，完全跑题才出设计卡。
+    // 检索词里连一个内容词都不剩时（如只有「vertical film production」），
+    // 标签侧的 relevanceOf 对谁都返回 1，这个分判不了内容，不能当作可用素材。
+    // 无标签素材（Pexels）的 2 分代表「交给选片模型」，不受影响。
+    const tagJudged = pool.some((c) => Boolean(c.tags));
+    const relevanceTrustworthy =
+      !tagJudged || paragraphTerms.some((term) => contentWordsOf(term).length > 0);
+    const hasUsable = relevanceTrustworthy && pool.some((c) => relevanceOf(c) >= 1);
+    if (!hasUsable && quoteFallback) {
       ctx.log(logText("noExactForSection", { n: pi + 1 }), "warn");
       const placeholder = fallbackItem(pi + 1, paragraphTerms);
       items.push(placeholder);
@@ -728,7 +740,8 @@ export async function runMaterialStage(
     // 选片模型可能挑中跑题画面：只有 1 分时先用规则档位找贴切的，实在没有才认它的选择
     if (picked && relevanceOf(picked.item) < 2) {
       const better = chooseMaterial(preferred, pool, audioLength, used);
-      if (better?.floor === 2) picked = better.picked;
+      // 规则档位现在可能是 1 分：只要比 AI 选的更贴切就顶替，别让 0 分片段混过去
+      if (better && better.floor > relevanceOf(picked.item)) picked = better.picked;
       else if (better) warnLoose(pi + 1, pool);
     } else if (!picked) {
       const first = chooseMaterial(preferred, pool, audioLength, used);

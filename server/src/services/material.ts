@@ -181,6 +181,10 @@ const CARRIER_WORDS = new Set([
   "device",
   "video",
   "footage",
+  "film",
+  "production",
+  "documentary",
+  "clapperboard",
 ]);
 
 /** 检索词里的内容词：去掉功能词、画幅词与载体词；为空说明这个词判不了内容 */

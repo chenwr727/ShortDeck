@@ -114,6 +114,16 @@ test("真实的 3D 动画素材仍能判成贴合", () => {
   assert.equal(relevanceOf("skull, eyes, bones, fear, horror, 3d, animation, skeleton", "vertical 3d animation"), 2);
 });
 
+test("影视工业词不算内容命中，自然空镜蹭不到商誉减值", () => {
+  // 自然纪录片标签里带 video production，不能让 `film production` 靠它凑成贴合
+  const nature =
+    "low altitude flight, video production, nature documentary, spring photos, landscape shots, field, plant world, film sequence, nature experience, landscape film, natural scenery, spring landscape, film project, video art";
+  assert.equal(relevanceOf(nature, "vertical film production"), 1);
+  assert.equal(relevanceOf(nature, "vertical tv drama"), 0);
+  // 内容词本身仍然有效
+  assert.equal(relevanceOf("short drama series, vertical, streaming app, smartphone", "vertical short drama"), 2);
+});
+
 /**
  * 当不了底的画面：贴不贴合都不该进候选。
  *
