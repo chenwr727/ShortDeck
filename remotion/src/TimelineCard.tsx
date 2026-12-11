@@ -225,7 +225,7 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
       )}
 
       {/* 叠加形态下角标由 OverlayPlate 一起排，这里只管纯设计卡 */}
-      {overlay ? null : (
+      {overlay || !label ? null : (
         <div
           style={{
             position: "absolute",

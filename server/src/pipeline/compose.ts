@@ -1091,6 +1091,8 @@ export function composeFingerprint(
       titleDuration: numberOrZero(cfg.TITLE_DURATION, 0),
       motion: Math.min(MAX_MOTION_LEVEL, numberOrZero(cfg.CAMERA_MOTION, 0)),
       grade: Math.min(MAX_MOTION_LEVEL, numberOrZero(cfg.COLOR_GRADE, 0)),
+      // 信息层上屏时机：Lv5 把 CompareCard 延到左栏主角第一次被提到
+      infoLayer: 2,
       // 种子决定运镜方向与转场顺序，换了必须重合成
       variationSeed: variationSeed(cfg, transcript),
       bgm: options.bgmEnabled ?? bool(cfg.BGM_ENABLED, true),

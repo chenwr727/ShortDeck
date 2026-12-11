@@ -1,5 +1,6 @@
 import { AbsoluteFill, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
 import { BeatList, CardBackdrop, OverlayPlate, plateStartFrame, riseIn, snapPx, springIn, type Beat } from "./card-kit";
+import { wrapPhrase } from "./text";
 
 /** 数据卡：放大的主数字配柱状对比 */
 export type StatBar = {
@@ -103,6 +104,14 @@ export const StatCard: React.FC<StatCardProps> = ({
   const ratioScale = isRatio ? 0.7 : 1;
   const valueSize = Math.round(rawSize * ratioScale * Math.min(1, Math.max(0.34, fitByWidth)));
 
+  /*
+   * 说明按标点断行。split 时左栏只有 44% 宽，CSS 按字符硬折会留下
+   * 「房租、人工、客流都不 / 一样」这种孤字；按小句断成两行更整齐。
+   */
+  const noteSize = Math.round(width * (overlay ? 0.036 : 0.042));
+  const noteRoom = split ? Math.round(width * 0.44) : overlay ? width - pad * 3 : width - pad * 2;
+  const noteLines = note ? wrapPhrase(note, Math.max(6, Math.floor(noteRoom / (noteSize * 1.0)))) : [];
+
   /* 左半：主数字与说明；split 时与柱状并排，stack 时上下排列 */
   const headBlock = (
     <>
@@ -154,12 +163,15 @@ export const StatCard: React.FC<StatCardProps> = ({
           style={{
             marginTop: Math.round(width * (beats && beats.length > 0 ? 0.022 : overlay ? 0.03 : 0.045)),
             color: "rgba(245,247,255,0.82)",
-            fontSize: Math.round(width * (overlay ? 0.036 : 0.042)),
+            fontSize: noteSize,
             lineHeight: 1.45,
+            whiteSpace: "nowrap",
             ...riseIn(noteIn, 12),
           }}
         >
-          {note}
+          {noteLines.map((line, i) => (
+            <div key={i}>{line}</div>
+          ))}
         </div>
       ) : null}
     </>
@@ -197,7 +209,14 @@ export const StatCard: React.FC<StatCardProps> = ({
                   transform: `translateY(${snapPx((1 - grow) * 8)}px)`,
                 }}
               >
-                <span style={{ color: "rgba(245,247,255,0.75)", fontSize: Math.round(width * 0.033) }}>
+                <span
+                  style={{
+                    color: "rgba(245,247,255,0.75)",
+                    // split 时右栏更窄，字号收小并禁止字符级硬折，避免「…扒 / 鸡」
+                    fontSize: Math.round(width * (split ? 0.03 : 0.033)),
+                    whiteSpace: "nowrap",
+                  }}
+                >
                   {bar.label}
                 </span>
                 <span
@@ -300,7 +319,7 @@ export const StatCard: React.FC<StatCardProps> = ({
         </>
       )}
       {/* 叠加形态下角标由 OverlayPlate 一起排，这里只管纯设计卡 */}
-      {overlay ? null : (
+      {overlay || !label ? null : (
         <div
           style={{
             position: "absolute",

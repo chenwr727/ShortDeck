@@ -10,7 +10,7 @@ import {
   springIn,
   type Beat,
 } from "./card-kit";
-import { wrapTitle } from "./text";
+import { wrapPhrase, wrapTitle } from "./text";
 
 /** 人物/实体名条卡：谁 + 什么身份 + 一句核心判断 */
 export type PersonVariant = "plate" | "hero" | "compact";
@@ -119,12 +119,32 @@ export const PersonCard: React.FC<PersonCardProps> = ({
   const hero = variant === "hero" && !overlay;
   const compact = variant === "compact" && overlay;
 
+  const avatarSide = Math.round(width * (hero ? 0.26 : compact ? 0.1 : overlay ? 0.13 : 0.2));
+  const rowGap = Math.round(width * 0.035);
+  /*
+   * 姓名和头像同排，算字号时只能用在头像和间距之后剩下的宽度。
+   * 之前按整块内容宽度算，长一点的中文名会直接顶出画面。
+   */
+  const nameRoom = Math.max(1, available - avatarSide - rowGap);
   const nameSize = Math.round(width * (hero ? 0.155 : compact ? 0.072 : overlay ? 0.088 : 0.115));
-  // 名字单行 nowrap，按字数折算所需宽度等比缩到放得下（中文字宽≈字号，再加 1% 字距）
-  const nameChars = Math.max(1, [...name].length);
-  const nameFit = Math.min(1, available / (nameSize * nameChars * 1.01));
+  /*
+   * 名字单行 nowrap，按字宽折算所需宽度等比缩到放得下。
+   * 中文按 1 个字宽、拉丁字母按 0.65 估算；全按中文字宽算，
+   * 会把 Alexandr Wang 这类名字缩得比正文还小。
+   */
+  const nameUnits = Math.max(
+    1,
+    [...name].reduce((sum, ch) => sum + ((ch.codePointAt(0) ?? 0) <= 0x7f ? 0.65 : 1), 0),
+  );
+  const nameFit = Math.min(1, nameRoom / (nameSize * nameUnits * 1.01));
   // floor 而非 round：round 向上取整会多出 1px，正好把最后一个字挤出画面
   const finalNameSize = Math.max(12, Math.floor(nameSize * nameFit));
+  const roleSize = Math.round(width * (hero ? 0.044 : compact ? 0.026 : overlay ? 0.031 : 0.038));
+  /*
+   * hero 的身份字号大、栏位窄，CSS 按字符折会把「八百八十八万」拆成
+   * 「八百 / 八十八万」。按「·」和小句断行，数字保持完整。
+   */
+  const roleLines = role ? (hero ? wrapPhrase(role, Math.max(8, Math.floor(nameRoom / roleSize))) : [role]) : [];
   const lineSize = Math.round(width * (hero ? 0.058 : compact ? 0.038 : overlay ? 0.046 : 0.052));
   const lineLines = line ? wrapTitle(line, Math.max(8, Math.floor(available / (lineSize * 1.05)))) : [];
 
@@ -135,11 +155,9 @@ export const PersonCard: React.FC<PersonCardProps> = ({
   // 整块信息层的入场：float 更软，不抢素材的戏
   const plateIn = springIn(frame, fps, 0, "float");
 
-  const avatarSide = Math.round(width * (hero ? 0.26 : compact ? 0.1 : overlay ? 0.13 : 0.2));
-
   const body = (
     <>
-      <div style={{ display: "flex", alignItems: "center", gap: Math.round(width * 0.035) }}>
+      <div style={{ display: "flex", alignItems: "center", gap: rowGap }}>
         <Avatar avatar={avatar} accent={accent} side={avatarSide} progress={avatarIn} />
         {/* 姓名与身份同块：不设 minWidth:0，避免长身份把 flex 压窄导致姓名错位 */}
         <div style={{ display: "flex", flexDirection: "column", flex: 1 }}>
@@ -156,19 +174,21 @@ export const PersonCard: React.FC<PersonCardProps> = ({
           >
             {name}
           </div>
-          {role ? (
+          {roleLines.length > 0 ? (
             <div
               style={{
                 marginTop: Math.round(width * 0.012),
                 color: accent,
-                fontSize: Math.round(width * (hero ? 0.044 : compact ? 0.026 : overlay ? 0.031 : 0.038)),
+                fontSize: roleSize,
                 fontWeight: 500,
                 letterSpacing: "0.04em",
                 lineHeight: 1.35,
                 ...riseIn(roleIn, 18),
               }}
             >
-              {role}
+              {roleLines.map((line, i) => (
+                <div key={i}>{line}</div>
+              ))}
             </div>
           ) : null}
         </div>
@@ -270,19 +290,21 @@ export const PersonCard: React.FC<PersonCardProps> = ({
         </>
       )}
 
-      <div
-        style={{
-          position: "absolute",
-          left: pad,
-          bottom: Math.round(height * (overlay ? 0.06 : 0.12)),
-          color: "rgba(255,255,255,0.45)",
-          fontSize: Math.round(width * 0.026),
-          letterSpacing: "0.24em",
-          opacity: ruleGrow,
-        }}
-      >
-        {label}
-      </div>
+      {label ? (
+        <div
+          style={{
+            position: "absolute",
+            left: pad,
+            bottom: Math.round(height * (overlay ? 0.06 : 0.12)),
+            color: "rgba(255,255,255,0.45)",
+            fontSize: Math.round(width * 0.026),
+            letterSpacing: "0.24em",
+            opacity: ruleGrow,
+          }}
+        >
+          {label}
+        </div>
+      ) : null}
 
       {index > 0 ? (
         <div

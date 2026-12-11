@@ -37,6 +37,8 @@ export type CompareCardProps = {
    * 缺省就按固定错位出场 —— 至少还有先后，不会同时砸出来。
    */
   compareAt?: { left: number; right: number };
+  /** 只对透明层生效：整张卡在段内第几秒出现（0 表示段首） */
+  startSec?: number;
   /** 只输出透明的信息层，不含背景，给 ffmpeg overlay 用 */
   transparent?: boolean;
   width: number;
@@ -74,6 +76,8 @@ const Column: React.FC<{
   const nameSize = Math.round(baseNameSize * Math.min(1, Math.max(0.6, nameFit)));
   const stanceSize = stanceFontSize(width, stacked, overlay);
   const noteSize = Math.round(width * 0.03);
+  // 备注按标点断行，避免 CSS 按字符硬折留下「己的」这种孤字
+  const noteLines = note ? wrapPhrase(note, Math.max(6, Math.floor((columnWidth * 0.94) / noteSize))) : [];
 
   return (
     <div
@@ -112,12 +116,12 @@ const Column: React.FC<{
             color: "rgba(245,247,255,0.55)",
             fontSize: noteSize,
             lineHeight: 1.45,
-            // 对比卡的备注可能很长：按栏宽折行，不能 nowrap 顶出画面
-            whiteSpace: "normal",
-            overflowWrap: "break-word",
+            whiteSpace: "nowrap",
           }}
         >
-          {note}
+          {noteLines.map((line, i) => (
+            <div key={i}>{line}</div>
+          ))}
         </div>
       ) : null}
       {/*
@@ -171,9 +175,10 @@ export const CompareCard: React.FC<CompareCardProps> = ({
   bgImage,
   variant = "columns",
   compareAt,
+  startSec = 0,
   transparent = false,
 }) => {
-  const frame = useCurrentFrame();
+  const rawFrame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
   const overlay = Boolean(bgImage) || transparent;
   const pad = Math.round(width * (overlay ? 0.075 : 0.1));
@@ -210,6 +215,15 @@ export const CompareCard: React.FC<CompareCardProps> = ({
   const leftDelay = Math.round(Math.min(rawLeft, latestCol) * fps);
   const rightDelay = Math.round(Math.min(rawRight, latestCol + 0.4) * fps);
   const startFrame = overlay ? plateStartFrame(fps, leftDelay / fps, rightDelay / fps) : 0;
+
+  /*
+   * startSec 是「整张卡该出现」的段内秒数（由后端按左栏主角第一次被提到算出）。
+   * startFrame 是卡片内部板子浮起的相对帧，所以要从目标时刻里扣掉它；
+   * 扣完之前的帧直接返回 null，透明层保持全透明，不会在段首挂一块空板。
+   */
+  const startAt = overlay ? Math.max(0, Math.round(startSec * fps) - startFrame) : 0;
+  const frame = rawFrame - startAt;
+  if (overlay && rawFrame < startAt) return null;
 
   const titleIn = springIn(frame, fps, startFrame);
   const leftIn = springIn(frame, fps, leftDelay);
@@ -361,7 +375,7 @@ export const CompareCard: React.FC<CompareCardProps> = ({
       )}
 
       {/* 叠加形态下角标由 OverlayPlate 一起排，这里只管纯设计卡 */}
-      {overlay ? null : (
+      {overlay || !label ? null : (
         <div
           style={{
             position: "absolute",

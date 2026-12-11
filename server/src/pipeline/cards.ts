@@ -24,12 +24,14 @@ import { stageText, UNKNOWN_REASON } from "../errors.js";
 import { logText } from "../logs.js";
 
 const DEFAULT_LABEL: Record<CardKind, string> = {
-  intro: "AI 摘要",
+  // 片头标题已经够明确，不再加「AI 摘要」这类类型标签
+  intro: "",
   chapter: "PART",
   // 与默认标题「关注我，下期见」错开，避免一屏重复
   outro: "THE END",
   quote: "观点",
-  info: "详解",
+  // 信息卡自己已经说明画的是什么，不再统一标「详解」
+  info: "",
 };
 
 const MAX_TITLE = 14;
@@ -458,7 +460,8 @@ export function resolveBeats(
 // v6：数据卡的柱子改为「数值+单位」拼接，旧产物只显示一个孤立单位，必须重渲
 // v7：堆叠对比卡去掉了贴在文字下沿的栏底线（观感是给正文加下划线）
 // v8：比例值字号、时间线点亮节奏、卡片板高度与内边距调整，旧产物必须重渲
-const CARD_RENDER_VERSION = 8;
+// v9：中文断行改用 jieba 分词，旧产物可能把「厨师」这类词拆开
+const CARD_RENDER_VERSION = 9;
 
 /** 只算影响画面的字段：参数不变就命中缓存 */
 export function cardFingerprint(spec: CardSpec, width: number, height: number, fps: number): string {
@@ -704,11 +707,14 @@ export function draftInfoToSpec(
       .filter((node) => (seen.has(node.time) ? false : (seen.add(node.time), true)));
     // 少于两个节点就构不成「先后」，退回实拍更有意义
     if (nodes.length < 2) return null;
-    // 标题与首个节点重名时换用次个节点，否则卡面上同一句话出现两次
+    /*
+     * 标题与任一节点重名时换成通用标题。
+     * 之前重名就改用次节点，结果标题又和第二个节点一模一样；
+     * 时间线卡只要一个能概括全卡的标题，节点本身已经在下面。
+     */
     const draftTitle = cleanCardText(draft.title, MAX_TITLE);
-    const sameAsFirst = draftTitle && nodes[0]?.text === draftTitle;
-    const title =
-      (sameAsFirst ? "" : draftTitle) || cleanCardText(nodes[sameAsFirst ? 1 : 0]?.text, MAX_TITLE) || "时间线";
+    const repeatsNode = Boolean(draftTitle) && nodes.some((node) => node.text === draftTitle);
+    const title = draftTitle && !repeatsNode ? draftTitle : "时间线";
     return { ...base, title, timeline: nodes };
   }
 
@@ -1494,6 +1500,29 @@ export function compareTimes(
   return { left: Math.round(leftAt * 100) / 100, right: Math.round(rightAt * 100) / 100 };
 }
 
+/**
+ * CompareCard 的整卡上屏时刻：等左栏主角第一次被提到。
+ *
+ * 信息卡按段落生成，P3 前半段在讲盒马/大润发/永辉的现炒价格，卡片却在
+ * 段首就挂「绝味关店」，和旁白对不上。左栏名字是这张卡的主角，等它在
+ * 分句里第一次出现再上屏；其他卡仍从段首开始。
+ */
+export function cardStartSec(spec: CardSpec, sentences: BeatSentence[], durationSec: number): number {
+  if (!spec.compositionId.startsWith("CompareCard") || !spec.compare) return 0;
+  const name = spec.compare.left?.name ?? "";
+  const key = Array.from(name)
+    .filter((ch) => /[一-鿿]/.test(ch))
+    .slice(0, 2)
+    .join("");
+  if (!key) return 0;
+
+  const hit = sentences.find((sentence) => sentence.text.includes(key));
+  // 主角一开始就在讲，或只剩不到 3 秒，别为了延迟而延迟
+  if (!hit || hit.start < 2.5) return 0;
+  const latest = durationSec > 0 ? Math.max(0, durationSec - 3) : hit.start;
+  return Math.min(hit.start, latest);
+}
+
 /** 出现时刻进指纹：配音时长变了，要点秒数就变了，产物必须重渲 */
 function timingSuffix(beats: { text: string; at: number }[] | undefined, compareAt: unknown): string {
   if (!beats && !compareAt) return "";
@@ -1791,20 +1820,29 @@ export async function ensureCardLayer(
   sentences?: BeatSentence[],
 ): Promise<string | null> {
   const finalSec = durationSec && durationSec > 0 ? durationSec : spec.durationSec;
-  const beats = resolveBeats(spec.beats, sentences ?? [], finalSec);
-  const compareAt = compareTimes(spec.compare, sentences ?? [], finalSec);
+  const startSec = cardStartSec(spec, sentences ?? [], finalSec);
+  const beats = resolveBeats(spec.beats, sentences ?? [], finalSec)?.map((beat) => ({
+    ...beat,
+    at: Math.max(0, beat.at - startSec),
+  }));
+  const rawCompareAt = compareTimes(spec.compare, sentences ?? [], finalSec);
+  const compareAt = rawCompareAt
+    ? { left: Math.max(0, rawCompareAt.left - startSec), right: Math.max(0, rawCompareAt.right - startSec) }
+    : undefined;
   /*
    * 时长进指纹：换段落时长就要重渲图层。
-   * Lv4 是图层缓存版本：
+   * Lv5 是图层缓存版本：
    *   v1 的图层里误画了静帧底图（整框不透明，把素材盖成死图）；
    *   v2 的图层是「板子第 0 帧就挂上」的空板；
-   *   v3 的对比卡会等右栏的台词一直等到段落快结束（板子半边空着）。
+   *   v3 的对比卡会等右栏的台词一直等到段落快结束（板子半边空着）；
+   *   v4 的对比卡从段首就挂「绝味关店」，和前半段讲盒马/大润发价格对不上；
+   *   v5 把 CompareCard 延到左栏主角第一次被提到再上屏。
    * 不升版本就会一直命中那批旧图层。
    */
   const layerSpec: CardSpec = {
     ...spec,
     durationSec: finalSec,
-    fingerprint: `${spec.fingerprint ?? "raw"}-Lv4-${Math.round(finalSec * 10)}${timingSuffix(beats, compareAt)}`,
+    fingerprint: `${spec.fingerprint ?? "raw"}-Lv5-${Math.round(finalSec * 10)}${timingSuffix(beats, compareAt)}-s${Math.round(startSec * 10)}`,
   };
   const dir = path.join(ctx.workspace, "cards");
   const file = path.join(dir, `${layerSpec.id}-${layerSpec.fingerprint}.webm`);
@@ -1823,6 +1861,7 @@ export async function ensureCardLayer(
     ...infoCardProps(layerSpec),
     beats,
     compareAt,
+    startSec,
     width: ctx.options.width,
     height: ctx.options.height,
     fps: ctx.options.fps,

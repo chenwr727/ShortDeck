@@ -4,6 +4,7 @@ import {
   abbreviateNumber,
   avatarChar,
   cardFingerprint,
+  cardStartSec,
   cardTopicKey,
   cardTitleKey,
   cleanCardText,
@@ -25,6 +26,34 @@ const compareDraft: DraftInfoCard = {
   left: { name: "贝森特", stance: "立刻改口" },
   right: { name: "鲁比奥", stance: "选择沉默" },
 };
+
+test("对比卡等到左栏主角第一次被提到再上屏", () => {
+  const spec = draftInfoToSpec(
+    {
+      template: "CompareCard",
+      title: "一边退租一边排队",
+      left: { name: "绝味关店", stance: "两年多净减6600家" },
+      right: { name: "超市现炒", stance: "柜子一天开好几个" },
+    },
+    ACCENT,
+    45.8,
+    3,
+  );
+  assert.ok(spec);
+
+  const sentences = [
+    { text: "我还在超市看见盒马辣椒炒肉配米饭不到20。", start: 0 },
+    { text: "然后我开始替绝味心疼。", start: 17.73 },
+    { text: "两年多净减6600家。", start: 32.03 },
+  ];
+  assert.equal(cardStartSec(spec, sentences, 45.8), 17.73);
+});
+
+test("对比卡主角一开始就在讲时停在段首", () => {
+  const spec = draftInfoToSpec(compareDraft, ACCENT, 45.8, 1);
+  assert.ok(spec);
+  assert.equal(cardStartSec(spec, [{ text: "贝森特立刻改口。", start: 0 }], 45.8), 0);
+});
 
 test("白名单之外的信息卡模板一律丢弃", () => {
   assert.equal(draftInfoToSpec({ template: "TitleCard" }, ACCENT, 5, 2), null);
@@ -142,7 +171,7 @@ test("时间线少于两个节点就退回，因为构不成先后", () => {
   assert.equal(two.timeline.length, 2);
 });
 
-test("时间线卡没给标题时用首个节点兜底", () => {
+test("时间线卡没给标题时用通用标题，不重复节点", () => {
   const spec = draftInfoToSpec(
     {
       template: "TimelineCard",
@@ -155,7 +184,7 @@ test("时间线卡没给标题时用首个节点兜底", () => {
     5,
     2,
   );
-  assert.equal(spec?.title, "加州禁止竞业");
+  assert.equal(spec?.title, "时间线");
 });
 
 test("时间线重复的时间标签只留首个", () => {
@@ -200,7 +229,7 @@ test("时间线的长日期不被截断", () => {
   assert.ok(!spec.timeline[0]?.time.includes("…"), "日期不该带省略号");
 });
 
-test("时间线标题与首节点重名时改用次节点", () => {
+test("时间线标题与节点重名时换成通用标题", () => {
   const spec = draftInfoToSpec(
     {
       template: "TimelineCard",
@@ -215,8 +244,7 @@ test("时间线标题与首节点重名时改用次节点", () => {
     2,
   );
   assert.ok(spec?.timeline);
-  assert.notEqual(spec.title, "纳指涨86%，他亏19%", "标题不该和首节点重复");
-  assert.equal(spec.title, "赎回压力铺天盖地");
+  assert.equal(spec.title, "时间线", "标题重复节点时换成通用标题，避免同一句话出现两次");
 });
 
 test("时间线节点缺时间或缺内容会被剔除", () => {
