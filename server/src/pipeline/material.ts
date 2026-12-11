@@ -17,6 +17,7 @@ import type {
   MaterialInfo,
   MaterialItem,
   MaterialManifest,
+  MaterialSource,
   TaskContext,
   Transcript,
 } from "../types.js";
@@ -37,6 +38,18 @@ const VISION_MAX_IMAGES = 12;
 const MIN_FRESH_CANDIDATES = 6;
 /** 一个检索词至少带来这么多新候选才算有收获 */
 const MIN_GAIN_PER_TERM = 3;
+
+type SingleSource = Exclude<MaterialSource, "both">;
+const SINGLE_SOURCES: SingleSource[] = ["pixabay", "pexels"];
+
+/** 选中的来源里真正有密钥的那些；both 就是两个图库合并 */
+export function materialSourcesFor(source: MaterialSource, hasKey: (source: SingleSource) => boolean): SingleSource[] {
+  return SINGLE_SOURCES.filter((candidate) => (source === "both" || source === candidate) && hasKey(candidate));
+}
+
+function sourceLabel(source: SingleSource): string {
+  return source === "pexels" ? "Pexels" : "Pixabay";
+}
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -532,12 +545,20 @@ export async function searchCandidates(
   used: Set<string> = new Set(),
 ): Promise<MaterialInfo[]> {
   const cfg = loadConfig();
-  const source = ctx.options.materialSource;
-  const apiKey = source === "pexels" ? cfg.PEXELS_API_KEY : cfg.PIXABAY_API_KEY;
-  if (!apiKey) {
-    throw userError("noStockKey", 500, {
-      key: source === "pexels" ? "PEXELS_API_KEY" : "PIXABAY_API_KEY",
-    });
+  const keyOf = (source: SingleSource) => (source === "pexels" ? cfg.PEXELS_API_KEY : cfg.PIXABAY_API_KEY);
+  const sources = materialSourcesFor(ctx.options.materialSource, (source) => Boolean(keyOf(source)));
+  if (sources.length === 0) {
+    const key =
+      ctx.options.materialSource === "both"
+        ? "PIXABAY_API_KEY / PEXELS_API_KEY"
+        : ctx.options.materialSource === "pexels"
+          ? "PEXELS_API_KEY"
+          : "PIXABAY_API_KEY";
+    throw userError("noStockKey", 500, { key });
+  }
+  if (ctx.options.materialSource === "both" && sources.length < SINGLE_SOURCES.length) {
+    const missing = SINGLE_SOURCES.find((source) => !sources.includes(source));
+    if (missing) ctx.log(logText("sourceSkipped", { source: sourceLabel(missing) }), "warn");
   }
 
   const candidates: MaterialInfo[] = [];
@@ -547,18 +568,35 @@ export async function searchCandidates(
   let blocked = 0;
 
   /** 返回本次真正新增的候选数，用来判断这次检索有没有收获 */
-  const fetchPage = async (term: string, page: number): Promise<number> => {
-    const key = `${term}#${page}`;
+  const fetchPage = async (term: string, page: number, only?: SingleSource): Promise<number> => {
+    const querySources = only ? [only] : sources;
+    // 补源时只查新源，别把已经查过的 Pixabay 再打一遍
+    const key = `${querySources.join(",")}#${term}#${page}`;
     if (requested.has(key)) return 0;
     requested.add(key);
 
-    const found = await searchMaterials(source, term, {
-      apiKey,
-      width: ctx.options.width,
-      height: ctx.options.height,
-      minDuration: num(cfg.MATERIAL_MIN_DURATION, 10),
-      page,
-    });
+    const found = (
+      await Promise.all(
+        querySources.map(async (source) => {
+          try {
+            return await searchMaterials(source, term, {
+              apiKey: keyOf(source),
+              width: ctx.options.width,
+              height: ctx.options.height,
+              minDuration: num(cfg.MATERIAL_MIN_DURATION, 10),
+              page,
+            });
+          } catch (error) {
+            if (ctx.signal.aborted) throw error;
+            // 单源任务仍按原来的方式失败；双源时一个挂了还有另一个
+            if (sources.length === 1) throw error;
+            const reason = error instanceof Error ? error.message : String(error);
+            ctx.log(logText("sourceFailed", { source: sourceLabel(source), reason }), "warn");
+            return [];
+          }
+        }),
+      )
+    ).flat();
 
     const before = candidates.length;
     for (const item of found) {
@@ -617,6 +655,19 @@ export async function searchCandidates(
     }
 
     await sleep(REQUEST_INTERVAL, ctx.signal);
+  }
+
+  // 单源候选不足时补另一个源：43 秒段落只有 3 个候选时，模型没得选
+  if (ctx.options.materialSource !== "both" && candidates.length < MIN_CANDIDATES) {
+    const other = SINGLE_SOURCES.find((source) => !sources.includes(source) && Boolean(keyOf(source)));
+    if (other) {
+      sources.push(other);
+      ctx.log(logText("sourceSupplement", { n: candidates.length, source: sourceLabel(other) }), "info");
+      for (const term of terms) {
+        if (ctx.signal.aborted) throw new DOMException("已取消", "AbortError");
+        if ((await fetchPage(term, 1, other)) > 0) await sleep(REQUEST_INTERVAL, ctx.signal);
+      }
+    }
   }
 
   // 第二轮：数量不足时翻页补足

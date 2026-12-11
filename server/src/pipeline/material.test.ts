@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fitOrientation, isVisionUnsupported, pickForSegment } from "./material.js";
+import { fitOrientation, isVisionUnsupported, materialSourcesFor, pickForSegment } from "./material.js";
 import type { MaterialInfo } from "../types.js";
 
 /**
@@ -12,6 +12,25 @@ import type { MaterialInfo } from "../types.js";
  * `vertical stock chart` 45%、`vertical stock market screen` 10%、
  * 四词以上掉到 5%。所以竖屏词必须是 `vertical` + 最多 2 个实义词。
  */
+
+test("both 合并两个图库；没密钥的源跳过", () => {
+  assert.deepEqual(
+    materialSourcesFor("both", () => true),
+    ["pixabay", "pexels"],
+  );
+  assert.deepEqual(
+    materialSourcesFor("both", (source) => source === "pexels"),
+    ["pexels"],
+  );
+  assert.deepEqual(
+    materialSourcesFor("pixabay", () => true),
+    ["pixabay"],
+  );
+  assert.deepEqual(
+    materialSourcesFor("both", () => false),
+    [],
+  );
+});
 
 test("竖屏：缺 vertical 时补上", () => {
   assert.deepEqual(fitOrientation(["stock chart"], true), ["vertical stock chart"]);

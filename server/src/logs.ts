@@ -31,6 +31,12 @@ export const LOG_TEXT = {
     en: "Voice-over ready. Open Footage and hit Start matching.",
   },
   materialSource: { zh: "素材来源：{source}", en: "Footage source: {source}" },
+  sourceSkipped: { zh: "素材源 {source} 没配密钥，跳过", en: "No API key for {source}; skipped" },
+  sourceFailed: { zh: "{source} 搜索失败：{reason}", en: "{source} search failed: {reason}" },
+  sourceSupplement: {
+    zh: "候选只有 {n} 个，补充 {source} 源",
+    en: "Only {n} candidates; adding {source}",
+  },
   resolution: { zh: "成片分辨率：{w}×{h}", en: "Output resolution: {w}×{h}" },
   materialStart: { zh: "开始按台词匹配素材…", en: "Matching footage to the lines…" },
   materialReady: { zh: "素材已就绪：{n} 段", en: "Footage ready: {n} sections" },

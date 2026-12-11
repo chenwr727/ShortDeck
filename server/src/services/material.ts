@@ -374,7 +374,11 @@ async function searchPexels(term: string, query: MaterialQuery): Promise<Materia
   return items;
 }
 
-export function searchMaterials(source: MaterialSource, term: string, query: MaterialQuery): Promise<MaterialInfo[]> {
+export function searchMaterials(
+  source: Exclude<MaterialSource, "both">,
+  term: string,
+  query: MaterialQuery,
+): Promise<MaterialInfo[]> {
   if (source === "pexels") return searchPexels(term, query);
   return searchPixabay(term, query);
 }

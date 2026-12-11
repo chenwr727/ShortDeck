@@ -2,7 +2,7 @@ import type { Bilingual } from "./i18n.js";
 
 export type PromptSource = "podcast" | "crosstalk" | "talkshow";
 export type TtsEngine = "cosyvoice" | "edge" | "seedtts";
-export type MaterialSource = "pixabay" | "pexels";
+export type MaterialSource = "pixabay" | "pexels" | "both";
 
 export interface GenerateOptions {
   promptSource: PromptSource;
@@ -264,7 +264,7 @@ export interface CardSpec {
   /** 本次实际出了几张章节卡 */
   chapterTotal?: number;
   title: string;
-  /** 角标文案，如 AI 摘要 / PART 02 */
+  /** 角标文案，如 PART 02 */
   label: string;
   /** 片尾账号，留空不显示 */
   handle?: string;

@@ -61,6 +61,14 @@ export const PROMPT_SOURCES: TextOption[] = [
 
 export const MATERIAL_SOURCES: TextOption[] = [
   {
+    id: "both",
+    label: { zh: "Pixabay + Pexels", en: "Pixabay + Pexels" },
+    description: {
+      zh: "两个图库合并候选，数量更多；单源不足时自动补另一个",
+      en: "Merge candidates from both libraries; top up from the other when one is thin",
+    },
+  },
+  {
     id: "pixabay",
     label: { zh: "Pixabay", en: "Pixabay" },
     description: { zh: "横竖版素材多，免费额度宽", en: "Plenty of clips, generous free tier" },
