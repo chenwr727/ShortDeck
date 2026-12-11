@@ -4,6 +4,8 @@ import { charsPerLine, escapeAssText, MAX_SUBTITLE_LINES, splitLongCue, wrapAssT
 
 /** 96 号字在 1080 宽、左右各 108 边距下的容量 */
 const MAX96 = charsPerLine(1080 - 108 - 108, 96);
+/** 视频默认 72 号字下的容量，正好会触发「永辉 / 广州」那种三行硬切 */
+const MAX72 = charsPerLine(1080 - 108 - 108, 72);
 
 function linesOf(text: string, maxChars = MAX96): string[] {
   return wrapAssText(escapeAssText(text), maxChars).split("\\N");
@@ -157,6 +159,30 @@ test("超长字幕切成多条：每段不超过行数上限，时间首尾相�
   }
   // 拆开只是分段显示，文字不能丢
   assert.equal(pieces.map((piece) => piece.text).join(""), text);
+});
+
+test("切长 cue 优先在标点处切，不把「永辉广州」拆到两条", () => {
+  const text = "我还在超市看见盒马辣椒炒肉配米饭不到20，大润发食堂人均12到15，永辉广州现炒快餐3个菜12、4个菜15。";
+  const cue = { text, start: 10, end: 16.7, style: "Subtitle" as const };
+  const pieces = splitLongCue(cue, MAX72);
+
+  assert.ok(pieces.length > 1, "这条应该被拆开");
+  assert.equal(pieces.map((piece) => piece.text).join(""), text);
+  assert.ok(
+    pieces.some((piece) => piece.text.includes("永辉广州")),
+    `「永辉广州」被拆开了：${pieces.map((piece) => piece.text).join(" | ")}`,
+  );
+  for (const piece of pieces) {
+    assert.ok(wrapLines(escapeAssText(piece.text), MAX72).length <= MAX_SUBTITLE_LINES, piece.text);
+  }
+});
+
+test("未收录品牌 + 地名保持在同一行：永辉广州", () => {
+  const lines = wrapLines(escapeAssText("大润发食堂人均12到15，永辉广州现炒快餐3个菜12、4个菜15。"), MAX72);
+  assert.ok(
+    lines.some((line) => line.includes("永辉广州")),
+    `「永辉广州」被折到两行了：${lines.join(" | ")}`,
+  );
 });
 
 test("短字幕和标题字幕不拆", () => {
