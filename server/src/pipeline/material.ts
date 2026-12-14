@@ -36,6 +36,14 @@ const REQUEST_INTERVAL = 400;
 const VISION_MAX_IMAGES = 12;
 /** 新素材少于这个数就放宽到已用过的候选，避免越往后越没得选 */
 const MIN_FRESH_CANDIDATES = 6;
+
+/**
+ * 单段最多尝试下载几个候选。
+ *
+ * 以前下载失败后会用空 used 再挑一次，全失败时会在同一批候选里无限循环：
+ * 换一个失败、再换回来，任务卡十几分钟也不退出。全部失败就退设计卡。
+ */
+const MAX_DOWNLOAD_ATTEMPTS = 8;
 /** 一个检索词至少带来这么多新候选才算有收获 */
 const MIN_GAIN_PER_TERM = 3;
 
@@ -448,8 +456,11 @@ export function pickForSegment(
 /** 只留命中强度最高的那批；强度相同就都留着，交给时长去挑 */
 function strongestOnly(list: MaterialInfo[]): MaterialInfo[] {
   if (list.length === 0) return [];
-  const top = Math.max(...list.map((c) => c.hits ?? 0));
-  return list.filter((c) => (c.hits ?? 0) === top);
+  // 没 hits 的是 Pexels：它没有标签命中分，不能拿去和有标签的 Pixabay 比
+  const scored = list.filter((c) => c.hits !== undefined);
+  if (scored.length === 0) return list;
+  const top = Math.max(...scored.map((c) => c.hits ?? 0));
+  return list.filter((c) => c.hits === undefined || c.hits === top);
 }
 
 /** 先按贴合度分两档挑（2 分优先，1 分次之），零相关一律不用；挑不到返回 null 让上层退回设计卡 */
@@ -491,8 +502,13 @@ function termsPromptStamp(): string {
   return createHash("sha1").update(loadSearchTermsPrompt()).digest("hex").slice(0, 12);
 }
 
-/** 相关性判定规则的版本号；改 `relevanceOf` 的判定口径时手动加一，否则旧分数会被当成有效缓存复用 */
-const RELEVANCE_RULE_VERSION = 8;
+/**
+ * 相关性判定规则的版本号；改 `relevanceOf` 的判定口径时手动加一，
+ * 否则旧分数会被当成有效缓存复用。
+ *
+ * v9：同形异义词（auto plant / 植物 plant）加语境校验。
+ */
+const RELEVANCE_RULE_VERSION = 9;
 
 /** 来源、画幅、时长门槛、选片方式、镜头数、检索词与相关性规则任一变化都要重新匹配 */
 function materialSignature(
@@ -617,7 +633,8 @@ export async function searchCandidates(
     const before = candidates.length;
     await fetchPage(term, 1);
     const got = candidates.slice(before);
-    if (got.some((c) => relevanceOf(c) === 2)) return;
+    // Pexels 无标签，relevance 默认 2；它不能证明「这个词已经搜准了」
+    if (got.some((c) => Boolean(c.tags) && relevanceOf(c) === 2)) return;
 
     for (const short of shortenTerms(term)) {
       ctx.log(logText("termFallback", { term, short }), "warn");
@@ -774,7 +791,8 @@ export async function runMaterialStage(
     // 无标签素材（Pexels）的 2 分代表「交给选片模型」，不受影响。
     const tagJudged = pool.some((c) => Boolean(c.tags));
     const relevanceTrustworthy = !tagJudged || paragraphTerms.some((term) => contentWordsOf(term).length > 0);
-    const hasUsable = relevanceTrustworthy && pool.some((c) => relevanceOf(c) >= 1);
+    // 只对带标签的候选不信任；Pexels 没标签，relevance 2 本来就是「交给选片模型」
+    const hasUsable = pool.some((c) => relevanceOf(c) >= 1 && (c.tags ? relevanceTrustworthy : true));
     if (!hasUsable && quoteFallback) {
       ctx.log(logText("noExactForSection", { n: pi + 1 }), "warn");
       const placeholder = fallbackItem(pi + 1, paragraphTerms);
@@ -811,10 +829,15 @@ export async function runMaterialStage(
       throw userError("noClip", 500, { n: pi + 1 });
     }
 
-    // 下载失败则顺延到下一个候选
+    // 下载失败则顺延到下一个候选；同一段最多试 MAX_DOWNLOAD_ATTEMPTS 个，不能无限循环
     let videoPath: string | null = null;
     let failedCount = 0;
-    while (picked) {
+    const attempted = new Set<string>();
+    while (picked && attempted.size < MAX_DOWNLOAD_ATTEMPTS) {
+      // 候选池可能被重排过；同一个 URL 不重复试
+      if (attempted.has(picked.item.url)) break;
+      attempted.add(picked.item.url);
+
       if (picked.loop) {
         ctx.log(
           logText("loopFill", {
@@ -839,10 +862,8 @@ export async function runMaterialStage(
           }),
           "warn",
         );
-        picked =
-          chooseMaterial(preferred, pool, audioLength, used)?.picked ??
-          chooseMaterial(preferred, pool, audioLength, new Set())?.picked ??
-          null;
+        // 只从没试过的候选里再挑；全试完就退设计卡，避免在失败候选之间打转
+        picked = chooseMaterial(preferred, pool, audioLength, attempted)?.picked ?? null;
       }
     }
 

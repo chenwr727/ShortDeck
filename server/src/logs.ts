@@ -394,6 +394,10 @@ export const LOG_TEXT = {
     en: "Visual boost: motion {motion} · grade {grade}",
   },
   introTitle: { zh: "片头：{title}", en: "Intro: {title}" },
+  introFadeSkipped: {
+    zh: "有片头卡，跳过开场黑场淡入，首帧直接作封面",
+    en: "Intro card present: skipping the opening fade so the first frame works as the cover",
+  },
   introCardFailed: {
     zh: "片头卡没渲染出来，本次成片不含片头（原因见上一条渲染日志）",
     en: "The intro card didn't render, so this video has no intro (see the render log above)",

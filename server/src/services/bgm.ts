@@ -3,7 +3,14 @@ import path from "node:path";
 import { musicDir } from "../paths.js";
 
 const SR = 44100;
-const MASTER = 0.25;
+/**
+ * 内置 BGM 的响度基准。
+ *
+ * 琶音本身先归一到 peak 0.35，再乘这个值。0.25 时成片里几乎听不见
+ * （实测混音后间隙只有 -44 dB）；1.0 配默认音量 0.1~0.2 才是一层
+ * 能感知、又不压过人声的背景。
+ */
+const MASTER = 1.0;
 /** A 小调琶音音高 */
 const ARP = [261.63, 329.63, 392.0, 523.25, 440.0, 392.0, 329.63, 261.63];
 const NOTESEC = 0.33;

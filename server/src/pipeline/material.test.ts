@@ -158,6 +158,13 @@ test("用过的素材不再选；全用过则不选", () => {
   assert.equal(pickForSegment([clip("a", 20, 2)], 15, used), null);
 });
 
+test("Pexels 没有 hits 时不会被 Pixabay 的命中分挤掉", () => {
+  const pexels: MaterialInfo = { ...clip("pexels", 16, 0), hits: undefined };
+  const pixabay = clip("pixabay", 20, 3);
+  const picked = pickForSegment([pexels, pixabay], 15, new Set());
+  assert.equal(picked?.item.url, "pexels");
+});
+
 test("空候选返回 null，不会因为 Math.max 取到 -Infinity", () => {
   assert.equal(pickForSegment([], 15, new Set()), null);
 });

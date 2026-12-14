@@ -28,13 +28,13 @@ Field reference (environment variables take precedence over the file, which is h
 | Video | `TRANSITION_DURATION` | Transition length in seconds, default 0.5; set 0 to disable |
 | Video | `TRANSITION_STYLE` | `mixed` (default) rotates styles per segment, `fade` uses crossfade everywhere |
 | Subtitles | `SUBTITLE_FONT_SIZE` | Font size in px, default 0 = computed from video width (~72px at 1080, ~48px at 720); titles are 1.4× larger |
-| Video | `VIDEO_FADE_IN` / `VIDEO_FADE_OUT` | Fade in/out at the start/end, default 0.5; set 0 to disable |
+| Video | `VIDEO_FADE_IN` / `VIDEO_FADE_OUT` | Fade in/out at the start/end, default 0.5; set 0 to disable. With an intro card the opening fade is skipped so the first frame works as the cover |
 | BGM | `BGM_ENABLED` | Mix in background music, default 1; set 0 to keep narration only |
 | BGM | `BGM_VOLUME` | BGM volume, default 0.1 (1 = original level) |
 | BGM | `AUDIO_FADE_IN` / `AUDIO_FADE_OUT` | BGM fade in/out in seconds, defaults 0.8 / 1.2; set 0 to disable |
 | BGM | `SHORTDECK_MUSIC_DIR` | Custom music directory, default `<data dir>/music`; bare filenames on the preview page resolve here |
 | SFX | `SFX_ENABLED` / `SFX_VOLUME` | Transition and intro sound effects, default on / 0.2; the files are synthesized by ffmpeg, drop `whoosh.wav` / `impact.wav` into `SHORTDECK_SFX_DIR` to replace them |
-| Intro | `TITLE_DURATION` | Intro length in seconds (0 = no intro, default 2.4); rendered with the Remotion template (needs `remotion/` dependencies), falls back to the subtitle title on failure. See the Subtitle row |
+| Intro | `TITLE_DURATION` | Intro length in seconds (0 = no intro, default 2.4); rendered with the Remotion template (needs `remotion/` dependencies), falls back to the subtitle title on failure. Title and subtitle show on frame 0, the backdrop is a frame from the first footage clip, and the first frame doubles as the cover. See the Subtitle row |
 | Outro | `OUTRO_DURATION` / `OUTRO_TITLE` / `OUTRO_HANDLE` | Outro card length in seconds (0 = no outro), title copy, account name (hidden when empty) |
 | Chapters | `CHAPTER_DURATION` | Chapter card length in seconds (0 = skip, default 2), inserted from paragraph 2 on, up to 6 cards |
 | Cards | `CARD_ACCENT` | Primary card color, default `#ff5a3c`; the AI may only pick from this palette (primary + 5 presets) |

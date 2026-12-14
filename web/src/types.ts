@@ -211,6 +211,8 @@ export interface CompareSide {
 export interface TimelineItem {
   time: string;
   text: string;
+  /** 台词里能定位到这个节点的原句片段；合成时算节点点亮时刻 */
+  quote?: string;
 }
 
 /** 数据卡的一根柱子 */
@@ -237,6 +239,8 @@ export interface CardSpec {
   /** 本次实际出了几张章节卡 */
   chapterTotal?: number;
   title: string;
+  /** 片头副标题：补足标题没说完的钩子，留空不显示 */
+  subtitle?: string;
   label: string;
   handle?: string;
   accent: string;
@@ -244,6 +248,8 @@ export interface CardSpec {
   fingerprint?: string;
   videoPath?: string;
   stillPath?: string;
+  /** 封面底图来源（素材路径+大小+时间戳），只用来判断要不要重新抽帧 */
+  bgSource?: string;
 
   // 信息卡专用的渲染参数，前端不读取，但要与后端定义保持一致
   avatar?: string;
@@ -253,6 +259,8 @@ export interface CardSpec {
   rightAccent?: string;
   timeline?: TimelineItem[];
   stat?: { value: string; caption?: string; note?: string; bars?: StatBar[] };
+  /** StatCard：主数字在台词里的出处，用来定位上屏时刻 */
+  statQuote?: string;
   beats?: CardBeat[];
   /** 信息卡底图（素材帧的 data URI） */
   bgImage?: string;

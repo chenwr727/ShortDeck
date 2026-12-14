@@ -202,7 +202,7 @@ export function ResultStep(props: ResultStepProps) {
 
         <div className="panel-stage">
           {hasVideo ? (
-            // updatedAt 作版本号，播放器才会换新片；海报挡住 fade-in 的黑场
+            // updatedAt 作版本号，播放器才会换新片；海报让首屏在淡入时也是封面
             <video
               className="player"
               src={resultUrl(task.updatedAt)}
@@ -227,6 +227,11 @@ export function ResultStep(props: ResultStepProps) {
         <button className="secondary" type="button" onClick={onRestart}>
           {t("result.again")}
         </button>
+        {hasVideo && (
+          <a className="secondary link-btn" href={resultPosterUrl(task.updatedAt, true)}>
+            {t("result.downloadCover")}
+          </a>
+        )}
         {hasVideo &&
           (onReveal ? (
             <button className="secondary" type="button" onClick={() => onReveal(task.result as string)}>

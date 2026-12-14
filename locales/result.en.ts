@@ -7,6 +7,7 @@ export const result = {
   bgmVolume: "Music volume (0–2, default 0.1)",
   customMusic: "Custom track",
   download: "Download",
+  downloadCover: "Download cover",
   fontHint:
     "Font size is computed from the frame width ({n}px at {w}×{h}) and can be edited. Changing it re-renders the segments; changing only the music reuses them and just remixes.",
   hint: "The final cut is ready, using the clips below. Swap a single section with its Swap button; Regenerate is only for changing the source wholesale.",

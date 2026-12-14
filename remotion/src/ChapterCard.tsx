@@ -1,4 +1,4 @@
-import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
 import { wrapTitle } from "./text";
 
 export type ChapterCardProps = {
@@ -24,18 +24,18 @@ export const ChapterCard: React.FC<ChapterCardProps> = ({
   accent = "#ff5a3c",
 }) => {
   const frame = useCurrentFrame();
-  const { fps, width, height, durationInFrames } = useVideoConfig();
+  const { width, height, durationInFrames } = useVideoConfig();
 
   const number = String(index).padStart(2, "0");
   const titleSize = Math.round(width * 0.056);
   const lines = wrapTitle(title, Math.max(6, Math.floor((width * 0.78) / (titleSize * 1.05))));
   const watermark = [...(title || "")][0] ?? "";
 
-  const labelIn = spring({ frame: frame - 2, fps, config: { damping: 200 }, durationInFrames: 16 });
-  const numberIn = spring({ frame: frame - 4, fps, config: { damping: 200, stiffness: 110 }, durationInFrames: 24 });
-  const lineIn = spring({ frame: frame - 10, fps, config: { damping: 200 }, durationInFrames: 18 });
-  const titleIn = spring({ frame: frame - 12, fps, config: { damping: 200 }, durationInFrames: 20 });
-
+  /*
+   * 章节卡本身已经由 fadeblack 转场带入场，卡内不再做逐个元素的入场动画：
+   * 1.5 秒的短卡再叠 0.5 秒淡入淡出，标题要 1.3 秒才完全出现，
+   * 观众基本读不到。首帧就上全，短卡才成立。
+   */
   const scale = interpolate(frame, [0, durationInFrames], [1, 1.03], { extrapolateRight: "clamp" });
 
   return (
@@ -92,7 +92,6 @@ export const ChapterCard: React.FC<ChapterCardProps> = ({
               display: "flex",
               alignItems: "center",
               gap: Math.round(width * 0.016),
-              opacity: labelIn,
               marginBottom: Math.round(width * 0.02),
             }}
           >
@@ -130,8 +129,6 @@ export const ChapterCard: React.FC<ChapterCardProps> = ({
               fontWeight: 900,
               lineHeight: 0.9,
               letterSpacing: "-0.05em",
-              opacity: numberIn,
-              transform: `translateY(${(1 - numberIn) * width * 0.05}px)`,
             }}
           >
             {number}
@@ -140,7 +137,7 @@ export const ChapterCard: React.FC<ChapterCardProps> = ({
           <div
             style={{
               height: Math.max(3, Math.round(width * 0.006)),
-              width: Math.round(width * 0.16) * lineIn,
+              width: Math.round(width * 0.16),
               backgroundColor: accent,
               marginTop: Math.round(width * 0.03),
               marginBottom: Math.round(width * 0.032),
@@ -148,7 +145,7 @@ export const ChapterCard: React.FC<ChapterCardProps> = ({
             }}
           />
 
-          <div style={{ opacity: titleIn, transform: `translateY(${(1 - titleIn) * 18}px)` }}>
+          <div>
             {lines.map((line, i) => (
               <div
                 key={`${line}-${i}`}
@@ -178,7 +175,6 @@ export const ChapterCard: React.FC<ChapterCardProps> = ({
           bottom: Math.round(height * 0.1),
           display: "flex",
           gap: Math.round(width * 0.014),
-          opacity: labelIn,
         }}
       >
         {Array.from({ length: Math.min(total, 12) }).map((_, i) => (

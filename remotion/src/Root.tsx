@@ -98,6 +98,7 @@ const compareDefaults: CompareCardProps = {
 const timelineDefaults: TimelineCardProps = {
   title: "",
   timeline: [],
+  timelineAt: [],
   label: "时间线",
   accent: "#ff5a3c",
   width: 1080,

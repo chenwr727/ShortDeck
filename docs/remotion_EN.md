@@ -10,7 +10,7 @@ npm install   # the first render also downloads Chrome Headless Shell (~131 MB)
 npm run studio   # open Studio to tweak titles, colors and pacing live
 ```
 
-Once installed, set **Intro / title length** (`TITLE_DURATION`) above 0 in settings (default 2.4). Composition renders the intro first, adds a silent audio track and normalizes encoding, then joins it with the body segments through the usual transitions; set it to 0 to skip the intro. A failed render falls back to the subtitle title.
+Once installed, set **Intro / title length** (`TITLE_DURATION`) above 0 in settings (default 2.4). Composition renders the intro first, adds a silent audio track and normalizes encoding, then joins it with the body segments through the usual transitions; set it to 0 to skip the intro. A failed render falls back to the subtitle title. The intro title and subtitle are fully visible on frame 0, the backdrop is a frame from the first footage clip, and the opening fade is skipped — so the platform's automatic first-frame cover is the designed cover. The final-cut page can also download the cover separately.
 
 The outro has its own switch: set `OUTRO_DURATION` above 0 (e.g. 3) and a follow prompt card is appended after the body, with its copy and account name controlled by `OUTRO_TITLE` and `OUTRO_HANDLE`.
 

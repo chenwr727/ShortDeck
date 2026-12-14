@@ -26,6 +26,22 @@ test("完全没有交集时报跑题", () => {
   );
 });
 
+test("auto plant 不能命中植物标签", () => {
+  // 实测讲「中资持股/奔驰」的段落被配上了水边野燕麦，标签里的 plant 被当成汽车工厂
+  const botanical = "wild oat, grass, seedhead, stalk, plant, sea, water, wave, turquoise, sunlight";
+  assert.equal(relevanceOf(botanical, "vertical auto plant"), 0);
+  assert.equal(relevanceScore(botanical, "vertical auto plant"), 0);
+
+  // 真正的工厂标签同时带 auto / factory 语境，照常判贴合
+  assert.equal(
+    relevanceOf("auto plant, car factory, assembly line, manufacturing, industrial", "vertical auto plant"),
+    2,
+  );
+
+  // 检索词自己没给汽车语境时，plant 仍按普通词匹配
+  assert.equal(relevanceOf(botanical, "vertical plant"), 1);
+});
+
 test("画幅词与载体词都不进内容词", () => {
   assert.deepEqual(contentWordsOf("vertical short drama"), ["short", "drama"]);
   assert.deepEqual(contentWordsOf("portrait stock chart"), ["stock", "chart"]);

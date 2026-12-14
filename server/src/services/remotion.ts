@@ -51,6 +51,8 @@ interface ClipOptions {
   beats?: { text: string; at: number }[];
   /** CompareCard：左右栏各自的出现时刻（秒），缺省走固定错位 */
   compareAt?: { left: number; right: number };
+  /** TimelineCard：每个节点各自的点亮时刻（秒）；null 表示该节点走固定节奏 */
+  timelineAt?: (number | null)[];
   /** 只对透明层生效：整张卡在段内第几秒出现（0 表示段首） */
   startSec?: number;
   /** 只出透明信息层（VP9 alpha），给 ffmpeg overlay 用 */
@@ -276,6 +278,7 @@ export function clipProps(options: ClipOptions, durationInFrames: number): Recor
   if (options.avatar !== undefined) props.avatar = options.avatar;
   if (options.beats && options.beats.length > 0) props.beats = options.beats;
   if (options.compareAt) props.compareAt = options.compareAt;
+  if (options.timelineAt) props.timelineAt = options.timelineAt;
   if (options.startSec) props.startSec = options.startSec;
   if (options.transparent) props.transparent = true;
 
@@ -396,6 +399,7 @@ export function renderQuote(options: Omit<CardOptions, "title"> & { quote: strin
 /** 版式清单里的一张卡：模板、文案、配色全部由 spec 决定 */
 export interface SpecCardOptions extends CardOptions {
   compositionId: string;
+  subtitle?: string;
   label?: string;
   handle?: string;
   accent?: string;
@@ -419,6 +423,8 @@ export interface SpecCardOptions extends CardOptions {
   /** 逐条上屏的要点与对比栏时间，已在合成阶段按分句时间解析好 */
   beats?: { text: string; at: number }[];
   compareAt?: { left: number; right: number };
+  /** TimelineCard 各节点的点亮时刻，已在合成阶段按分句时间解析好 */
+  timelineAt?: (number | null)[];
   /** 只对透明层生效：整张卡在段内第几秒出现（0 表示段首） */
   startSec?: number;
 }
@@ -427,6 +433,7 @@ export function renderCard(options: SpecCardOptions): Promise<boolean> {
   return renderClip({
     compositionId: options.compositionId,
     title: options.title,
+    subtitle: options.subtitle,
     label: options.label,
     handle: options.handle,
     accent: options.accent,
@@ -445,6 +452,7 @@ export function renderCard(options: SpecCardOptions): Promise<boolean> {
     avatar: options.avatar,
     beats: options.beats,
     compareAt: options.compareAt,
+    timelineAt: options.timelineAt,
     width: options.width,
     height: options.height,
     fps: options.fps,

@@ -12,6 +12,7 @@ import {
   cardTitleKey,
   ensureCardStill,
   nextAccent,
+  attachIntroBackdrop,
   buildCards,
   normalizeCard,
   rewriteCardTitle,
@@ -987,6 +988,14 @@ class TaskManager {
       if (this.controller === controller) this.controller = null;
     }
 
+    // 换了第一段素材，片头封面底图也要跟着换，素材页预览才不是旧画面
+    if (changed.length > 0 && paragraph === 1) {
+      const intro = state.cards?.items.find((spec) => spec.kind === "intro");
+      if (intro) {
+        await attachIntroBackdrop(intro, state.material, state.options.width, state.options.height, state.options.fps);
+      }
+    }
+
     // 没换成就别动成片：同 URL 时 applyMaterialChanges 什么都不做
     if (changed.length > 0) this.invalidateResult(state);
     this.emit();
@@ -1386,7 +1395,19 @@ class TaskManager {
             }
           };
           // 片头挂在第一段前面，章节卡挂在对应段落前面
-          if (item.paragraph === 1) append((spec) => spec.kind === "intro");
+          if (item.paragraph === 1) {
+            // 规划卡时素材还没到位，第一段就绪后补封面底图，素材页预览与成片才一致
+            const intro = planned.items.find((spec) => spec.kind === "intro");
+            if (intro)
+              await attachIntroBackdrop(
+                intro,
+                state.material,
+                state.options.width,
+                state.options.height,
+                state.options.fps,
+              );
+            append((spec) => spec.kind === "intro");
+          }
           append((spec) => spec.kind === "chapter" && spec.paragraph === item.paragraph);
           if (added) {
             this.log(logText("sectionCardsReady", { n: item.paragraph }), "info", "cards");

@@ -5,6 +5,7 @@ export const result = {
   bgmVolume: "BGM 音量（0–2，默认 0.1）",
   customMusic: "自定义音乐",
   download: "下载成片",
+  downloadCover: "下载封面",
   fontHint:
     "字号按画面宽度算好（{n}px，当前 {w}×{h}），可以直接改。改字号会重新渲染分段片段，只改 BGM 则复用片段、仅重跑合并与混音。",
   hint: "成片已生成，每段用的就是下面的素材。只想换某一段就点它的「换一个」；整批换来源才需要「重新生成」。",

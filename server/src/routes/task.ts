@@ -480,12 +480,12 @@ export async function registerTaskRoutes(app: FastifyInstance): Promise<void> {
   });
 
   /**
-   * 成片海报，播放器首屏用它顶上。
+   * 成片海报，播放器首屏和平台封面都用它。
    *
-   * 成片开头有 fade-in 的黑场，`<video>` 挂载时直接显示首帧就是一块黑；
-   * 这张图取的是淡入结束后的画面。抽不出来就回 404，前端会退回无 poster 的状态。
+   * 片头卡本身就是封面；没有片头又开了画面淡入时，这张图取的是淡入结束后的画面，
+   * 避免 `<video>` 挂载时直接显示一块黑。抽不出来就回 404，前端退回无 poster 的状态。
    */
-  app.get("/api/result/poster", async (req, reply) => {
+  app.get<{ Querystring: { download?: string } }>("/api/result/poster", async (req, reply) => {
     const state = taskManager.getState();
     const file = state?.result;
     if (!file || !fs.existsSync(file)) {
@@ -497,8 +497,13 @@ export async function registerTaskRoutes(app: FastifyInstance): Promise<void> {
       return failText(reply, "noPoster", 404);
     }
 
+    // 下载封面时沿用视频标题，文件名里的非法字符统一替换掉
+    const filename = `${state?.transcript?.title ?? "cover"}.jpg`.replace(/[\\/:*?"<>|]/g, "_");
     // 海报跟成片同版本，键在 updatedAt 上，可以放心让浏览器长缓存
-    return sendFileWithRange(reply, poster, req.headers.range, { contentType: "image/jpeg" });
+    return sendFileWithRange(reply, poster, req.headers.range, {
+      contentType: "image/jpeg",
+      downloadName: req.query.download === "1" ? filename : undefined,
+    });
   });
 
   /** SSE 快照推送 */

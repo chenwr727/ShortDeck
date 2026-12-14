@@ -25,7 +25,17 @@ import {
   renderQuote,
   renderSubtitleLayer,
 } from "../services/remotion.js";
-import { ensureCardLayer, ensureCardVideo, fillChapterNumbers, normalizeCard } from "./cards.js";
+import {
+  attachIntroBackdrop,
+  dialogueText,
+  ensureCardLayer,
+  ensureCardVideo,
+  fillChapterNumbers,
+  introSubtitle,
+  normalizeCard,
+  softenGrowthClaim,
+  transcriptText,
+} from "./cards.js";
 import { transcriptFingerprint } from "./tts.js";
 import { probeVideo } from "../services/probe.js";
 import { buildAss, charsPerLine, layoutCueText, splitLongCue, type SubtitleCue } from "../services/subtitle.js";
@@ -106,6 +116,16 @@ interface LookOptions {
   motion: number;
   /** 0 = 不调色 */
   grade: number;
+}
+
+/**
+ * 有片头卡时不做开场黑场淡入。
+ *
+ * 片头卡本身就是封面，`fade=t=in` 会让平台抓到的首帧变成纯黑；
+ * 片尾淡出不受影响。
+ */
+export function applyCoverFadeIn(render: RenderOptions, hasIntro: boolean): RenderOptions {
+  return hasIntro ? { ...render, videoFadeIn: 0 } : render;
 }
 
 /** 任务参数 > 配置项 > 内置默认 */
@@ -255,6 +275,8 @@ interface Sentence {
   file: string;
   text: string;
   start: number;
+  /** TTS 这一句的时长；信息卡按 quote 做句内插值用 */
+  duration: number;
 }
 
 interface ParagraphPlan {
@@ -313,7 +335,7 @@ export function planParagraphs(transcript: Transcript, audio: AudioManifest, o: 
         }
 
         const start = cursor;
-        sentences.push({ file: info.file, text: info.text, start });
+        sentences.push({ file: info.file, text: info.text, start, duration: info.duration });
         cues.push({ text: info.text, start, end: start + info.duration, style: "Subtitle" });
         cursor = start + info.duration;
       }
@@ -916,7 +938,7 @@ async function mergeWithTransitions(options: MergeOptions): Promise<void> {
 
   if (mixLabels.length > 1) {
     filters.push(
-      `${mixLabels.map((label) => `[${label}]`).join("")}amix=inputs=${mixLabels.length}:duration=first:normalize=0[aout]`,
+      `${mixLabels.map((label) => `[${label}]`).join("")}amix=inputs=${mixLabels.length}:duration=first:normalize=0,alimiter=limit=0.95:level=disabled[aout]`,
     );
     audioLabel = "aout";
   }
@@ -993,7 +1015,7 @@ async function mergeByConcat(options: MergeOptions): Promise<void> {
   let audioMap = "0:a";
   if (audioMix.length > 1) {
     filters.push(
-      `${audioMix.map((label) => `[${label}]`).join("")}amix=inputs=${audioMix.length}:duration=first:normalize=0[a]`,
+      `${audioMix.map((label) => `[${label}]`).join("")}amix=inputs=${audioMix.length}:duration=first:normalize=0,alimiter=limit=0.95:level=disabled[a]`,
     );
     audioMap = "[a]";
   }
@@ -1026,7 +1048,7 @@ function outputStamp(output: string): string {
  * 信息卡在指纹里的表示：只收「决定画面」的字段。
  *
  * 排除三类：
- *   bgImage / videoPath / stillPath —— 渲染产物与底图，不是输入。
+ *   bgImage / bgSource / videoPath / stillPath —— 渲染产物与底图，不是输入。
  *   bgImage 是 200KB+ 的 data URI；两个路径带工作区绝对路径，
  *   换工作区（另存、迁移）就会让指纹变，画面其实一模一样。
  * 真正代表画面的是 fingerprint（参数指纹），它已经在这里面。
@@ -1034,7 +1056,7 @@ function outputStamp(output: string): string {
  */
 export function infoCardKey(spec: CardSpec | undefined): string {
   if (!spec) return "";
-  const derived = new Set(["bgImage", "videoPath", "stillPath"]);
+  const derived = new Set(["bgImage", "bgSource", "videoPath", "stillPath"]);
   const entries = Object.entries(spec)
     .filter(([key]) => !derived.has(key))
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
@@ -1093,6 +1115,8 @@ export function composeFingerprint(
       grade: Math.min(MAX_MOTION_LEVEL, numberOrZero(cfg.COLOR_GRADE, 0)),
       // 信息层上屏时机：Lv5 把 CompareCard 延到左栏主角第一次被提到
       infoLayer: 2,
+      // 首帧封面规则：有片头时不走 fade-in、片头第 0 帧就带标题
+      cover: 1,
       // 种子决定运镜方向与转场顺序，换了必须重合成
       variationSeed: variationSeed(cfg, transcript),
       bgm: options.bgmEnabled ?? bool(cfg.BGM_ENABLED, true),
@@ -1134,6 +1158,12 @@ export function isComposedOutput(output: string, fingerprint?: string): boolean 
   }
 }
 
+/** 一段台词拼成纯文本：标题里的增长表述要和原文对账 */
+function paragraphBody(transcript: Transcript, paragraph: number): string {
+  const para = transcript.paragraphs[paragraph - 1];
+  return (para?.dialogues ?? []).map(dialogueText).join(" ");
+}
+
 /** 分段渲染 → 合并 → 混入 BGM */
 export async function runComposeStage(
   ctx: TaskContext,
@@ -1150,7 +1180,26 @@ export async function runComposeStage(
   // 重算信息卡指纹，让渲染器修复后的旧缓存失效
   for (const item of material.items) {
     if (item.infoCard) {
+      // 旧卡标题里的翻倍表述也按原文降级，重渲时一并纠正
+      item.infoCard.title = softenGrowthClaim(item.infoCard.title, paragraphBody(transcript, item.paragraph));
       item.infoCard = normalizeCard(item.infoCard, cfg, ctx.options.width, ctx.options.height, fps);
+    }
+  }
+  if (cards) {
+    for (const spec of cards.items) {
+      if (spec.kind === "intro") {
+        // 片头标题也要按整篇台词校验「翻倍」，否则封面仍可能夸大数字
+        spec.title = softenGrowthClaim(spec.title, transcriptText(transcript));
+        // 旧清单没有副标题：补一条并让指纹跟着变，片头才会按新封面重渲
+        if (!spec.subtitle) spec.subtitle = introSubtitle(transcript, spec.title);
+        // 封面底图要在算成片指纹之前定下来，否则换了素材指纹对不上会反复重渲
+        await attachIntroBackdrop(spec, material, ctx.options.width, ctx.options.height, fps);
+      }
+      if (spec.kind === "chapter" && spec.paragraph) {
+        spec.title = softenGrowthClaim(spec.title, paragraphBody(transcript, spec.paragraph));
+      }
+      // 渲染规则变了（CARD_RENDER_VERSION）也要重算，否则旧任务会一直复用旧卡片视频
+      Object.assign(spec, normalizeCard(spec, cfg, ctx.options.width, ctx.options.height, fps));
     }
   }
   // 旧清单没有章节序号，合成前补齐，否则会退回「段号当序号」的老编号
@@ -1236,7 +1285,8 @@ export async function runComposeStage(
   } else {
     // 没开版式阶段时片头时长直接决定是否渲染，失败保留字幕标题
     if (titleDuration > 0) {
-      const introFile = path.join(ctx.workspace, "intro.mp4");
+      // v2：片头改为首帧即封面，旧的 intro.mp4 不能复用
+      const introFile = path.join(ctx.workspace, "intro-v2.mp4");
       if (fs.existsSync(introFile) && fs.statSync(introFile).size > 0) {
         introClip = introFile;
         ctx.log(logText("reuseRemotionIntro"));
@@ -1367,7 +1417,11 @@ export async function runComposeStage(
        * 信息层要跟着旁白逐条上屏：把本段的分句时间交给它，
        * 卡片上的要点各自算出「第几秒出现」。分句时间本来就为字幕算过，直接用。
        */
-      const sentences = plan.sentences.map((sentence) => ({ text: sentence.text, start: sentence.start }));
+      const sentences = plan.sentences.map((sentence) => ({
+        text: sentence.text,
+        start: sentence.start,
+        duration: sentence.duration,
+      }));
 
       if (hasMaterial) {
         // 叠层：素材当底，信息层透明覆盖
@@ -1553,7 +1607,10 @@ export async function runComposeStage(
     return { file: "subs/all.ass", kind: "ass" };
   };
 
-  const render = renderOptions(cfg, ctx.options);
+  const render = applyCoverFadeIn(renderOptions(cfg, ctx.options), Boolean(introClip));
+  if (introClip && numberOrZero(cfg.VIDEO_FADE_IN, 0) > 0) {
+    ctx.log(logText("introFadeSkipped"));
+  }
   const withTransitions = clips.length >= 2 && withTransition;
 
   const musicRef = (ctx.options.bgmFile ?? "").trim();

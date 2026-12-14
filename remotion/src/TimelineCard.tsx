@@ -11,6 +11,8 @@ import { wrapPhrase } from "./text";
 export type TimelineItem = {
   time: string;
   text: string;
+  /** 台词出处，仅用于后端算时间；渲染时看 timelineAt */
+  quote?: string;
 };
 
 export type TimelineCardProps = {
@@ -18,6 +20,8 @@ export type TimelineCardProps = {
   title?: string;
   /** 2-4 个节点，多了排不下也没必要 */
   timeline?: TimelineItem[];
+  /** 每个节点各自的点亮秒数；null/缺省时按固定节奏铺开 */
+  timelineAt?: (number | null)[];
   label?: string;
   accent?: string;
   /** 底图（素材帧的 data URI）；传了就走「叠加」形态 */
@@ -37,6 +41,7 @@ const MAX_ITEMS = 4;
 export const TimelineCard: React.FC<TimelineCardProps> = ({
   title = "",
   timeline = [],
+  timelineAt,
   label = "时间线",
   accent = "#ff5a3c",
   bgImage,
@@ -51,6 +56,24 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
 
   // 节点在前半段逐个点亮，后半段整条时间线都能读
   const step = Math.max(6, Math.floor((durationInFrames * 0.45 - 10) / Math.max(1, list.length - 1)));
+  /*
+   * 有 quote 时间的节点按台词亮；没定位到的节点不能退回固定节奏后抢在
+   * 前面的节点之前亮 —— 从上一节点往后补，保证时间线始终是单向的。
+   * 一个节点都没定位到时，才整体退回固定节奏。
+   */
+  const timed = timelineAt?.some((at) => at !== null && at !== undefined) ?? false;
+  const fillGap = Math.max(6, Math.round(step * 0.5));
+  let lastStart = 0;
+  const startFrames = list.map((_, i) => {
+    if (!timed) return 10 + i * step;
+    const at = timelineAt?.[i];
+    if (at !== null && at !== undefined) {
+      lastStart = Math.max(lastStart, Math.round(at * fps));
+      return lastStart;
+    }
+    lastStart = lastStart === 0 ? 10 : lastStart + fillGap;
+    return lastStart;
+  });
 
   /*
    * 时间线卡不必延后：节点从第 10 帧起就逐个点亮，板子一开始就有内容，
@@ -111,7 +134,8 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
         />
 
         {list.map((item, i) => {
-          const appear = springIn(frame, fps, 10 + i * step);
+          const start = startFrames[i] ?? 10 + i * step;
+          const appear = springIn(frame, fps, start);
           const active = appear > 0.02;
           // 圆点额外做一次「点亮」放大，强化事件发生的瞬间
           const dotScale = 0.7 + appear * 0.3;

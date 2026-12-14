@@ -13,6 +13,7 @@ import {
   parseBarValue,
   resolveBeats,
   resolveQuote,
+  timelineTimes,
   unitOf,
   type DraftInfoCard,
 } from "./cards.js";
@@ -53,6 +54,30 @@ test("对比卡主角一开始就在讲时停在段首", () => {
   const spec = draftInfoToSpec(compareDraft, ACCENT, 45.8, 1);
   assert.ok(spec);
   assert.equal(cardStartSec(spec, [{ text: "贝森特立刻改口。", start: 0 }], 45.8), 0);
+});
+
+test("数据卡等旁白提到大数字再上屏，定位不到才回段首", () => {
+  const spec = draftInfoToSpec(
+    {
+      template: "StatCard",
+      title: "出口数据",
+      stat: { value: "1030.3万辆", quote: "今年一到十一月，中国汽车出口一千零三十点三万辆" },
+    },
+    ACCENT,
+    30,
+    1,
+    undefined,
+    "今年一到十一月，中国汽车出口一千零三十点三万辆，同比增长百分之六十二点四。",
+  );
+  assert.ok(spec);
+  assert.equal(spec.statQuote, "今年一到十一月，中国汽车出口一千零三十点三万辆");
+
+  const sentences = [
+    { text: "我先说个背景。", start: 0 },
+    { text: "今年一到十一月，中国汽车出口一千零三十点三万辆。", start: 10 },
+  ];
+  assert.equal(cardStartSec(spec, sentences, 30), 10);
+  assert.equal(cardStartSec(spec, [{ text: "别的话。", start: 0 }], 30), 0);
 });
 
 test("白名单之外的信息卡模板一律丢弃", () => {
@@ -688,6 +713,27 @@ test("note 数字撞上柱值但单位不同时不丢", () => {
   assert.equal(spec?.stat?.note, "3 个月前才开出第一家");
 });
 
+test("柱子没写单位时，note 里同数字不算复述", () => {
+  const spec = draftInfoToSpec(
+    {
+      template: "StatCard",
+      stat: {
+        value: "3家",
+        caption: "门店扩张速度",
+        note: "3 个月前才开出第一家",
+        bars: [
+          { label: "门店", value: 3 },
+          { label: "目标", value: 20 },
+        ],
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.equal(spec?.stat?.note, "3 个月前才开出第一家");
+});
+
 test("只有一根柱子就不画，单条满格横杠没有信息量", () => {
   const spec = draftInfoToSpec(
     {
@@ -1079,6 +1125,39 @@ test("对不上的片段返回 null，不猜时间", () => {
   assert.equal(resolveQuote("总", SENTENCES), null);
 });
 
+test("同一句里的两个片段按字符位置错开，不挤在句子起点", () => {
+  const timed = [
+    { text: "二零二九年前中资持股上限两成，二零三零年起收成一成五。", start: 35.23, duration: 4.97 },
+    { text: "结果奔驰差点没进来。", start: 43.19, duration: 1.49 },
+  ];
+  const first = resolveQuote("二零二九年前", timed);
+  const second = resolveQuote("二零三零年起", timed);
+  assert.equal(first, 35.23);
+  assert.ok(second !== null && second > 35.23 && second < 40.2);
+  // 后一句里不在句首的片段同样按位置错开
+  const late = resolveQuote("奔驰差点", timed);
+  assert.ok(late !== null && late > 43.19 && late < 44.68);
+});
+
+test("时间线节点按 quote 得到各自时刻，对不上的节点保留 null", () => {
+  const timed = [{ text: "二零二九年前中资持股上限两成，二零三零年起收成一成五。", start: 35.23, duration: 4.97 }];
+  const at = timelineTimes(
+    [
+      { time: "2029年前", text: "上限两成", quote: "二零二九年前" },
+      { time: "2030年起", text: "收成一成五", quote: "二零三零年起" },
+      { time: "当下", text: "北汽吉利卡线", quote: "这句台词里没有" },
+    ],
+    timed,
+  );
+  assert.ok(at);
+  assert.equal(at[0], 35.23);
+  const first = at[0];
+  const second = at[1];
+  assert.ok(first !== null && first !== undefined && second !== null && second !== undefined);
+  assert.ok(second > first);
+  assert.equal(at[2], null);
+});
+
 test("要点按时间排序，对不上的丢掉", () => {
   const beats = [
     { text: "股价也在亏", quote: "手里的股票也在跟着亏钱" },
@@ -1196,6 +1275,21 @@ test("卡面文案变了，指纹就要变（否则改了没反应）", () => {
   const changed = draftInfoToSpec({ ...compareDraft, left: { name: "贝森特", stance: "装作没听见" } }, ACCENT, 5, 2)!;
   const fp = (spec: typeof base) => cardFingerprint(spec, 1080, 1920, 24);
   assert.notEqual(fp(base), fp(changed));
+});
+
+test("数据卡的上屏出处进指纹，换了定位台词就要重渲图层", () => {
+  const spec = draftInfoToSpec(
+    { template: "StatCard", title: "出口数据", stat: { value: "1030.3万辆", quote: "今年一到十一月" } },
+    ACCENT,
+    5,
+    1,
+    undefined,
+    "今年一到十一月，中国汽车出口一千零三十点三万辆。",
+  )!;
+  assert.notEqual(
+    cardFingerprint(spec, 1080, 1920, 24),
+    cardFingerprint({ ...spec, statQuote: "同比增长百分之六十二点四" }, 1080, 1920, 24),
+  );
 });
 
 // ——— 对比卡两栏的出现时序 ———
@@ -1374,6 +1468,28 @@ test("时间线节点指不回原句的被剔除，剩不到两条整张丢弃",
     ground,
   );
   assert.equal(two?.timeline?.length, 2);
+});
+
+test("时间线节点保留 quote，合成阶段才能按台词点亮", () => {
+  const ground = "二零二九年前中资持股上限两成，二零三零年起收成一成五。结果奔驰差点没进来。";
+  const spec = draftInfoToSpec(
+    {
+      template: "TimelineCard",
+      title: "中资持股禁令时间线",
+      timeline: [
+        { time: "2029年前", text: "上限两成", quote: "二零二九年前中资持股上限两成" },
+        { time: "2030年起", text: "收成一成五", quote: "二零三零年起收成一成五" },
+      ],
+    },
+    ACCENT,
+    5,
+    2,
+    [],
+    ground,
+  );
+  assert.ok(spec?.timeline);
+  assert.equal(spec.timeline[0]?.quote, "二零二九年前中资持股上限两成");
+  assert.equal(spec.timeline[1]?.quote, "二零三零年起收成一成五");
 });
 
 test("人物卡没有能对上原句的判断，整张不出", () => {

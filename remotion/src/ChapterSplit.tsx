@@ -1,4 +1,4 @@
-import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
 import { wrapTitle } from "./text";
 import type { ChapterCardProps } from "./ChapterCard";
 
@@ -7,11 +7,12 @@ const FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-
 /** 章节：左右分栏 */
 export const ChapterSplit: React.FC<ChapterCardProps> = ({ title, index, total, label, accent = "#ff5a3c" }) => {
   const frame = useCurrentFrame();
-  const { fps, width, height, durationInFrames } = useVideoConfig();
+  const { width, height, durationInFrames } = useVideoConfig();
 
-  const leftIn = spring({ frame, fps, config: { damping: 200, stiffness: 110 }, durationInFrames: 24 });
-  const rightIn = spring({ frame: frame - 6, fps, config: { damping: 200, stiffness: 110 }, durationInFrames: 24 });
-
+  /*
+   * 与 ChapterCard 同理：转场已经负责入场，卡内首帧就上全内容。
+   * 左右分栏不靠滑入动画，短卡才读得到标题。
+   */
   const number = String(index).padStart(2, "0");
   const fontSize = Math.round(width * 0.085);
   const lines = wrapTitle(title, Math.max(5, Math.floor((width * 0.52) / (fontSize * 1.02))));
@@ -37,8 +38,6 @@ export const ChapterSplit: React.FC<ChapterCardProps> = ({ title, index, total, 
             alignItems: "center",
             justifyContent: "center",
             gap: Math.round(width * 0.03),
-            opacity: leftIn,
-            transform: `translateX(${(1 - leftIn) * -Math.round(width * 0.12)}px)`,
           }}
         >
           <div
@@ -77,8 +76,6 @@ export const ChapterSplit: React.FC<ChapterCardProps> = ({ title, index, total, 
             justifyContent: "center",
             paddingRight: Math.round(width * 0.08),
             gap: Math.round(width * 0.032),
-            opacity: rightIn,
-            transform: `translateX(${(1 - rightIn) * Math.round(width * 0.1)}px)`,
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: Math.round(width * 0.014) }}>
