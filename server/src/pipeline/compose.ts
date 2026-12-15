@@ -25,10 +25,20 @@ import {
   renderQuote,
   renderSubtitleLayer,
 } from "../services/remotion.js";
-import { ensureCardLayer, ensureCardVideo, fillChapterNumbers, normalizeCard } from "./cards.js";
+import {
+  attachIntroBackdrop,
+  dialogueText,
+  ensureCardLayer,
+  ensureCardVideo,
+  fillChapterNumbers,
+  introSubtitle,
+  normalizeCard,
+  softenGrowthClaim,
+  transcriptText,
+} from "./cards.js";
 import { transcriptFingerprint } from "./tts.js";
 import { probeVideo } from "../services/probe.js";
-import { buildAss, charsPerLine, layoutCueText, type SubtitleCue } from "../services/subtitle.js";
+import { buildAss, charsPerLine, layoutCueText, splitLongCue, type SubtitleCue } from "../services/subtitle.js";
 import type {
   AudioManifest,
   CardManifest,
@@ -97,12 +107,25 @@ interface RenderOptions {
   videoFadeOut: number;
 }
 
+/** 叠信息层时给素材的补偿提亮，抵消信息层自身的压暗 */
+const DARK_CLIP_LIFT = 0.06;
+
 /** 画面观感参数，改动会写进片段签名 */
 interface LookOptions {
   /** 0 = 不做运镜 */
   motion: number;
   /** 0 = 不调色 */
   grade: number;
+}
+
+/**
+ * 有片头卡时不做开场黑场淡入。
+ *
+ * 片头卡本身就是封面，`fade=t=in` 会让平台抓到的首帧变成纯黑；
+ * 片尾淡出不受影响。
+ */
+export function applyCoverFadeIn(render: RenderOptions, hasIntro: boolean): RenderOptions {
+  return hasIntro ? { ...render, videoFadeIn: 0 } : render;
 }
 
 /** 任务参数 > 配置项 > 内置默认 */
@@ -187,6 +210,12 @@ function motionChain(
   }
 }
 
+/** 在素材链末尾补一段提亮，供叠信息层时抵消压暗 */
+function liftDark(chain: string[], brightness: number): string[] {
+  if (brightness <= 0) return chain;
+  return [...chain, `eq=brightness=${brightness.toFixed(3)}:gamma=0.95`];
+}
+
 /** 统一调色：把不同来源的库存素材拉到同一套观感上 */
 function gradeChain(level: number): string[] {
   if (level <= 0) return [];
@@ -246,6 +275,8 @@ interface Sentence {
   file: string;
   text: string;
   start: number;
+  /** TTS 这一句的时长；信息卡按 quote 做句内插值用 */
+  duration: number;
 }
 
 interface ParagraphPlan {
@@ -304,7 +335,7 @@ export function planParagraphs(transcript: Transcript, audio: AudioManifest, o: 
         }
 
         const start = cursor;
-        sentences.push({ file: info.file, text: info.text, start });
+        sentences.push({ file: info.file, text: info.text, start, duration: info.duration });
         cues.push({ text: info.text, start, end: start + info.duration, style: "Subtitle" });
         cursor = start + info.duration;
       }
@@ -572,7 +603,10 @@ async function renderParagraph(
   const sigFile = path.join(clipsDir, `${plan.index}.mp4${CLIP_SIG_SUFFIX}`);
   const signature = clipSignature(plan, materialPaths, width, height, fps, lookKey(effective, seed));
   // 叠了信息层的片段，签名还要带上图层：换了卡片内容必须重渲
-  const fullSignature = overlayLayer ? `${signature}|layer:${path.basename(overlayLayer)}` : signature;
+  // liftv2：带 lift 的初版因返回值被丢弃实际没提亮，旧缓存要作废重渲一次
+  const fullSignature = overlayLayer
+    ? `${signature}|layer:${path.basename(overlayLayer)}|liftv2:${DARK_CLIP_LIFT}`
+    : signature;
 
   if (fs.existsSync(clipFile) && fs.statSync(clipFile).size > 0) {
     let cached = "";
@@ -604,12 +638,14 @@ async function renderParagraph(
   // 运镜需要推近余量：先放大到 1.15 倍再缩回目标尺寸，避免推近时露出边缘
   const scaledWidth = effective.motion > 0 ? Math.round((width * MOTION_PAD) / 2) * 2 : width;
   const scaledHeight = effective.motion > 0 ? Math.round((height * MOTION_PAD) / 2) * 2 : height;
-  const baseChain = [
+  // 信息层的压暗会叠在素材上：素材偏暗时先提亮，否则整段几乎变黑屏
+  let baseChain = [
     `scale=${scaledWidth}:${scaledHeight}:force_original_aspect_ratio=increase:flags=lanczos`,
     `crop=${scaledWidth}:${scaledHeight}`,
     "setsar=1",
     `fps=${fps}`,
   ];
+  if (overlayLayer) baseChain = liftDark(baseChain, DARK_CLIP_LIFT);
 
   // 运镜与调色作用于整段（拼接之后），保证跨镜头连续
   const postChain: string[] = [];
@@ -902,7 +938,7 @@ async function mergeWithTransitions(options: MergeOptions): Promise<void> {
 
   if (mixLabels.length > 1) {
     filters.push(
-      `${mixLabels.map((label) => `[${label}]`).join("")}amix=inputs=${mixLabels.length}:duration=first:normalize=0[aout]`,
+      `${mixLabels.map((label) => `[${label}]`).join("")}amix=inputs=${mixLabels.length}:duration=first:normalize=0,alimiter=limit=0.95:level=disabled[aout]`,
     );
     audioLabel = "aout";
   }
@@ -979,7 +1015,7 @@ async function mergeByConcat(options: MergeOptions): Promise<void> {
   let audioMap = "0:a";
   if (audioMix.length > 1) {
     filters.push(
-      `${audioMix.map((label) => `[${label}]`).join("")}amix=inputs=${audioMix.length}:duration=first:normalize=0[a]`,
+      `${audioMix.map((label) => `[${label}]`).join("")}amix=inputs=${audioMix.length}:duration=first:normalize=0,alimiter=limit=0.95:level=disabled[a]`,
     );
     audioMap = "[a]";
   }
@@ -1012,7 +1048,7 @@ function outputStamp(output: string): string {
  * 信息卡在指纹里的表示：只收「决定画面」的字段。
  *
  * 排除三类：
- *   bgImage / videoPath / stillPath —— 渲染产物与底图，不是输入。
+ *   bgImage / bgSource / videoPath / stillPath —— 渲染产物与底图，不是输入。
  *   bgImage 是 200KB+ 的 data URI；两个路径带工作区绝对路径，
  *   换工作区（另存、迁移）就会让指纹变，画面其实一模一样。
  * 真正代表画面的是 fingerprint（参数指纹），它已经在这里面。
@@ -1020,7 +1056,7 @@ function outputStamp(output: string): string {
  */
 export function infoCardKey(spec: CardSpec | undefined): string {
   if (!spec) return "";
-  const derived = new Set(["bgImage", "videoPath", "stillPath"]);
+  const derived = new Set(["bgImage", "bgSource", "videoPath", "stillPath"]);
   const entries = Object.entries(spec)
     .filter(([key]) => !derived.has(key))
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
@@ -1077,6 +1113,10 @@ export function composeFingerprint(
       titleDuration: numberOrZero(cfg.TITLE_DURATION, 0),
       motion: Math.min(MAX_MOTION_LEVEL, numberOrZero(cfg.CAMERA_MOTION, 0)),
       grade: Math.min(MAX_MOTION_LEVEL, numberOrZero(cfg.COLOR_GRADE, 0)),
+      // 信息层上屏时机：Lv5 把 CompareCard 延到左栏主角第一次被提到
+      infoLayer: 2,
+      // 首帧封面规则：有片头时不走 fade-in、片头第 0 帧就带标题
+      cover: 1,
       // 种子决定运镜方向与转场顺序，换了必须重合成
       variationSeed: variationSeed(cfg, transcript),
       bgm: options.bgmEnabled ?? bool(cfg.BGM_ENABLED, true),
@@ -1118,6 +1158,12 @@ export function isComposedOutput(output: string, fingerprint?: string): boolean 
   }
 }
 
+/** 一段台词拼成纯文本：标题里的增长表述要和原文对账 */
+function paragraphBody(transcript: Transcript, paragraph: number): string {
+  const para = transcript.paragraphs[paragraph - 1];
+  return (para?.dialogues ?? []).map(dialogueText).join(" ");
+}
+
 /** 分段渲染 → 合并 → 混入 BGM */
 export async function runComposeStage(
   ctx: TaskContext,
@@ -1134,7 +1180,26 @@ export async function runComposeStage(
   // 重算信息卡指纹，让渲染器修复后的旧缓存失效
   for (const item of material.items) {
     if (item.infoCard) {
+      // 旧卡标题里的翻倍表述也按原文降级，重渲时一并纠正
+      item.infoCard.title = softenGrowthClaim(item.infoCard.title, paragraphBody(transcript, item.paragraph));
       item.infoCard = normalizeCard(item.infoCard, cfg, ctx.options.width, ctx.options.height, fps);
+    }
+  }
+  if (cards) {
+    for (const spec of cards.items) {
+      if (spec.kind === "intro") {
+        // 片头标题也要按整篇台词校验「翻倍」，否则封面仍可能夸大数字
+        spec.title = softenGrowthClaim(spec.title, transcriptText(transcript));
+        // 旧清单没有副标题：补一条并让指纹跟着变，片头才会按新封面重渲
+        if (!spec.subtitle) spec.subtitle = introSubtitle(transcript, spec.title);
+        // 封面底图要在算成片指纹之前定下来，否则换了素材指纹对不上会反复重渲
+        await attachIntroBackdrop(spec, material, ctx.options.width, ctx.options.height, fps);
+      }
+      if (spec.kind === "chapter" && spec.paragraph) {
+        spec.title = softenGrowthClaim(spec.title, paragraphBody(transcript, spec.paragraph));
+      }
+      // 渲染规则变了（CARD_RENDER_VERSION）也要重算，否则旧任务会一直复用旧卡片视频
+      Object.assign(spec, normalizeCard(spec, cfg, ctx.options.width, ctx.options.height, fps));
     }
   }
   // 旧清单没有章节序号，合成前补齐，否则会退回「段号当序号」的老编号
@@ -1220,7 +1285,8 @@ export async function runComposeStage(
   } else {
     // 没开版式阶段时片头时长直接决定是否渲染，失败保留字幕标题
     if (titleDuration > 0) {
-      const introFile = path.join(ctx.workspace, "intro.mp4");
+      // v2：片头改为首帧即封面，旧的 intro.mp4 不能复用
+      const introFile = path.join(ctx.workspace, "intro-v2.mp4");
       if (fs.existsSync(introFile) && fs.statSync(introFile).size > 0) {
         introClip = introFile;
         ctx.log(logText("reuseRemotionIntro"));
@@ -1351,7 +1417,11 @@ export async function runComposeStage(
        * 信息层要跟着旁白逐条上屏：把本段的分句时间交给它，
        * 卡片上的要点各自算出「第几秒出现」。分句时间本来就为字幕算过，直接用。
        */
-      const sentences = plan.sentences.map((sentence) => ({ text: sentence.text, start: sentence.start }));
+      const sentences = plan.sentences.map((sentence) => ({
+        text: sentence.text,
+        start: sentence.start,
+        duration: sentence.duration,
+      }));
 
       if (hasMaterial) {
         // 叠层：素材当底，信息层透明覆盖
@@ -1510,16 +1580,19 @@ export async function runComposeStage(
     });
     if (merged.length === 0) return null;
 
+    // 太长的字幕先切成多条：一条折出四五行会压住信息板
+    const cues = merged.flatMap((cue) => splitLongCue(cue, style.maxChars));
+
     if (wantRemotion) {
       // 折行交给后端算，两条路径的断行结果才会逐字一致
-      const cues = merged.map((cue) => ({
+      const remotionCues = cues.map((cue) => ({
         lines: layoutCueText(cue.text, style).split("\\N"),
         start: cue.start,
         end: cue.end,
         style: cue.style,
       }));
       const ok = await renderSubtitleLayer({
-        cues,
+        cues: remotionCues,
         fps,
         durationSec: totalDurationMs / 1000,
         output: layerFile,
@@ -1530,11 +1603,14 @@ export async function runComposeStage(
       ctx.log(logText("remotionSubtitleUnavailable", { reason: lastRenderErrorMessage() }), "warn");
     }
 
-    fs.writeFileSync(subsFile, buildAss(merged, style), "utf-8");
+    fs.writeFileSync(subsFile, buildAss(cues, style), "utf-8");
     return { file: "subs/all.ass", kind: "ass" };
   };
 
-  const render = renderOptions(cfg, ctx.options);
+  const render = applyCoverFadeIn(renderOptions(cfg, ctx.options), Boolean(introClip));
+  if (introClip && numberOrZero(cfg.VIDEO_FADE_IN, 0) > 0) {
+    ctx.log(logText("introFadeSkipped"));
+  }
   const withTransitions = clips.length >= 2 && withTransition;
 
   const musicRef = (ctx.options.bgmFile ?? "").trim();

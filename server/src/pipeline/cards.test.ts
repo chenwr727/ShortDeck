@@ -2,7 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { DEFAULTS, type AppConfig } from "../config.js";
 import type { Transcript } from "../types.js";
-import { buildCards, cardDefaults, cardPlan, cardPrefsSignature, MAX_CHAPTER_CARDS } from "./cards.js";
+import {
+  buildCards,
+  cardDefaults,
+  cardFingerprint,
+  cardPlan,
+  cardPrefsSignature,
+  introSubtitle,
+  softenGrowthClaim,
+  MAX_CHAPTER_CARDS,
+} from "./cards.js";
 
 const cfg = (patch: Record<string, string>): AppConfig => patch as unknown as AppConfig;
 
@@ -21,6 +30,51 @@ test("补建只产出请求的类型，时长用传入的绝对秒数", () => {
   assert.equal(items[0]?.kind, "intro");
   assert.equal(items[0]?.durationSec, 1.5);
   assert.equal(items[0]?.title, "测试标题");
+  // 片头标题与视频标题重复时，副标题退回首句短句
+  assert.equal(items[0]?.subtitle, "第 1 段首句");
+});
+
+test("片头副标题用视频标题补足钩子，标题重复时退回首句", () => {
+  const transcript = {
+    title: "同一只鸡，两个柜台",
+    paragraphs: [
+      {
+        description: "开场",
+        dialogues: [{ speaker: "甲", contents: ["上个月我在大润发，熟食档口排了十几个人。"], contentsTts: [] }],
+      },
+    ],
+  } as unknown as Transcript;
+
+  assert.equal(introSubtitle(transcript, "鸡没动钱变了"), "同一只鸡，两个柜台");
+  assert.equal(introSubtitle(transcript, "同一只鸡，两个柜台"), "上个月我在大润发");
+});
+
+test("标题里的翻倍表述和原文数据不一致时降级", () => {
+  // 62.4% 不是翻倍，卡面不能写翻倍/翻番
+  assert.equal(softenGrowthClaim("出口翻倍打脸", "同比增长62.4%"), "出口大增打脸");
+  assert.equal(softenGrowthClaim("汽车出口翻番", "同比增长62.4%"), "汽车出口大增");
+  // 原文确实支持翻倍时保留
+  assert.equal(softenGrowthClaim("销量翻倍", "同比增长120%"), "销量翻倍");
+  assert.equal(softenGrowthClaim("销量翻番", "原文就说销量翻番"), "销量翻番");
+  // 没有增长表述的标题不动
+  assert.equal(softenGrowthClaim("汽车出口", "同比增长62.4%"), "汽车出口");
+});
+
+test("片头副标题进卡片指纹，改副标题必须重渲", () => {
+  const base = {
+    id: "intro",
+    kind: "intro" as const,
+    compositionId: "TitleHero" as const,
+    title: "鸡没动钱变了",
+    subtitle: "同一只鸡，两个柜台",
+    label: "",
+    accent: "#ff5a3c",
+    durationSec: 2,
+  };
+  assert.notEqual(
+    cardFingerprint(base, 1080, 1920, 24),
+    cardFingerprint({ ...base, subtitle: "换一个副标题" }, 1080, 1920, 24),
+  );
 });
 
 test("补建章节卡从第 2 段开始，不出第 1 段", () => {

@@ -55,12 +55,12 @@ desktop/     Electron shell: window and custom menu, backend launcher, settings 
 server/      Fastify backend
              src/pipeline/  fetch & draft / split / TTS / footage / cards / composition
              src/services/  LLM, TTS (edge / cosyvoice / seed), footage sites, ffmpeg, subtitles, Remotion, SFX
-             src/task/      task state machine and orchestration (three checkpoints, cards optional)
+             src/task/      task state machine and orchestration (script + footage/card checkpoints)
              src/card-templates.ts  card template catalog (intro / chapter / outro / fallback quote card)
              assets/prompts/  built-in prompt templates, overridable via prompts/ under the data directory
              data/          runtime artifacts: workspaces/, cache/, out/ (not committed)
 web/         React + Vite frontend, served by the backend in packaged builds
-remotion/    Optional Remotion project: intro / outro / layout cards (separate dependencies, not bundled)
+remotion/    Optional Remotion project: intro / outro / layout cards (slim release bundles the runtime; standard does not)
 docs/        Detailed docs, Chinese and English
 ```
 

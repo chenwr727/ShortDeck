@@ -1,36 +1,106 @@
-/** 按字符宽度断行，英文单词尽量不切断 */
-function breakLines(text: string, perLine: number): string[] {
-  const tokens = text.match(/[A-Za-z0-9]+|\s+|[^\sA-Za-z0-9]/g) ?? [];
+import { Segment, useDefault } from "segmentit";
+
+/*
+ * 中文没有空格，纯按字数断行会把「厨师」拆成「厨 / 师」。
+ * 用 jieba 词典的纯 JS 实现先分词，再按词装行；Remotion 渲染在 Chrome 里，
+ * 原生 nodejieba 进不来，segmentit 是能在浏览器里跑的 jieba 词典实现。
+ */
+const jieba = useDefault(new Segment());
+
+/** jieba 分词，并把被切开的数字+单位重新粘起来（29块 + 9 → 29块9） */
+function tokensOf(text: string): string[] {
+  const tokens: string[] = [];
+  for (const token of jieba.doSegment(text, { simple: true })) {
+    if (!token) continue;
+    const prev = tokens.at(-1);
+    if (prev && joinsToken(prev, token)) tokens[tokens.length - 1] = prev + token;
+    else tokens.push(token);
+  }
+  return tokens;
+}
+
+/** 单字后缀：断在它前面会把「生鲜区卖」拆成「生鲜 / 区卖」 */
+const SUFFIX = new Set(Array.from("区店市省县镇村街路层楼号期届季"));
+
+/** 两段拼接处是否还是同一个数字或字母数字串（8GB+128GB / 15% / 29块9） */
+function joinsToken(left: string, right: string): boolean {
+  const l = Array.from(left).at(-1) ?? "";
+  const r = Array.from(right)[0] ?? "";
+  if (!l || !r) return false;
+  // 后缀开头的词并回前一个词：生鲜 + 区卖 → 生鲜区卖
+  if (/[一-鿿]/.test(l) && SUFFIX.has(r)) return true;
+  // 字母数字与连接符不拆：8GB + 128GB
+  if (/[A-Za-z0-9]/.test(l) && /[A-Za-z0-9%+./-]/.test(r)) return true;
+  if (/[%+./-]/.test(l) && /[A-Za-z0-9]/.test(r)) return true;
+  if (/[0-9]/.test(l) && (/[0-9]/.test(r) || NUMERIC_UNITS.has(r))) return true;
+  if (NUMERIC_UNITS.has(l) && (/[0-9]/.test(r) || CN_DIGITS.has(r))) return true;
+  if (CN_DIGITS.has(l) && (CN_DIGITS.has(r) || NUMERIC_UNITS.has(r))) return true;
+  return false;
+}
+
+/** 按词装行：每个 token 不拆，放不下就换行；超长 token 只能硬切 */
+function packTokens(tokens: string[], perLine: number): string[] {
   const lines: string[] = [];
   let line = "";
 
   for (const token of tokens) {
-    const next = line + token;
-    if (Array.from(next.trim()).length > perLine && line.trim()) {
-      lines.push(line.trim());
-      line = token.trimStart();
+    if (!token) continue;
+    const chars = Array.from(token);
+    if (chars.length > perLine) {
+      if (line) {
+        lines.push(line);
+        line = "";
+      }
+      for (let i = 0; i < chars.length; i += perLine) lines.push(chars.slice(i, i + perLine).join(""));
+      continue;
+    }
+    if (line && Array.from(line + token).length > perLine) {
+      lines.push(line);
+      line = token;
     } else {
-      line = next;
+      line += token;
     }
   }
-  if (line.trim()) lines.push(line.trim());
+  if (line) lines.push(line);
 
-  return lines.filter(Boolean).slice(0, 5);
+  return balanceTokens(lines.map((l) => l.trim()).filter(Boolean));
 }
 
-/** 标点优先断行：顺着逗号等标点断，每行一个完整小句 */
+/** 末行只剩一两个词时，从上一行末尾挪一个词下来，避免孤字吊尾 */
+function balanceTokens(lines: string[]): string[] {
+  if (lines.length < 2) return lines;
+  const last = lines.at(-1) ?? "";
+  const prev = lines.at(-2) ?? "";
+  const lastWidth = Array.from(last.replace(/[，。、；：！？]/g, "")).length;
+  if (!last || lastWidth >= (Array.from(prev).length + lastWidth) * 0.34) return lines;
+
+  const prevTokens = tokensOf(prev);
+  if (prevTokens.length < 2) return lines;
+  const moved = prevTokens.pop() as string;
+  if (Array.from(moved).length > 4) return lines;
+  lines[lines.length - 2] = prevTokens.join("");
+  lines[lines.length - 1] = moved + last;
+  return lines;
+}
+
+/** 按词断行，英文、数字和中文词都不从中间切 */
+function breakLines(text: string, perLine: number): string[] {
+  return packTokens(tokensOf(text), perLine).slice(0, 5);
+}
+
+/** 标点优先断行：顺着逗号等标点断，每行一个完整小句；小句超宽再按词装 */
 export function wrapPhrase(text: string, perLine: number): string[] {
   const count = (s: string) => Array.from(s).length;
   if (count(text) <= perLine) return [text];
 
-  // 贪婪匹配：一串非标点 + 可选的一个标点，即「半句话」
-  const clauses = text.match(/[^，。、；：！？]+[，。、；：！？]?/g) ?? [text];
+  // 贪婪匹配：一串非标点 + 可选的一个标点，即「半句话」；「·」也当分隔符
+  const clauses = text.match(/[^，。、；：！？·]+[，。、；：！？·]?/g) ?? [text];
   const lines: string[] = [];
   let line = "";
 
   for (const clause of clauses) {
     if (count(clause) > perLine) {
-      // 单个小句超宽时硬断：先摘下尾随标点，均分后挂回行末，各段各自成行
+      // 单个小句超宽时按词装行，尾随标点挂回最后一行
       const tailPunct = /[，。、；：！？]$/.exec(clause)?.[0] ?? "";
       const pure = tailPunct ? clause.slice(0, -tailPunct.length) : clause;
       const pieces = evenSplit(pure, perLine);
@@ -54,114 +124,16 @@ export function wrapPhrase(text: string, perLine: number): string[] {
 
   if (line) lines.push(line);
 
-  // 行数软上限 4 行；超出则整段重新均分，保证不丢字且每行放得下
+  // 行数软上限 4 行；超出就整段按词重排，宁可多一行也不拆词
   if (lines.length <= 4) return lines;
   return evenSplit(lines.join(""), perLine);
 }
 
-/** 把一段超宽文本均分成若干行，最长与最短只差一字 */
+/** 超宽文本按词分行；单个词太长时只能按字硬切 */
 function evenSplit(text: string, perLine: number): string[] {
   const chars = Array.from(text);
-  const rows = Math.ceil(chars.length / perLine);
-  if (rows <= 1) return [text];
-
-  const byWord = splitAtWords(chars, perLine);
-  if (byWord.length <= rows) return byWord;
-
-  // 每行至少几个字，余数摊给前面几行
-  const base = Math.floor(chars.length / rows);
-  const extra = chars.length % rows;
-
-  const out: string[] = [];
-  let cursor = 0;
-  for (let i = 0; i < rows; i++) {
-    const take = base + (i < extra ? 1 : 0);
-    if (take <= 0) continue;
-    out.push(chars.slice(cursor, cursor + take).join(""));
-    cursor += take;
-  }
-  if (cursor < chars.length) out[out.length - 1] += chars.slice(cursor).join("");
-  return out;
-}
-
-/** 按行宽贪心断行，断点避开常见双字词中间 */
-function splitAtWords(chars: string[], perLine: number): string[] {
-  const out: string[] = [];
-  let cursor = 0;
-
-  while (cursor < chars.length) {
-    let end = Math.min(cursor + perLine, chars.length);
-    if (end < chars.length) {
-      // 断点卡在词中间就回收，落到词边界为止
-      for (let guard = 0; guard < perLine && end > cursor + 1 && isWordSplit(chars, end); guard++) {
-        const next = retreatTo(chars, cursor, end);
-        // 整词放不下时保持原断点，避免空行与死循环
-        if (next === end || next <= cursor) break;
-        end = next;
-      }
-    }
-    out.push(chars.slice(cursor, end).join(""));
-    cursor = end;
-  }
-
-  // 末行只有一两字时，从上一行回移，避免孤字吊尾
-  if (out.length >= 2) {
-    const last = out[out.length - 1] ?? "";
-    const prev = out[out.length - 2] ?? "";
-    // 去掉标点后算实际字数，单个标点不算孤立
-    const lastWidth = Array.from(last.replace(/[，。、；：！？]/g, "")).length;
-    const prevChars = Array.from(prev);
-    if (lastWidth <= 1 && prevChars.length > 2) {
-      const moved = prevChars.pop() as string;
-      out[out.length - 2] = prevChars.join("");
-      out[out.length - 1] = moved + last;
-    }
-  }
-
-  return out;
-}
-
-/** 断在英文单词或数字串里时退到其起点，其余情况退一格 */
-function retreatTo(chars: string[], start: number, end: number): number {
-  const left = chars[end - 1] ?? "";
-  const right = chars[end] ?? "";
-  if (/[A-Za-z]/.test(left) && /[A-Za-z]/.test(right)) return backToWordStart(chars, start, end);
-  if (/[0-9]/.test(left) && /[0-9]/.test(right)) return backToNumberStart(chars, start, end);
-  return end - 1;
-}
-
-/** 回退到当前英文单词的起点，退不过行首就保持原断点 */
-function backToWordStart(chars: string[], start: number, end: number): number {
-  let at = end;
-  while (at > start && /[A-Za-z]/.test(chars[at - 1] ?? "")) at -= 1;
-  return at > start ? at : end;
-}
-
-/** 回退到数字串起点；数字在行首放不下时保持原断点 */
-function backToNumberStart(chars: string[], start: number, end: number): number {
-  let at = end;
-  while (at > start && /[0-9]/.test(chars[at - 1] ?? "")) at -= 1;
-  return at > start ? at : end;
-}
-
-/** 断点是否落在词中间：常见双字词、英文单词或数字里 */
-function isWordSplit(chars: string[], end: number): boolean {
-  if (end <= 0 || end >= chars.length) return false;
-  const left = chars[end - 1] ?? "";
-  const right = chars[end] ?? "";
-
-  // 英文单词不拆：断点两侧都是字母就算词中间
-  if (/[A-Za-z]/.test(left) && /[A-Za-z]/.test(right)) return true;
-
-  // 数字不拆：148% 断成 1 / 48% 会让整句读不通
-  if (/[0-9]/.test(left) && /[0-9]/.test(right)) return true;
-  if (/[0-9]/.test(left) && NUMERIC_UNITS.has(right)) return true;
-
-  if (!/[\u4e00-\u9fff]/.test(left) || !/[\u4e00-\u9fff]/.test(right)) return false;
-
-  // 中文数字与量词连写（二十天、三百块）不拆
-  if (CN_DIGITS.has(left) && (CN_DIGITS.has(right) || NUMERIC_UNITS.has(right))) return true;
-  return COMMON_WORDS.has(`${left}${right}`);
+  if (chars.length <= perLine) return [text];
+  return packTokens(tokensOf(text), perLine);
 }
 
 /** 中文数字，与量词连写时视为整体 */
@@ -169,51 +141,6 @@ const CN_DIGITS = new Set(Array.from("零一二三四五六七八九十百千万
 
 /** 紧跟在数字后的单位与量词，和数字绑在一起不拆 */
 const NUMERIC_UNITS = new Set(Array.from("％%万亿千百十元块倍年月日号点分秒米克吨人个只条件次度岁天周号"));
-
-/** 高频双字词，只用于避免在词中间断行 */
-const COMMON_WORDS = new Set([
-  "机器",
-  "买家",
-  "现金",
-  "五年",
-  "二手",
-  "系统",
-  "更新",
-  "输入",
-  "输出",
-  "时间",
-  "价格",
-  "数据",
-  "产品",
-  "功能",
-  "版本",
-  "内存",
-  "屏幕",
-  "电池",
-  "芯片",
-  "相机",
-  "信号",
-  "网络",
-  "服务",
-  "平台",
-  "客户",
-  "公司",
-  "市场",
-  "成本",
-  "收入",
-  "费用",
-  "问题",
-  "答案",
-  "方法",
-  "结果",
-  "原因",
-  "效果",
-  "方向",
-  "选择",
-  "习惯",
-  "经验",
-  "能力",
-]);
 
 /** 按容器宽度断行，行数偏多时按平均字数再断一次并收匀 */
 export function wrapTitle(text: string, perLine: number): string[] {

@@ -375,11 +375,15 @@ export function resultUrl(version?: string): string {
 /**
  * 成片海报：淡入结束后的那一帧。
  *
- * 成片带 fade-in，播放器挂载时直接显示首帧会是黑的，这张图先用上。
+ * 片头本身就是封面；没有片头又开了画面淡入时，这张图让播放器首屏不黑。
  * 版本号同上；接口拿不到图时返回 404，播放器自动退回无 poster。
  */
-export function resultPosterUrl(version?: string): string {
-  return `${BASE}/result/poster${version ? `?v=${encodeURIComponent(version)}` : ""}`;
+export function resultPosterUrl(version?: string, download = false): string {
+  const params = new URLSearchParams();
+  if (version) params.set("v", version);
+  if (download) params.set("download", "1");
+  const query = params.toString();
+  return `${BASE}/result/poster${query ? `?${query}` : ""}`;
 }
 
 /** 配音与素材命中缓存时只重跑合成 */

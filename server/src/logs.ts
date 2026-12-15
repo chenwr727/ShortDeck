@@ -31,6 +31,12 @@ export const LOG_TEXT = {
     en: "Voice-over ready. Open Footage and hit Start matching.",
   },
   materialSource: { zh: "素材来源：{source}", en: "Footage source: {source}" },
+  sourceSkipped: { zh: "素材源 {source} 没配密钥，跳过", en: "No API key for {source}; skipped" },
+  sourceFailed: { zh: "{source} 搜索失败：{reason}", en: "{source} search failed: {reason}" },
+  sourceSupplement: {
+    zh: "候选只有 {n} 个，补充 {source} 源",
+    en: "Only {n} candidates; adding {source}",
+  },
   resolution: { zh: "成片分辨率：{w}×{h}", en: "Output resolution: {w}×{h}" },
   materialStart: { zh: "开始按台词匹配素材…", en: "Matching footage to the lines…" },
   materialReady: { zh: "素材已就绪：{n} 段", en: "Footage ready: {n} sections" },
@@ -124,6 +130,10 @@ export const LOG_TEXT = {
   reuseHtml: { zh: "复用已抓取的正文", en: "Reusing the fetched article" },
   reuseDraft: { zh: "复用已生成的草稿", en: "Reusing the generated draft" },
   writingDraft: { zh: "正在用「{style}」风格撰写草稿…", en: "Drafting in the “{style}” style…" },
+  planningScript: { zh: "先定问题和断面…", en: "Picking the one question and angle…" },
+  planReady: { zh: "主线：{question}", en: "Main line: {question}" },
+  planUnparsable: { zh: "策划结果无法解析，直接写稿", en: "Couldn't parse the plan; writing directly" },
+  planFailed: { zh: "策划失败，直接写稿：{reason}", en: "Planning failed; writing directly: {reason}" },
   rulesMissed: {
     zh: "剧本未达约束：{issue}{more}",
     en: "Script missed the constraints: {issue}{more}",
@@ -138,11 +148,22 @@ export const LOG_TEXT = {
     en: "Still {n} items off after the repair",
   },
   rulesFixed: { zh: "约束已修正", en: "Constraints now satisfied" },
+  retryScript: { zh: "稿子不达标，重新生成一版", en: "Script missed constraints, generating another take" },
+  retryKept: { zh: "重新生成的版本更好，换成这一版", en: "The new take is better, keeping it" },
+  retryDropped: { zh: "重新生成的还不如原稿，保留原稿", en: "The new take is worse, keeping the first" },
+  retryFailed: {
+    zh: "重新生成失败，保留原稿：{reason}",
+    en: "The retry failed; keeping the first take: {reason}",
+  },
   critiqueUnparsable: {
     zh: "审稿结果无法解析，跳过返修",
     en: "Couldn't parse the review, skipping the repair",
   },
   critiqueFailed: { zh: "审稿失败，跳过：{reason}", en: "Review failed, skipping: {reason}" },
+  critiqueMustFix: {
+    zh: "审稿判定必须返修：{issue}",
+    en: "The review requires a repair: {issue}",
+  },
   critiqueScore: {
     zh: "审稿评分 {score} 分（阈值 {threshold}）{first}",
     en: "Review score {score} (threshold {threshold}){first}",
@@ -151,6 +172,10 @@ export const LOG_TEXT = {
   repairWorse: {
     zh: "返修后约束变差，保留原稿",
     en: "The repair made things worse; keeping the original",
+  },
+  repairShrunk: {
+    zh: "返修后篇幅明显缩水，保留原稿",
+    en: "The repair shrank the script noticeably; keeping the original",
   },
   scriptReadyLog: { zh: "剧本已就绪：{title}", en: "Script ready: {title}" },
 
@@ -253,8 +278,8 @@ export const LOG_TEXT = {
     en: "Section {n} has no usable clip; using a design card",
   },
   noExactForSection: {
-    zh: "第 {n} 段没有贴切素材，改用设计卡",
-    en: "Section {n} has no on-topic clip; using a design card",
+    zh: "第 {n} 段没有内容匹配的素材，改用设计卡",
+    en: "Section {n} has no content-matched clip; using a design card",
   },
   loosePick: {
     zh: "第 {n} 段只有 {exact} 个贴切素材，放宽到只蒙对通用词的候选",
@@ -327,6 +352,10 @@ export const LOG_TEXT = {
     zh: "第 {n} 段的主题「{title}」已在别处用过，跳过以免重复",
     en: "The title “{title}” for section {n} is already used elsewhere; skipping it",
   },
+  titleRepeated: {
+    zh: "第 {n} 段的标题「{title}」与前一张重复，这张不带标题",
+    en: "Section {n} repeats the title “{title}”; this card renders without it",
+  },
   infoLayerRenderFailed: {
     zh: "「{title}」信息层渲染失败：{reason}",
     en: "Info layer “{title}” failed to render: {reason}",
@@ -365,6 +394,10 @@ export const LOG_TEXT = {
     en: "Visual boost: motion {motion} · grade {grade}",
   },
   introTitle: { zh: "片头：{title}", en: "Intro: {title}" },
+  introFadeSkipped: {
+    zh: "有片头卡，跳过开场黑场淡入，首帧直接作封面",
+    en: "Intro card present: skipping the opening fade so the first frame works as the cover",
+  },
   introCardFailed: {
     zh: "片头卡没渲染出来，本次成片不含片头（原因见上一条渲染日志）",
     en: "The intro card didn't render, so this video has no intro (see the render log above)",
@@ -428,8 +461,8 @@ export const LOG_TEXT = {
   },
   bgmFailed: { zh: "BGM 生成失败，跳过混音", en: "BGM generation failed; skipping the mix" },
   bgmOff: {
-    zh: "配置里关掉了 BGM，本次只保留配音",
-    en: "BGM is off in the config; keeping the voice-over only",
+    zh: "配置里关掉了 BGM，本次不混入背景音乐",
+    en: "BGM is off in the config; skipping background music this run",
   },
   sfxFailed: {
     zh: "音效生成失败，本次不加音效",

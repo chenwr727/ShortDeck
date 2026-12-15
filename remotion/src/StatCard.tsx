@@ -1,5 +1,6 @@
 import { AbsoluteFill, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
 import { BeatList, CardBackdrop, OverlayPlate, plateStartFrame, riseIn, snapPx, springIn, type Beat } from "./card-kit";
+import { wrapPhrase } from "./text";
 
 /** 数据卡：放大的主数字配柱状对比 */
 export type StatBar = {
@@ -33,6 +34,8 @@ export type StatCardProps = {
   variant?: StatVariant;
   /** 只输出透明的信息层，不含背景，给 ffmpeg overlay 用 */
   transparent?: boolean;
+  /** 透明层：整张卡在段内第几秒出现（由后端按数字出现的台词算） */
+  startSec?: number;
   width: number;
   height: number;
   fps: number;
@@ -55,6 +58,7 @@ export const StatCard: React.FC<StatCardProps> = ({
   bgImage,
   variant = "stack",
   transparent = false,
+  startSec = 0,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -70,7 +74,13 @@ export const StatCard: React.FC<StatCardProps> = ({
    * 板子跟着内容出现：叠加形态下有要点就从第一条要说的事开始，
    * 其余元素相对板子入场错开。
    */
-  const startFrame = overlay && beats && beats.length > 0 ? plateStartFrame(fps, ...beats.map((b) => b.at)) : 0;
+  const beatStart = overlay && beats && beats.length > 0 ? plateStartFrame(fps, ...beats.map((b) => b.at)) : 0;
+  /*
+   * 后端定位到主数字被念出的时刻；透明层要等那一刻再整卡上屏。
+   * 有 startSec 时板子只等主数字，不能再去等第一条要点 —— 要点是
+   * 绝对时间，等它会把整张卡拖到第一句要点才出现。
+   */
+  const startFrame = overlay ? (startSec > 0 ? Math.round(startSec * fps) : beatStart) : 0;
   const captionIn = springIn(frame, fps, startFrame);
   const valueIn = springIn(frame, fps, startFrame + 4);
   const noteIn = springIn(frame, fps, startFrame + 12);
@@ -92,7 +102,24 @@ export const StatCard: React.FC<StatCardProps> = ({
   // 0.86 给两侧留余量，汉字撑满整行会挤得没有呼吸
   const valueRoom = (split ? Math.round(width * 0.44) : plateInner) * 0.86;
   const fitByWidth = valueWidthUnits > 0 ? valueRoom / (valueWidthUnits * rawSize) : 1;
-  const valueSize = Math.round(rawSize * Math.min(1, Math.max(0.34, fitByWidth)));
+  /*
+   * 比例值（「五分之一」「三分之一」）不是数量，按整行大字铺满会喧宾夺主，
+   * 旁边的说明反而被挤到板子下部。这类值收到七成字号，读起来才像一句判断。
+   * 「百分之二十」是百分比不是分数，仍然按大数字排。
+   */
+  const isRatio = /^(?!百分之)[零一二三四五六七八九十百千万几]+分之[零一二三四五六七八九十百千万几]+$/.test(
+    value.trim(),
+  );
+  const ratioScale = isRatio ? 0.7 : 1;
+  const valueSize = Math.round(rawSize * ratioScale * Math.min(1, Math.max(0.34, fitByWidth)));
+
+  /*
+   * 说明按标点断行。split 时左栏只有 44% 宽，CSS 按字符硬折会留下
+   * 「房租、人工、客流都不 / 一样」这种孤字；按小句断成两行更整齐。
+   */
+  const noteSize = Math.round(width * (overlay ? 0.036 : 0.042));
+  const noteRoom = split ? Math.round(width * 0.44) : overlay ? width - pad * 3 : width - pad * 2;
+  const noteLines = note ? wrapPhrase(note, Math.max(6, Math.floor(noteRoom / (noteSize * 1.0)))) : [];
 
   /* 左半：主数字与说明；split 时与柱状并排，stack 时上下排列 */
   const headBlock = (
@@ -145,12 +172,15 @@ export const StatCard: React.FC<StatCardProps> = ({
           style={{
             marginTop: Math.round(width * (beats && beats.length > 0 ? 0.022 : overlay ? 0.03 : 0.045)),
             color: "rgba(245,247,255,0.82)",
-            fontSize: Math.round(width * (overlay ? 0.036 : 0.042)),
+            fontSize: noteSize,
             lineHeight: 1.45,
+            whiteSpace: "nowrap",
             ...riseIn(noteIn, 12),
           }}
         >
-          {note}
+          {noteLines.map((line, i) => (
+            <div key={i}>{line}</div>
+          ))}
         </div>
       ) : null}
     </>
@@ -188,7 +218,14 @@ export const StatCard: React.FC<StatCardProps> = ({
                   transform: `translateY(${snapPx((1 - grow) * 8)}px)`,
                 }}
               >
-                <span style={{ color: "rgba(245,247,255,0.75)", fontSize: Math.round(width * 0.033) }}>
+                <span
+                  style={{
+                    color: "rgba(245,247,255,0.75)",
+                    // split 时右栏更窄，字号收小并禁止字符级硬折，避免「…扒 / 鸡」
+                    fontSize: Math.round(width * (split ? 0.03 : 0.033)),
+                    whiteSpace: "nowrap",
+                  }}
+                >
                   {bar.label}
                 </span>
                 <span
@@ -291,7 +328,7 @@ export const StatCard: React.FC<StatCardProps> = ({
         </>
       )}
       {/* 叠加形态下角标由 OverlayPlate 一起排，这里只管纯设计卡 */}
-      {overlay ? null : (
+      {overlay || !label ? null : (
         <div
           style={{
             position: "absolute",

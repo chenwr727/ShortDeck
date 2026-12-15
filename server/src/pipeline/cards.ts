@@ -24,16 +24,20 @@ import { stageText, UNKNOWN_REASON } from "../errors.js";
 import { logText } from "../logs.js";
 
 const DEFAULT_LABEL: Record<CardKind, string> = {
-  intro: "AI 摘要",
+  // 片头标题已经够明确，不再加「AI 摘要」这类类型标签
+  intro: "",
   chapter: "PART",
   // 与默认标题「关注我，下期见」错开，避免一屏重复
   outro: "THE END",
   quote: "观点",
-  info: "详解",
+  // 信息卡自己已经说明画的是什么，不再统一标「详解」
+  info: "",
 };
 
 const MAX_TITLE = 14;
 const MAX_CHAPTER = 12;
+/** 片头副标题：一行能读完，1080 宽下大约 16 个字 */
+const MAX_INTRO_SUBTITLE = 16;
 
 interface CardPlan {
   introSec: number;
@@ -145,35 +149,109 @@ function manualAccent(prefs: CardPrefs | null | undefined, palette: string[]): s
   return palette.find((color) => color.toLowerCase() === raw) ?? null;
 }
 
+/** 显示宽度：半角按半个汉字折算，避免「Anthropic」被当成九个字 */
+function widthOf(text: string): number {
+  let width = 0;
+  for (const char of text) width += char.charCodeAt(0) <= 0x7f ? 0.5 : 1;
+  return width;
+}
+
+/** 按显示宽度切到上限以内，返回切出的字符数组 */
+function sliceByWidth(chars: string[], max: number): string[] {
+  const out: string[] = [];
+  let width = 0;
+  for (const char of chars) {
+    const next = width + (char.charCodeAt(0) <= 0x7f ? 0.5 : 1);
+    if (next > max) break;
+    out.push(char);
+    width = next;
+  }
+  return out;
+}
+
 /** 清理并限长文案，优先断在标点：强断点留 25%，弱断点留 45%，否则硬切 */
-export function cleanCardText(value: unknown, max: number): string {
+export function cleanCardText(
+  value: unknown,
+  max: number,
+  /** 词边界截断时是否补省略号；人物姓名不需要，补了反而像名字没说完 */
+  options: { ellipsisOnWordBreak?: boolean } = {},
+): string {
   const text = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
   if (!text) return "";
 
   const chars = Array.from(text);
-  if (chars.length <= max) return stripTailPunct(text);
+  if (widthOf(text) <= max) return stripTailPunct(text);
 
-  const cut = chars.slice(0, max);
+  const cut = sliceByWidth(chars, max);
   const strong = /[。.！!？?；;：:…—]/;
   const weak = /[，,、]/;
 
   // 强断点允许更早断，弱断点要求断得更晚一些
-  for (let i = cut.length - 1; i >= Math.max(3, Math.floor(max * 0.25)); i--) {
+  for (let i = cut.length - 1; i >= Math.max(3, Math.floor(cut.length * 0.25)); i--) {
     if (strong.test(cut[i] as string)) return stripTailPunct(cut.slice(0, i + 1).join(""));
   }
   // 再找弱断点：要求断到上限的 45%
-  for (let i = cut.length - 1; i >= Math.max(4, Math.floor(max * 0.45)); i--) {
+  for (let i = cut.length - 1; i >= Math.max(4, Math.floor(cut.length * 0.45)); i--) {
     if (weak.test(cut[i] as string)) return stripTailPunct(cut.slice(0, i + 1).join(""));
   }
 
-  // 没有标点可断：按字数切，并补一个省略号提示下文还有。
-  // 省略号本身占一个字，所以正文只切 max-1，否则结果会超出调用方给的上限。
-  return `${stripTailPunct(cut.slice(0, Math.max(1, max - 1)).join(""))}…`;
+  // 空格同样是断点，拉丁姓名不切在词中间
+  for (let i = cut.length - 1; i >= Math.max(4, Math.floor(cut.length * 0.45)); i--) {
+    if (cut[i] !== " ") continue;
+    const head = cut.slice(0, i);
+    const text = stripTailPunct(head.join(""));
+    if (options.ellipsisOnWordBreak === false) return text;
+    // 省略号也占宽度，正文先让出一格
+    return `${stripTailPunct(sliceByWidth(head, max - 1).join(""))}…`;
+  }
+
+  // 没有断点可依：切到上限内，补省略号提示下文还有
+  return `${stripTailPunct(sliceByWidth(cut, max - 1).join(""))}…`;
 }
 
 function stripTailPunct(text: string): string {
   return text.replace(/[，,。.；;：:！!？?、…\-—]+$/g, "");
 }
+
+/**
+ * 片头副标题：补足片头钩子没说完的信息。
+ *
+ * 视频标题通常是整条片子的总结，和片头钩子刚好互补（「鸡没动钱变了」+
+ * 「同一只鸡，两个柜台」）；两者重复时才退回首句的第一个短句。
+ */
+export function introSubtitle(transcript: Transcript, introTitle = ""): string {
+  const videoTitle = cleanCardText(transcript.title ?? "", MAX_INTRO_SUBTITLE);
+  if (videoTitle && normalizeLine(videoTitle) !== normalizeLine(introTitle)) return videoTitle;
+
+  const first = transcript.paragraphs[0]?.dialogues[0];
+  const text = dialogueText(first ?? {}).trim();
+  const sentence = text.split(/[。！？!?；;\n]/)[0]?.trim() ?? "";
+  const clause = sentence.split(/[，,]/)[0]?.trim() ?? "";
+  // 短句太短承不住信息，退回整句再截断
+  const pick = Array.from(clause).length >= 6 ? clause : sentence;
+  return cleanCardText(pick, MAX_INTRO_SUBTITLE);
+}
+
+/**
+ * 标题里的增长表述要和原文数字一致。
+ *
+ * 模型爱把「同比增长 62.4%」概括成「翻倍/翻番」，卡面看着有冲击力，
+ * 但和旁白里的数字当场打架。原文没有明确翻倍、也没有 ≥100% 的增长时，
+ * 把翻倍类词降成中性的「大增」。
+ */
+export function softenGrowthClaim(title: string, source: string): string {
+  if (!title) return title;
+  if (!/(翻一番|翻一倍|翻倍|翻番|double(?:d|s)?)/i.test(title)) return title;
+
+  const percent = [...source.matchAll(/(\d+(?:\.\d+)?)\s*%/g)].map((m) => Number(m[1]));
+  const supported = /(翻一番|翻一倍|翻倍|翻番|两倍|一倍|double(?:d|s)?)/i.test(source) || percent.some((n) => n >= 100);
+  if (supported) return title;
+
+  return title.replace(/翻一番|翻一倍|翻倍|翻番/g, "大增").replace(/double(?:d|s)?/gi, "surge");
+}
+
+/** 把柱子数值/单位拼进正则前转义 */
+const escapeRe = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** 大数字按「万 / 亿」缩写：100000000 → 1 亿，少于一万原样返回 */
 export function abbreviateNumber(text: string): string {
@@ -362,20 +440,52 @@ function citedBy(quote: string | undefined, ground: string): boolean {
   return needle.length >= 3 && normalizeLine(ground).includes(needle);
 }
 
-/** 合成阶段拿到的分句时间，只用到文案与起点 */
+/** 合成阶段拿到的分句时间；duration 用于把片段插值到句子内部 */
 export interface BeatSentence {
   text: string;
   start: number;
+  /** 这一句 TTS 的时长；老调用方不传时退回句子起点 */
+  duration?: number;
 }
 
-/** 台词片段对齐到分句的起始秒数；对不上返回 null，宁可不出现也不挂错时间 */
+/**
+ * 台词片段对齐到秒数；对不上返回 null，宁可不出现也不挂错时间。
+ *
+ * 分句时间只有整句起点。像「2029 年前…2030 年起…」这种一句里两个节点，
+ * 都返回句子起点会同时点亮；有 duration 时按片段在句中的字符位置插值。
+ * 这是估算，不是字级对齐，但对中文旁白通常够用。
+ */
 export function resolveQuote(quote: string | undefined, sentences: BeatSentence[]): number | null {
   const needle = normalizeLine(quote ?? "");
   if (needle.length < 2) return null;
   for (const sentence of sentences) {
-    if (normalizeLine(sentence.text).includes(needle)) return sentence.start;
+    const hay = normalizeLine(sentence.text);
+    const at = hay.indexOf(needle);
+    if (at < 0) continue;
+    if (at === 0 || !sentence.duration || sentence.duration <= 0) return sentence.start;
+    const ratio = at / Math.max(1, hay.length);
+    return Math.round((sentence.start + sentence.duration * ratio) * 100) / 100;
   }
   return null;
+}
+
+/**
+ * 时间线节点各自的出现秒数，保持节点顺序。
+ *
+ * 未定位到的节点返回 null，组件继续用原来的固定节奏点亮；
+ * 整张卡都没有 quote 时返回 undefined，行为和旧版一致。
+ */
+export function timelineTimes(
+  timeline: CardSpec["timeline"],
+  sentences: BeatSentence[],
+  startSec = 0,
+): (number | null)[] | undefined {
+  if (!timeline || timeline.length === 0) return undefined;
+  const out = timeline.map((item) => {
+    const at = resolveQuote(item.quote, sentences);
+    return at === null ? null : Math.max(0, Math.round((at - startSec) * 100) / 100);
+  });
+  return out.some((at) => at !== null) ? out : undefined;
 }
 
 /** 最后一条要点至少留这么久给人看，否则刚浮上来就换场 */
@@ -420,7 +530,12 @@ export function resolveBeats(
 // v5：v4 的产物是在 clipProps 还没转发 left/right 时渲的，两栏是空的，必须作废
 // v6：数据卡的柱子改为「数值+单位」拼接，旧产物只显示一个孤立单位，必须重渲
 // v7：堆叠对比卡去掉了贴在文字下沿的栏底线（观感是给正文加下划线）
-const CARD_RENDER_VERSION = 7;
+// v8：比例值字号、时间线点亮节奏、卡片板高度与内边距调整，旧产物必须重渲
+// v9：中文断行改用 jieba 分词，旧产物可能把「厨师」这类词拆开
+// v10：片头改为「首帧即封面」——标题第 0 帧可见、素材抽帧做底、新增副标题
+// v11：章节卡也改为第 0 帧完整显示；数据卡按台词提到数字再上屏
+// v12：TimelineCard 节点按台词 quote 点亮，分句内按字符位置插值
+const CARD_RENDER_VERSION = 12;
 
 /** 只算影响画面的字段：参数不变就命中缓存 */
 export function cardFingerprint(spec: CardSpec, width: number, height: number, fps: number): string {
@@ -428,6 +543,9 @@ export function cardFingerprint(spec: CardSpec, width: number, height: number, f
     `r${CARD_RENDER_VERSION}`,
     spec.compositionId,
     spec.title,
+    spec.subtitle ?? "",
+    // 封面底图只影响片头画面；来源变了（换了第一段素材）片头必须重渲
+    spec.kind === "intro" ? (spec.bgSource ?? spec.bgImage ?? "") : "",
     spec.label,
     spec.handle ?? "",
     spec.accent,
@@ -445,6 +563,8 @@ export function cardFingerprint(spec: CardSpec, width: number, height: number, f
       spec.compare ?? null,
       spec.timeline ?? null,
       spec.stat ?? null,
+      // 上屏时刻按这句话定位；换了出处，图层出现的时间就变了
+      spec.statQuote ?? null,
       spec.beats ?? null,
       // 章节卡的序号直接画在画面中央，不参与指纹就会一直命中旧编号
       spec.chapterIndex ?? null,
@@ -467,9 +587,16 @@ export function cardPrefsSignature(prefs?: CardPrefs | null): string {
 
 function normalizeSpec(spec: CardSpec, cfg: AppConfig, width: number, height: number, fps: number): CardSpec {
   const palette = cardAccentPalette(cfg);
+  // 人物卡标题是人名，用姓名上限；再用通用 14 字去收会把长姓名截成半个人
+  const person = spec.compositionId.startsWith("PersonCard");
   const normalized: CardSpec = {
     ...spec,
-    title: cleanCardText(spec.title, spec.kind === "chapter" ? MAX_CHAPTER : MAX_TITLE),
+    title: cleanCardText(
+      spec.title,
+      person ? MAX_PERSON_NAME : spec.kind === "chapter" ? MAX_CHAPTER : MAX_TITLE,
+      person ? { ellipsisOnWordBreak: false } : undefined,
+    ),
+    ...(spec.subtitle ? { subtitle: cleanCardText(spec.subtitle, MAX_INTRO_SUBTITLE) } : {}),
     label: (spec.label ?? "").trim() || DEFAULT_LABEL[spec.kind],
     /*
      * 主色只在色板内挑。
@@ -489,17 +616,21 @@ function normalizeSpec(spec: CardSpec, cfg: AppConfig, width: number, height: nu
 
 interface DraftCard {
   title?: string;
+  /** 片头副标题，只有 intro 用 */
+  subtitle?: string;
   template?: string;
 }
 
 /** 立场文案上限：卡片按栏宽折行，这里只防极端超长 */
 const MAX_STANCE = 24;
-const MAX_NOTE = 18;
+const MAX_NOTE = 22;
 /** 对比卡标题上限，要容得下「A vs B：改口与沉默」这类对照结构 */
 const MAX_COMPARE_TITLE = 20;
 /** 人物身份常带修饰语（「美国总统·幕后头号推手」），18 字不够 */
 const MAX_ROLE = 22;
 const MAX_COMPARE_NAME = 8;
+/** 人物卡姓名要容下拉丁全名（Martin Shkreli 是 15 字），截断就认不出是谁 */
+const MAX_PERSON_NAME = 18;
 const MAX_TIMELINE_NODES = 4;
 const MAX_TIMELINE_TEXT = 16;
 /** 时间标签上限 */
@@ -508,7 +639,7 @@ const MAX_TIMELINE_TIME = 10;
 const STAT_MAX_BARS = 4;
 /** 一页卡最多三条要点：再多就不叫要点，等于把字幕搬到画面上 */
 const MAX_BEATS = 3;
-const MAX_BEAT_TEXT = 12;
+const MAX_BEAT_TEXT = 14;
 /** 定位用的台词片段上限，够长才好对上，太长说明模型在复述整句 */
 const MAX_QUOTE = 24;
 
@@ -588,7 +719,7 @@ export function draftInfoToSpec(
   };
 
   if (baseTemplate === "PersonCard") {
-    const name = cleanCardText(draft.title, MAX_COMPARE_NAME);
+    const name = cleanCardText(draft.title, MAX_PERSON_NAME, { ellipsisOnWordBreak: false });
     if (!name) return null;
     const role = cleanCardText(draft.role, MAX_ROLE);
     // 判断句要能讲完整：截到 14 字会把「…是幕后推手」砍成「…是幕后」。
@@ -658,17 +789,22 @@ export function draftInfoToSpec(
       .map((node) => ({
         time: cleanCardText(node?.time, MAX_TIMELINE_TIME),
         text: cleanCardText(node?.text, MAX_TIMELINE_TEXT),
+        // 合成时按它算这个节点的点亮时刻；校验没过时留空，组件走固定节奏
+        quote: sideQuote(node?.quote),
       }))
       .filter((node) => node.time && node.text)
       // 同时间标签只留首个，避免时间轴读不出先后
       .filter((node) => (seen.has(node.time) ? false : (seen.add(node.time), true)));
     // 少于两个节点就构不成「先后」，退回实拍更有意义
     if (nodes.length < 2) return null;
-    // 标题与首个节点重名时换用次个节点，否则卡面上同一句话出现两次
+    /*
+     * 标题与任一节点重名时换成通用标题。
+     * 之前重名就改用次节点，结果标题又和第二个节点一模一样；
+     * 时间线卡只要一个能概括全卡的标题，节点本身已经在下面。
+     */
     const draftTitle = cleanCardText(draft.title, MAX_TITLE);
-    const sameAsFirst = draftTitle && nodes[0]?.text === draftTitle;
-    const title =
-      (sameAsFirst ? "" : draftTitle) || cleanCardText(nodes[sameAsFirst ? 1 : 0]?.text, MAX_TITLE) || "时间线";
+    const repeatsNode = Boolean(draftTitle) && nodes.some((node) => node.text === draftTitle);
+    const title = draftTitle && !repeatsNode ? draftTitle : "时间线";
     return { ...base, title, timeline: nodes };
   }
 
@@ -723,9 +859,10 @@ export function draftInfoToSpec(
     if (rest.length > 0) {
       const sum = rest.reduce((acc, bar) => acc + bar.value, 0);
       kept.push({
-        label: rest.length === 1 ? (rest[0]?.label ?? "其他") : "其他",
+        // 合并项的条数写进 label：hint 是拼在数值后面的单位，写「2 项合计」会变成「102 项合计」
+        label: rest.length === 1 ? (rest[0]?.label ?? "其他") : `其他（${rest.length} 项）`,
         value: sum,
-        hint: rest.length === 1 ? rest[0]?.hint : `${rest.length} 项合计`,
+        hint: units[0] || undefined,
       });
     }
 
@@ -737,7 +874,8 @@ export function draftInfoToSpec(
      * 撞上了就只留大数字：数字本身已经是最强的信息，标题这时是纯冗余。
      */
     const rawTitle = cleanCardText(draft.title, MAX_TITLE);
-    const draftTitle = rawTitle && normalizeLine(rawTitle) !== normalizeLine(value) ? rawTitle : undefined;
+    const titleEchoesValue = Boolean(rawTitle) && normalizeLine(rawTitle) === normalizeLine(value);
+    const draftTitle = rawTitle && !titleEchoesValue ? rawTitle : undefined;
 
     /*
      * 要点也不能重复大数字。
@@ -763,7 +901,7 @@ export function draftInfoToSpec(
     );
     // 同 bars，模型也常把 caption 提到卡片顶层
     const rawCaption = cleanCardText(draft.stat?.caption ?? draft.caption, MAX_NOTE);
-    const rawNote = cleanCardText(draft.stat?.note, MAX_TITLE);
+    const rawNote = cleanCardText(draft.stat?.note, MAX_NOTE);
     /* 省略号会被 stripTailPunct 剥掉，洗之前先记下是不是残句 */
     const rawNoteIsFragment = /[…]\s*$|\.\.\.\s*$/.test(String(draft.stat?.note ?? "").trim());
 
@@ -799,10 +937,32 @@ export function draftInfoToSpec(
      * 单看这行根本不知道「一个反转」承接的是什么。
      * 要点已经说全了，note 再重复半句就是噪音，丢掉。
      */
+    /*
+     * note 不能只是把某根柱子翻译成一句话。
+     *
+     * 「全球AI芯片总产量只有35到45吉瓦」紧挨着柱状图的「全球AI芯片 45吉瓦」，
+     * 卡面上同一组数字隔两行说两次。note 里出现柱子已经画出的数字就丢掉；
+     * 讲代价、对比、成因的 note 用的是别的数，不受影响。
+     */
+    const noteNumbers = (noteRest.match(/\d+(?:\.\d+)?/g) ?? []).map((n) => n.replace(/\.0+$/, ""));
+    /*
+     * 只认「数值 + 单位」都撞上的复述：柱子「3 家」和 note「3 个月前」
+     * 不是同一件事，只比数字会把有用的说明误删。
+     */
+    const noteEchoesBars = noteNumbers.some((n) => {
+      const bar = kept.find((entry) => String(Math.abs(entry.value)) === n);
+      if (!bar) return false;
+      const unit = bar.hint ?? "";
+      // 没有单位就判断不了「数值 + 单位」是否复述，别用一个数字误删有用的 note
+      if (!unit) return false;
+      return new RegExp(`${escapeRe(n)}\\s*${escapeRe(unit)}`).test(noteRest);
+    });
+
     /* 以省略号收尾的 note 是残句，直接丢掉 */
     const noteKept =
       noteRest &&
       !rawNoteIsFragment &&
+      !noteEchoesBars &&
       !(
         Array.from(noteRest).length <= 8 &&
         (beatsKept ?? []).some((beat) => normalizeLine(beat.text).includes(normalizeLine(noteRest)))
@@ -818,11 +978,15 @@ export function draftInfoToSpec(
 
     /* 标题兜底顺序：模型标题 → caption → 大数字；借 caption 时要清掉 stat.caption */
     const borrowedTitle = !draftTitle && caption ? caption : undefined;
-    const title = draftTitle ?? borrowedTitle ?? (needsCaption ? undefined : value);
+    // 标题原本就和大数字同词时，别再兜底回大数字，否则又变成一屏说两遍
+    const title = draftTitle ?? borrowedTitle ?? (needsCaption || titleEchoesValue ? undefined : value);
 
     return {
       ...base,
-      ...(title ? { title } : {}),
+      // 始终覆盖 base 里的原始标题：去重后 title 为 undefined 时必须真的清空
+      title: title ?? "",
+      // 主数字的台词出处：合成阶段据此算这张卡什么时候上屏
+      statQuote: sideQuote(draft.stat?.quote),
       stat: {
         value,
         caption: borrowedTitle ? undefined : caption,
@@ -839,6 +1003,9 @@ export function draftInfoToSpec(
 
 /**
  * 跨段去重用的主题键。不能返回空串：空串会让 includes("") 恒真，后面每段都被跳过。
+ *
+ * 对比卡用左右两侧而不是标题：标题容易被写成「两种反应」这类空话，
+ * 真正区分两张卡的是它比的是谁。标题重复由 cardTitleKey 单独兜。
  */
 export function cardTopicKey(spec: CardSpec): string {
   if (spec.compare) return `${spec.compare.left.name} vs ${spec.compare.right.name}`;
@@ -846,6 +1013,11 @@ export function cardTopicKey(spec: CardSpec): string {
   if (title) return title;
   if (spec.stat) return [spec.stat.caption, spec.stat.value].filter(Boolean).join(" · ");
   return "";
+}
+
+/** 上屏标题，用来拦住两张同名的卡 */
+export function cardTitleKey(spec: CardSpec): string {
+  return normalizeLine((spec.title ?? "").trim());
 }
 
 interface DraftChapters {
@@ -894,9 +1066,14 @@ function templateList(kind: CardKind): string {
 }
 
 /** 取台词正文，兼容 contents: string[] 与 content: string 两种结构 */
-function dialogueText(dialogue: { contents?: string[]; content?: string }): string {
+export function dialogueText(dialogue: { contents?: string[]; content?: string }): string {
   if (Array.isArray(dialogue.contents)) return dialogue.contents.join("");
   return typeof dialogue.content === "string" ? dialogue.content : "";
+}
+
+/** 整篇台词，用于片头标题的「翻倍」降级校验 */
+export function transcriptText(transcript: Transcript): string {
+  return transcript.paragraphs.map((paragraph) => (paragraph.dialogues ?? []).map(dialogueText).join(" ")).join(" ");
 }
 
 function buildPrompt(transcript: Transcript, chapterLimit: number, template: string): string {
@@ -907,7 +1084,7 @@ function buildPrompt(transcript: Transcript, chapterLimit: number, template: str
 
   const shape: Record<string, unknown> = {
     style: "一句话风格说明",
-    intro: { title: "...", template: "TitleCard" },
+    intro: { title: "...", subtitle: "...", template: "TitleCard" },
     chapters: [{ paragraph: 2, title: "...", template: "ChapterCard" }],
     outro: { title: "...", template: "OutroCard" },
   };
@@ -989,6 +1166,7 @@ function fallbackManifest(
           kind: "intro",
           compositionId: defaultTemplate("intro"),
           title: transcript.title,
+          subtitle: introSubtitle(transcript, transcript.title),
           label: DEFAULT_LABEL.intro,
           accent,
           durationSec: plan.introSec,
@@ -1076,6 +1254,7 @@ export function buildCards(
       kind: "intro",
       compositionId: defaultTemplate("intro"),
       title: transcript.title,
+      subtitle: introSubtitle(transcript, transcript.title),
       label: DEFAULT_LABEL.intro,
       accent,
       durationSec: secs.intro ?? 0,
@@ -1133,8 +1312,17 @@ export async function runCardsStage(
   const plan = cardPlan(cfg, paragraphs, prefs ?? {});
   const fallback = fallbackManifest(cfg, transcript, width, height, fps, prefs);
   fallback.prefsSignature = cardPrefsSignature(prefs);
+
+  /** 片头有可用素材时抽一帧当封面底图；没有就保持纯设计底 */
+  const withCover = async (items: CardSpec[]): Promise<CardSpec[]> => {
+    const intro = items.find((item) => item.kind === "intro");
+    if (intro && material) await attachIntroBackdrop(intro, material, width, height, fps);
+    return items;
+  };
+
   if (plan.introSec === 0 && plan.chapterSec === 0 && plan.outroSec === 0) {
     ctx.log(logText("noCardTypes"), "warn");
+    await withCover(fallback.items);
     return fallback;
   }
 
@@ -1162,11 +1350,20 @@ export async function runCardsStage(
     ctx.log(logText("aiDraftFailed", { reason: error instanceof Error ? error.message : String(error) }), "warn");
   }
 
-  if (!draft) return fallback;
+  if (!draft) {
+    await withCover(fallback.items);
+    return fallback;
+  }
 
   const items: CardSpec[] = [];
   const introSec = plan.introSec;
   if (introSec > 0) {
+    // 模型可能把 title 写成数字；先收成字符串，introSubtitle 才不会被它弄崩
+    const rawIntroTitle = typeof draft.intro?.title === "string" ? draft.intro.title : "";
+    const introTitle = softenGrowthClaim(
+      cleanCardText(rawIntroTitle, MAX_TITLE) || transcript.title,
+      transcriptText(transcript),
+    );
     items.push(
       normalizeSpec(
         {
@@ -1175,7 +1372,8 @@ export async function runCardsStage(
           compositionId: isTemplateFor("intro", draft.intro?.template)
             ? draft.intro.template
             : defaultTemplate("intro"),
-          title: draft.intro?.title || transcript.title,
+          title: introTitle,
+          subtitle: cleanCardText(draft.intro?.subtitle, MAX_INTRO_SUBTITLE) || introSubtitle(transcript, introTitle),
           label: DEFAULT_LABEL.intro,
           accent,
           durationSec: introSec,
@@ -1196,7 +1394,8 @@ export async function runCardsStage(
       const paragraph = Number(entry?.paragraph);
       if (!Number.isFinite(paragraph) || paragraph < 2 || paragraph > paragraphs) continue;
       if (seen.has(paragraph)) continue;
-      const title = cleanCardText(entry?.title, MAX_CHAPTER);
+      const paragraphBody = transcript.paragraphs[paragraph - 1]?.dialogues.map(dialogueText).join(" ") ?? "";
+      const title = softenGrowthClaim(cleanCardText(entry?.title, MAX_CHAPTER), paragraphBody);
       if (!title) continue;
       seen.add(paragraph);
       items.push(
@@ -1255,7 +1454,7 @@ export async function runCardsStage(
   // 结果挂在 material.items[].infoCard 上。版式阶段只管片头/章节/片尾。
 
   const style = cleanCardText(draft.style, 24) || "AI 定制";
-  const numbered = numberChapters(items, width, height, fps);
+  const numbered = await withCover(numberChapters(items, width, height, fps));
   ctx.log(logText("cardsGenerated", { n: numbered.length, style }));
   for (const item of numbered) {
     const where = item.paragraph ? `第 ${item.paragraph} 段` : item.kind === "intro" ? "片头" : "片尾";
@@ -1422,11 +1621,55 @@ export function compareTimes(
   return { left: Math.round(leftAt * 100) / 100, right: Math.round(rightAt * 100) / 100 };
 }
 
+/**
+ * CompareCard 的整卡上屏时刻：等左栏主角第一次被提到。
+ *
+ * 信息卡按段落生成，P3 前半段在讲盒马/大润发/永辉的现炒价格，卡片却在
+ * 段首就挂「绝味关店」，和旁白对不上。左栏名字是这张卡的主角，等它在
+ * 分句里第一次出现再上屏；其他卡仍从段首开始。
+ */
+export function cardStartSec(spec: CardSpec, sentences: BeatSentence[], durationSec: number): number {
+  /*
+   * 数据卡等旁白把大数字说出来再上屏。
+   * 以前 StatCard 从段首就挂，P1 在 2 秒处就打出「1%到2%」，旁白 10 秒才讲到，
+   * 悬念当场被剧透。台词里实在定位不到才退回段首。
+   */
+  if (spec.compositionId.startsWith("StatCard") && spec.statQuote) {
+    const at = resolveQuote(spec.statQuote, sentences);
+    if (at === null) return 0;
+    const latest = durationSec > 0 ? Math.max(0, durationSec - 3) : at;
+    return Math.min(at, latest);
+  }
+
+  if (!spec.compositionId.startsWith("CompareCard") || !spec.compare) return 0;
+  const name = spec.compare.left?.name ?? "";
+  // 中文名取前两个字；拉丁名（OpenAI / Anthropic）取第一个词，不能直接放弃延迟
+  const cjkKey = Array.from(name)
+    .filter((ch) => /[一-鿿]/.test(ch))
+    .slice(0, 2)
+    .join("");
+  const latinKey = name.trim().split(/\s+/)[0]?.slice(0, 12) ?? "";
+  const key = cjkKey || latinKey;
+  // 中文两个字的简称（「绝味」）是有效的；拉丁词太短才容易误匹配
+  if (!key || (!cjkKey && normalizeLine(key).length < 3)) return 0;
+
+  const needle = normalizeLine(key).toLocaleLowerCase();
+  const hit = sentences.find((sentence) => normalizeLine(sentence.text).toLocaleLowerCase().includes(needle));
+  // 主角一开始就在讲，或只剩不到 3 秒，别为了延迟而延迟
+  if (!hit || hit.start < 2.5) return 0;
+  const latest = durationSec > 0 ? Math.max(0, durationSec - 3) : hit.start;
+  return Math.min(hit.start, latest);
+}
+
 /** 出现时刻进指纹：配音时长变了，要点秒数就变了，产物必须重渲 */
-function timingSuffix(beats: { text: string; at: number }[] | undefined, compareAt: unknown): string {
-  if (!beats && !compareAt) return "";
+function timingSuffix(
+  beats: { text: string; at: number }[] | undefined,
+  compareAt: unknown,
+  timelineAt?: (number | null)[],
+): string {
+  if (!beats && !compareAt && !timelineAt) return "";
   const hash = createHash("md5")
-    .update(JSON.stringify([beats ?? null, compareAt ?? null]))
+    .update(JSON.stringify([beats ?? null, compareAt ?? null, timelineAt ?? null]))
     .digest("hex")
     .slice(0, 8);
   return `-t${hash}`;
@@ -1443,12 +1686,13 @@ export async function ensureCardVideo(
   const finalSec = durationSec && durationSec > 0 ? durationSec : spec.durationSec;
   const beats = resolveBeats(spec.beats, sentences ?? [], finalSec);
   const compareAt = compareTimes(spec.compare, sentences ?? [], finalSec);
+  const timelineAt = timelineTimes(spec.timeline, sentences ?? []);
   // 时长变了产物就不一样：把它并进指纹，避免命中旧的短卡
   const renderSpec: CardSpec = {
     ...spec,
     durationSec: finalSec,
     fingerprint: durationSec
-      ? `${spec.fingerprint ?? "raw"}-d${Math.round(finalSec * 10)}${timingSuffix(beats, compareAt)}`
+      ? `${spec.fingerprint ?? "raw"}-d${Math.round(finalSec * 10)}${timingSuffix(beats, compareAt, timelineAt)}`
       : spec.fingerprint,
   };
   const { video } = cardFiles(ctx.workspace, renderSpec);
@@ -1461,6 +1705,7 @@ export async function ensureCardVideo(
   const ok = await renderCard({
     compositionId: renderSpec.compositionId,
     title: renderSpec.title,
+    subtitle: renderSpec.subtitle,
     label: renderSpec.label,
     handle: renderSpec.handle,
     accent: spec.accent,
@@ -1469,6 +1714,7 @@ export async function ensureCardVideo(
     ...infoCardProps(spec),
     beats,
     compareAt,
+    timelineAt,
     width: ctx.options.width,
     height: ctx.options.height,
     fps: ctx.options.fps,
@@ -1524,6 +1770,7 @@ async function renderCardStillNow(ctx: TaskContext, spec: CardSpec, total: numbe
   const ok = await renderCardStill({
     compositionId: spec.compositionId,
     title: spec.title,
+    subtitle: spec.subtitle,
     label: spec.label,
     handle: spec.handle,
     accent: spec.accent,
@@ -1564,6 +1811,8 @@ export async function generateInfoCardForParagraph(
   forceTemplate?: string,
   /** 一键配置时已用过的主题，传给后面的段避免重复主角 */
   usedTopics?: string[],
+  /** 已上屏的标题，重复时把后一张的标题摘掉 */
+  usedTitles?: string[],
 ): Promise<CardSpec | null> {
   // 从工作区读剧本：TaskContext 不带 state，这条路径由素材页按需调用
   let para: { description?: string; dialogues: { contents?: string[]; content?: string }[] } | undefined;
@@ -1610,7 +1859,22 @@ export async function generateInfoCardForParagraph(
     return null;
   }
 
-  return normalizeSpec(spec, cfg, ctx.options.width, ctx.options.height, ctx.options.fps);
+  // 先按上屏尺寸规整，再用规整后的标题去重：截断后的标题才是观众看到的
+  const normalized = normalizeSpec(spec, cfg, ctx.options.width, ctx.options.height, ctx.options.fps);
+  // 模型把「增长 62.4%」写成翻番时按原文降级，卡面标题才不和旁白打架
+  const softened = softenGrowthClaim(normalized.title, body);
+  if (softened !== normalized.title) {
+    normalized.title = softened;
+    normalized.fingerprint = cardFingerprint(normalized, ctx.options.width, ctx.options.height, ctx.options.fps);
+  }
+  const titleKey = cardTitleKey(normalized);
+  if (titleKey && usedTitles?.includes(titleKey)) {
+    ctx.log(logText("titleRepeated", { n: paragraph, title: normalized.title ?? "" }), "warn");
+    normalized.title = "";
+    normalized.fingerprint = cardFingerprint(normalized, ctx.options.width, ctx.options.height, ctx.options.fps);
+  }
+
+  return normalized;
 }
 
 /** 让模型为一段内容挑卡并填字段，失败返回 null */
@@ -1699,6 +1963,41 @@ export async function materialFrameDataUri(
   }
 }
 
+/**
+ * 片头封面底图：从第一段可用素材抽一帧。
+ *
+ * 纯色渐变做封面在信息流里太弱，真实画面压暗后做底，标题才有「片子感」。
+ * 抽不到就保持纯设计底，不影响片头渲染。
+ */
+export async function attachIntroBackdrop(
+  spec: CardSpec,
+  material: MaterialManifest | null | undefined,
+  width: number,
+  height: number,
+  fps: number,
+): Promise<boolean> {
+  if (spec.kind !== "intro") return false;
+
+  const item = (material?.items ?? [])
+    .slice()
+    .sort((a, b) => a.paragraph - b.paragraph)
+    .find((entry) => !entry.fallback && entry.videoPath && fs.existsSync(entry.videoPath));
+  if (!item?.videoPath) return false;
+
+  // 素材没换就不重复抽帧；换了第一段素材，封面底图必须跟着换
+  const stat = fs.statSync(item.videoPath);
+  const source = `${item.videoPath}:${stat.size}:${Math.round(stat.mtimeMs)}`;
+  if (spec.bgSource === source) return false;
+
+  const frame = await materialFrameDataUri(item.videoPath, width, height);
+  if (!frame) return false;
+
+  spec.bgImage = frame;
+  spec.bgSource = source;
+  spec.fingerprint = cardFingerprint(spec, width, height, fps);
+  return true;
+}
+
 /** 渲染信息卡的 VP9 透明层，叠在素材上；素材本身由 renderParagraph 渲染 */
 export async function ensureCardLayer(
   ctx: TaskContext,
@@ -1708,20 +2007,37 @@ export async function ensureCardLayer(
   sentences?: BeatSentence[],
 ): Promise<string | null> {
   const finalSec = durationSec && durationSec > 0 ? durationSec : spec.durationSec;
-  const beats = resolveBeats(spec.beats, sentences ?? [], finalSec);
-  const compareAt = compareTimes(spec.compare, sentences ?? [], finalSec);
+  const startSec = cardStartSec(spec, sentences ?? [], finalSec);
+  /*
+   * StatCard 的图层内部时间是段内绝对时间：板子自己按 startSec 延后，
+   * BeatList 也按绝对秒数触发。这里再减 startSec 会让要点在板子出现前
+   * 就播完。其他卡片是「整层从 startSec 开始」，要改成相对时间。
+   */
+  const statCard = spec.compositionId.startsWith("StatCard");
+  const beats = resolveBeats(spec.beats, sentences ?? [], finalSec)?.map((beat) => ({
+    ...beat,
+    at: statCard ? Math.max(beat.at, startSec) : Math.max(0, beat.at - startSec),
+  }));
+  const rawCompareAt = compareTimes(spec.compare, sentences ?? [], finalSec);
+  const compareAt = rawCompareAt
+    ? { left: Math.max(0, rawCompareAt.left - startSec), right: Math.max(0, rawCompareAt.right - startSec) }
+    : undefined;
+  const timelineAt = timelineTimes(spec.timeline, sentences ?? [], startSec);
   /*
    * 时长进指纹：换段落时长就要重渲图层。
-   * Lv4 是图层缓存版本：
+   * Lv6 是图层缓存版本：
    *   v1 的图层里误画了静帧底图（整框不透明，把素材盖成死图）；
    *   v2 的图层是「板子第 0 帧就挂上」的空板；
-   *   v3 的对比卡会等右栏的台词一直等到段落快结束（板子半边空着）。
+   *   v3 的对比卡会等右栏的台词一直等到段落快结束（板子半边空着）；
+   *   v4 的对比卡从段首就挂「绝味关店」，和前半段讲盒马/大润发价格对不上；
+   *   v5 把 CompareCard 延到左栏主角第一次被提到再上屏；
+   *   v6 TimelineCard 节点按 quote 点亮，句内按字符位置插值。
    * 不升版本就会一直命中那批旧图层。
    */
   const layerSpec: CardSpec = {
     ...spec,
     durationSec: finalSec,
-    fingerprint: `${spec.fingerprint ?? "raw"}-Lv4-${Math.round(finalSec * 10)}${timingSuffix(beats, compareAt)}`,
+    fingerprint: `${spec.fingerprint ?? "raw"}-Lv6-${Math.round(finalSec * 10)}${timingSuffix(beats, compareAt, timelineAt)}-s${Math.round(startSec * 10)}`,
   };
   const dir = path.join(ctx.workspace, "cards");
   const file = path.join(dir, `${layerSpec.id}-${layerSpec.fingerprint}.webm`);
@@ -1732,6 +2048,7 @@ export async function ensureCardLayer(
   const ok = await renderCardLayer({
     compositionId: layerSpec.compositionId,
     title: layerSpec.title,
+    subtitle: layerSpec.subtitle,
     label: layerSpec.label,
     handle: layerSpec.handle,
     accent: layerSpec.accent,
@@ -1740,6 +2057,8 @@ export async function ensureCardLayer(
     ...infoCardProps(layerSpec),
     beats,
     compareAt,
+    timelineAt,
+    startSec,
     width: ctx.options.width,
     height: ctx.options.height,
     fps: ctx.options.fps,

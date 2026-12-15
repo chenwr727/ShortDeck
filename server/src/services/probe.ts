@@ -17,17 +17,24 @@ interface ProbeJson {
 }
 
 async function probeWithFfprobe(bin: string, file: string): Promise<VideoProbe> {
-  const { stdout } = await execFileAsync(bin, [
-    "-v",
-    "error",
-    "-show_entries",
-    "stream=width,height:stream_disposition=attached_pic",
-    "-show_entries",
-    "format=duration",
-    "-of",
-    "json",
-    file,
-  ]);
+  let stdout: string;
+  try {
+    ({ stdout } = await execFileAsync(bin, [
+      "-v",
+      "error",
+      "-show_entries",
+      "stream=width,height:stream_disposition=attached_pic",
+      "-show_entries",
+      "format=duration",
+      "-of",
+      "json",
+      file,
+    ]));
+  } catch (error) {
+    // 把 ffprobe 的 stderr 带出来：截断下载常见的是 moov atom not found
+    const detail = (error as { stderr?: string }).stderr?.trim() || (error as Error).message;
+    throw new Error(`ffprobe 读取失败：${detail.slice(-600)}`, { cause: error });
+  }
 
   const data = JSON.parse(String(stdout)) as ProbeJson;
   const duration = Number(data.format?.duration);

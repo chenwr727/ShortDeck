@@ -3,7 +3,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { bool, loadConfig, num, numberOrZero } from "../config.js";
 import { chat, extractJsonArray, extractJsonObject } from "../services/llm.js";
-import { downloadMaterial, isUnusableBackdrop, searchMaterials, shortenTerms } from "../services/material.js";
+import {
+  contentWordsOf,
+  downloadMaterial,
+  isUnusableBackdrop,
+  searchMaterials,
+  shortenTerms,
+} from "../services/material.js";
 import { loadSearchTermsPrompt, loadVideoSelectPrompt, loadVisionSelectPrompt } from "../services/prompts.js";
 import type {
   AudioManifest,
@@ -11,6 +17,7 @@ import type {
   MaterialInfo,
   MaterialItem,
   MaterialManifest,
+  MaterialSource,
   TaskContext,
   Transcript,
 } from "../types.js";
@@ -29,8 +36,28 @@ const REQUEST_INTERVAL = 400;
 const VISION_MAX_IMAGES = 12;
 /** 新素材少于这个数就放宽到已用过的候选，避免越往后越没得选 */
 const MIN_FRESH_CANDIDATES = 6;
+
+/**
+ * 单段最多尝试下载几个候选。
+ *
+ * 以前下载失败后会用空 used 再挑一次，全失败时会在同一批候选里无限循环：
+ * 换一个失败、再换回来，任务卡十几分钟也不退出。全部失败就退设计卡。
+ */
+const MAX_DOWNLOAD_ATTEMPTS = 8;
 /** 一个检索词至少带来这么多新候选才算有收获 */
 const MIN_GAIN_PER_TERM = 3;
+
+type SingleSource = Exclude<MaterialSource, "both">;
+const SINGLE_SOURCES: SingleSource[] = ["pixabay", "pexels"];
+
+/** 选中的来源里真正有密钥的那些；both 就是两个图库合并 */
+export function materialSourcesFor(source: MaterialSource, hasKey: (source: SingleSource) => boolean): SingleSource[] {
+  return SINGLE_SOURCES.filter((candidate) => (source === "both" || source === candidate) && hasKey(candidate));
+}
+
+function sourceLabel(source: SingleSource): string {
+  return source === "pexels" ? "Pexels" : "Pixabay";
+}
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -429,8 +456,11 @@ export function pickForSegment(
 /** 只留命中强度最高的那批；强度相同就都留着，交给时长去挑 */
 function strongestOnly(list: MaterialInfo[]): MaterialInfo[] {
   if (list.length === 0) return [];
-  const top = Math.max(...list.map((c) => c.hits ?? 0));
-  return list.filter((c) => (c.hits ?? 0) === top);
+  // 没 hits 的是 Pexels：它没有标签命中分，不能拿去和有标签的 Pixabay 比
+  const scored = list.filter((c) => c.hits !== undefined);
+  if (scored.length === 0) return list;
+  const top = Math.max(...scored.map((c) => c.hits ?? 0));
+  return list.filter((c) => c.hits === undefined || c.hits === top);
 }
 
 /** 先按贴合度分两档挑（2 分优先，1 分次之），零相关一律不用；挑不到返回 null 让上层退回设计卡 */
@@ -472,8 +502,13 @@ function termsPromptStamp(): string {
   return createHash("sha1").update(loadSearchTermsPrompt()).digest("hex").slice(0, 12);
 }
 
-/** 相关性判定规则的版本号；改 `relevanceOf` 的判定口径时手动加一，否则旧分数会被当成有效缓存复用 */
-const RELEVANCE_RULE_VERSION = 7;
+/**
+ * 相关性判定规则的版本号；改 `relevanceOf` 的判定口径时手动加一，
+ * 否则旧分数会被当成有效缓存复用。
+ *
+ * v9：同形异义词（auto plant / 植物 plant）加语境校验。
+ */
+const RELEVANCE_RULE_VERSION = 9;
 
 /** 来源、画幅、时长门槛、选片方式、镜头数、检索词与相关性规则任一变化都要重新匹配 */
 function materialSignature(
@@ -526,12 +561,20 @@ export async function searchCandidates(
   used: Set<string> = new Set(),
 ): Promise<MaterialInfo[]> {
   const cfg = loadConfig();
-  const source = ctx.options.materialSource;
-  const apiKey = source === "pexels" ? cfg.PEXELS_API_KEY : cfg.PIXABAY_API_KEY;
-  if (!apiKey) {
-    throw userError("noStockKey", 500, {
-      key: source === "pexels" ? "PEXELS_API_KEY" : "PIXABAY_API_KEY",
-    });
+  const keyOf = (source: SingleSource) => (source === "pexels" ? cfg.PEXELS_API_KEY : cfg.PIXABAY_API_KEY);
+  const sources = materialSourcesFor(ctx.options.materialSource, (source) => Boolean(keyOf(source)));
+  if (sources.length === 0) {
+    const key =
+      ctx.options.materialSource === "both"
+        ? "PIXABAY_API_KEY / PEXELS_API_KEY"
+        : ctx.options.materialSource === "pexels"
+          ? "PEXELS_API_KEY"
+          : "PIXABAY_API_KEY";
+    throw userError("noStockKey", 500, { key });
+  }
+  if (ctx.options.materialSource === "both" && sources.length < SINGLE_SOURCES.length) {
+    const missing = SINGLE_SOURCES.find((source) => !sources.includes(source));
+    if (missing) ctx.log(logText("sourceSkipped", { source: sourceLabel(missing) }), "warn");
   }
 
   const candidates: MaterialInfo[] = [];
@@ -541,18 +584,35 @@ export async function searchCandidates(
   let blocked = 0;
 
   /** 返回本次真正新增的候选数，用来判断这次检索有没有收获 */
-  const fetchPage = async (term: string, page: number): Promise<number> => {
-    const key = `${term}#${page}`;
+  const fetchPage = async (term: string, page: number, only?: SingleSource): Promise<number> => {
+    const querySources = only ? [only] : sources;
+    // 补源时只查新源，别把已经查过的 Pixabay 再打一遍
+    const key = `${querySources.join(",")}#${term}#${page}`;
     if (requested.has(key)) return 0;
     requested.add(key);
 
-    const found = await searchMaterials(source, term, {
-      apiKey,
-      width: ctx.options.width,
-      height: ctx.options.height,
-      minDuration: num(cfg.MATERIAL_MIN_DURATION, 10),
-      page,
-    });
+    const found = (
+      await Promise.all(
+        querySources.map(async (source) => {
+          try {
+            return await searchMaterials(source, term, {
+              apiKey: keyOf(source),
+              width: ctx.options.width,
+              height: ctx.options.height,
+              minDuration: num(cfg.MATERIAL_MIN_DURATION, 10),
+              page,
+            });
+          } catch (error) {
+            if (ctx.signal.aborted) throw error;
+            // 单源任务仍按原来的方式失败；双源时一个挂了还有另一个
+            if (sources.length === 1) throw error;
+            const reason = error instanceof Error ? error.message : String(error);
+            ctx.log(logText("sourceFailed", { source: sourceLabel(source), reason }), "warn");
+            return [];
+          }
+        }),
+      )
+    ).flat();
 
     const before = candidates.length;
     for (const item of found) {
@@ -573,7 +633,8 @@ export async function searchCandidates(
     const before = candidates.length;
     await fetchPage(term, 1);
     const got = candidates.slice(before);
-    if (got.some((c) => relevanceOf(c) === 2)) return;
+    // Pexels 无标签，relevance 默认 2；它不能证明「这个词已经搜准了」
+    if (got.some((c) => Boolean(c.tags) && relevanceOf(c) === 2)) return;
 
     for (const short of shortenTerms(term)) {
       ctx.log(logText("termFallback", { term, short }), "warn");
@@ -611,6 +672,19 @@ export async function searchCandidates(
     }
 
     await sleep(REQUEST_INTERVAL, ctx.signal);
+  }
+
+  // 单源候选不足时补另一个源：43 秒段落只有 3 个候选时，模型没得选
+  if (ctx.options.materialSource !== "both" && candidates.length < MIN_CANDIDATES) {
+    const other = SINGLE_SOURCES.find((source) => !sources.includes(source) && Boolean(keyOf(source)));
+    if (other) {
+      sources.push(other);
+      ctx.log(logText("sourceSupplement", { n: candidates.length, source: sourceLabel(other) }), "info");
+      for (const term of terms) {
+        if (ctx.signal.aborted) throw new DOMException("已取消", "AbortError");
+        if ((await fetchPage(term, 1, other)) > 0) await sleep(REQUEST_INTERVAL, ctx.signal);
+      }
+    }
   }
 
   // 第二轮：数量不足时翻页补足
@@ -711,9 +785,15 @@ export async function runMaterialStage(
     const content = paragraph.dialogues.map((d) => `${d.speaker}：${d.contents.join("")}`).join("\n");
     const preferred = pool.filter((c) => isAspectClose(c, ctx.options.width, ctx.options.height));
 
-    // 全段无贴切素材时直接出设计卡，不用跑题画面
-    const hasExact = pool.some((c) => relevanceOf(c) >= 2);
-    if (!hasExact && quoteFallback) {
+    // 次档素材照用，完全跑题才出设计卡。
+    // 检索词里连一个内容词都不剩时（如只有「vertical film production」），
+    // 标签侧的 relevanceOf 对谁都返回 1，这个分判不了内容，不能当作可用素材。
+    // 无标签素材（Pexels）的 2 分代表「交给选片模型」，不受影响。
+    const tagJudged = pool.some((c) => Boolean(c.tags));
+    const relevanceTrustworthy = !tagJudged || paragraphTerms.some((term) => contentWordsOf(term).length > 0);
+    // 只对带标签的候选不信任；Pexels 没标签，relevance 2 本来就是「交给选片模型」
+    const hasUsable = pool.some((c) => relevanceOf(c) >= 1 && (c.tags ? relevanceTrustworthy : true));
+    if (!hasUsable && quoteFallback) {
       ctx.log(logText("noExactForSection", { n: pi + 1 }), "warn");
       const placeholder = fallbackItem(pi + 1, paragraphTerms);
       items.push(placeholder);
@@ -728,7 +808,8 @@ export async function runMaterialStage(
     // 选片模型可能挑中跑题画面：只有 1 分时先用规则档位找贴切的，实在没有才认它的选择
     if (picked && relevanceOf(picked.item) < 2) {
       const better = chooseMaterial(preferred, pool, audioLength, used);
-      if (better?.floor === 2) picked = better.picked;
+      // 规则档位现在可能是 1 分：只要比 AI 选的更贴切就顶替，别让 0 分片段混过去
+      if (better && better.floor > relevanceOf(picked.item)) picked = better.picked;
       else if (better) warnLoose(pi + 1, pool);
     } else if (!picked) {
       const first = chooseMaterial(preferred, pool, audioLength, used);
@@ -748,10 +829,15 @@ export async function runMaterialStage(
       throw userError("noClip", 500, { n: pi + 1 });
     }
 
-    // 下载失败则顺延到下一个候选
+    // 下载失败则顺延到下一个候选；同一段最多试 MAX_DOWNLOAD_ATTEMPTS 个，不能无限循环
     let videoPath: string | null = null;
     let failedCount = 0;
-    while (picked) {
+    const attempted = new Set<string>();
+    while (picked && attempted.size < MAX_DOWNLOAD_ATTEMPTS) {
+      // 候选池可能被重排过；同一个 URL 不重复试
+      if (attempted.has(picked.item.url)) break;
+      attempted.add(picked.item.url);
+
       if (picked.loop) {
         ctx.log(
           logText("loopFill", {
@@ -776,10 +862,8 @@ export async function runMaterialStage(
           }),
           "warn",
         );
-        picked =
-          chooseMaterial(preferred, pool, audioLength, used)?.picked ??
-          chooseMaterial(preferred, pool, audioLength, new Set())?.picked ??
-          null;
+        // 只从没试过的候选里再挑；全试完就退设计卡，避免在失败候选之间打转
+        picked = chooseMaterial(preferred, pool, audioLength, attempted)?.picked ?? null;
       }
     }
 

@@ -2,7 +2,7 @@
 export const settings = {
   "app.title": "首选项",
   "audio.bgm": "混入 BGM",
-  "audio.bgm.desc": "关掉后只保留配音",
+  "audio.bgm.desc": "关掉后不混入背景音乐",
   "audio.fade.desc": "0 = 关闭",
   "audio.fadeIn": "BGM 淡入",
   "audio.fadeOut": "BGM 淡出",
@@ -68,7 +68,7 @@ export const settings = {
   "render.fps": "帧率",
   "render.grade": "调色强度",
   "render.grade.desc": "0 = 不调色",
-  "sec.audio.desc": "BGM 与音效。关掉 BGM 后只保留配音。",
+  "sec.audio.desc": "BGM 与音效。关掉 BGM 只是不混入背景音乐，配音与音效不受影响。",
   "sec.audio.label": "背景音乐",
   "sec.cards.desc": "片头、章节、片尾与信息卡的版式。",
   "sec.cards.label": "版式卡",

@@ -6,6 +6,7 @@ import test from "node:test";
 import type { AppConfig } from "../config.js";
 import type { AudioManifest, CardSpec, MaterialManifest, TaskContext, Transcript } from "../types.js";
 import {
+  applyCoverFadeIn,
   clipSignature,
   composeFingerprint,
   infoCardKey,
@@ -15,6 +16,15 @@ import {
 } from "./compose.js";
 
 const TIMELINE = { titleDuration: 1.6, interval: 0.2, padLead: 0, padTail: 0 };
+
+test("有片头卡时跳过开场画面淡入，片尾淡出保留", () => {
+  const render = { bgmVolume: 0.1, bgmFadeIn: 0.8, bgmFadeOut: 1.2, videoFadeIn: 0.5, videoFadeOut: 0.5 };
+
+  assert.equal(applyCoverFadeIn(render, true).videoFadeIn, 0);
+  assert.equal(applyCoverFadeIn(render, true).videoFadeOut, 0.5);
+  // 没有片头时保持用户配置的淡入
+  assert.equal(applyCoverFadeIn(render, false).videoFadeIn, 0.5);
+});
 
 function near(actual: number, expected: number): void {
   assert.ok(Math.abs(actual - expected) < 1e-6, `${actual} != ${expected}`);

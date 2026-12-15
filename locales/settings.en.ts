@@ -4,7 +4,7 @@ import type { SettingsKey } from "./settings.zh";
 export const settings = {
   "app.title": "Preferences",
   "audio.bgm": "Mix in BGM",
-  "audio.bgm.desc": "Voice only when off",
+  "audio.bgm.desc": "No background music when off",
   "audio.fade.desc": "0 = off",
   "audio.fadeIn": "BGM fade in",
   "audio.fadeOut": "BGM fade out",
@@ -70,7 +70,8 @@ export const settings = {
   "render.fps": "Frame rate",
   "render.grade": "Color grade",
   "render.grade.desc": "0 = no grading",
-  "sec.audio.desc": "BGM and sound effects. Turn BGM off to keep voice only.",
+  "sec.audio.desc":
+    "BGM and sound effects. Turning BGM off only removes background music; voiceover and effects are unaffected.",
   "sec.audio.label": "Background music",
   "sec.cards.desc": "Layouts for intros, chapters, outros and info cards.",
   "sec.cards.label": "Layout cards",

@@ -2,7 +2,7 @@
 
 # 配置
 
-界面里通过 **文件 → 设置…**（`Ctrl+,`）填写，保存后自动重启后端生效。配置文件位置：
+界面里通过 **文件 → 设置…**（`Ctrl+,`）填写，保存后立即生效。配置文件位置：
 
 | 运行方式 | 路径 |
 | --- | --- |
@@ -28,13 +28,13 @@
 | 画面 | `TRANSITION_DURATION` | 段落转场秒数，默认 0.5；设为 0 关闭转场 |
 | 画面 | `TRANSITION_STYLE` | `mixed`（默认）按段落轮换转场，`fade` 统一淡入淡出 |
 | 字幕 | `SUBTITLE_FONT_SIZE` | 字幕字号（px），默认 0 = 按画面宽度自动换算（1080 宽约 72px，720 宽约 48px）；标题按 1.4 倍放大 |
-| 画面 | `VIDEO_FADE_IN` / `VIDEO_FADE_OUT` | 成片开头/结尾淡入淡出秒数，默认 0.5；设为 0 关闭 |
-| BGM | `BGM_ENABLED` | 是否混入背景音乐，默认 1；填 0 只保留配音 |
+| 画面 | `VIDEO_FADE_IN` / `VIDEO_FADE_OUT` | 成片开头/结尾淡入淡出秒数，默认 0.5；设为 0 关闭。有片头卡时开头不做淡入，首帧直接是片头封面 |
+| BGM | `BGM_ENABLED` | 是否混入背景音乐，默认 1；填 0 不混入背景音乐（音效另由 `SFX_ENABLED` 控制） |
 | BGM | `BGM_VOLUME` | BGM 音量，默认 0.1（1 = 原音量） |
 | BGM | `AUDIO_FADE_IN` / `AUDIO_FADE_OUT` | BGM 淡入/淡出秒数，默认 0.8 / 1.2；设为 0 关闭 |
 | BGM | `SHORTDECK_MUSIC_DIR` | 自定义音乐目录，默认 `<数据目录>/music`；成片页只填文件名时按它解析 |
 | 音效 | `SFX_ENABLED` / `SFX_VOLUME` | 转场与片头音效，默认开 / 0.2；音效由 ffmpeg 程序合成，可用 `SHORTDECK_SFX_DIR` 放 `whoosh.wav` / `impact.wav` 替换 |
-| 片头 | `TITLE_DURATION` | 片头秒数（0 = 不出，默认 2.4）；用 Remotion 模板渲染，需先安装 `remotion/` 依赖，失败自动回退到字幕标题。见「字幕」行 |
+| 片头 | `TITLE_DURATION` | 片头秒数（0 = 不出，默认 2.4）；用 Remotion 模板渲染，slim 发布包自带运行时，源码 / 标准包需安装 `remotion/` 依赖或设 `SHORTDECK_REMOTION_DIR`，失败自动回退到字幕标题。标题与副标题第 0 帧上屏，底图优先用第一段素材抽帧，首帧可直接作平台封面。见「字幕」行 |
 | 片尾 | `OUTRO_DURATION` / `OUTRO_TITLE` / `OUTRO_HANDLE` | 片尾卡片秒数（0 = 不加）、标题文案、账号名（留空不显示） |
 | 过场 | `CHAPTER_DURATION` | 过场卡秒数（0 = 不出，默认 2），从第 2 段起最多 6 张 |
 | 版式 | `CARD_ACCENT` | 卡片主色，默认 `#ff5a3c`；AI 只能在这个色板（主色 + 5 个预设）里挑 |

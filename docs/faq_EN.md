@@ -8,10 +8,13 @@ English | [简体中文](faq.md)
 In dev mode, install system ffmpeg and make sure it is on `PATH`. The portable build bundles them; if the error persists, the extraction was incomplete.
 
 **Config changes have no effect**
-Click **Save and restart backend** in the settings dialog to restart the backend automatically. If you edit `config.json` directly, restart the app (binary detection is cached in-process).
+Settings save automatically and apply to the next operation. Editing `config.json` directly works too — the backend reads the file fresh on every request.
 
 **Settings dialog pops up on first launch**
 It means no LLM API key has been set yet. Fill it in, save, and it will not appear again.
+
+**No intro / cards after download**
+The standard `ShortDeck-x.y.z-win-portable.zip` does not bundle the Remotion runtime, so cards are off by default. Download `ShortDeck-x.y.z-win-portable-slim.zip` (~206 MB; renders cards with system Edge / Chrome) for the card styles shown in the samples. Running from source needs `cd remotion && npm install`.
 
 **Generation fails / footage never matches**
 Check that `PIXABAY_API_KEY` or `PEXELS_API_KEY` is valid and that the footage sites are reachable. LLM timeouts can also fail the drafting stage.
@@ -22,7 +25,7 @@ Electron reuses an already running backend; when running `pnpm dev:server` alone
 **Packaged app will not start / white screen**
 Make sure `web/dist` has been built (`pnpm build:web`). Backend logs appear in the Electron console with the `[server]` prefix.
 
-**Card rendering fails / "remotion runtime not found"**
+**Running from source: card rendering fails / "remotion runtime not found"**
 `remotion/` is a standalone npm project outside the pnpm workspace, so the root `pnpm install` does not install it — run its own install:
 
 ```bash
@@ -44,4 +47,4 @@ Saved edits apply to the next task; already-generated tasks are untouched. If yo
 - Subtitles are rendered with system fonts: Microsoft YaHei on Windows, libass fallback on macOS / Linux, so glyphs may differ
 - CosyVoice and Doubao need keys from their respective platforms; the engines are hidden in the UI until configured
 - Login walls and aggressive anti-bot pages are not scraped; the app asks you to paste the article body instead
-- Intro / outro / layout cards depend on the `remotion/` project plus Chrome Headless Shell; without them card rendering is skipped and the intro falls back to the subtitle title
+- Intro / outro / layout cards need the Remotion runtime: the slim release bundles it (using system Edge / Chrome); the standard release and source builds need `remotion/`. Without it card rendering is skipped and the intro falls back to the subtitle title

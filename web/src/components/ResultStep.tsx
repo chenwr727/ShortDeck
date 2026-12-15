@@ -113,7 +113,7 @@ export function ResultStep(props: ResultStepProps) {
   });
 
   return (
-    <Panel title={t("result.title")} desc={hasVideo ? t("result.hint") : t("render.hintNoTts")} fill>
+    <Panel title={t("result.title")} desc={hasVideo ? t("result.hintFinal") : t("render.hintNoTts")} fill>
       {/* 有片子时收起配置与日志，把高度留给预览 */}
       <ConfigSection title={t("render.params")} summary={configSummary} open={layout.configOpen} resetKey={stepStage}>
         <div className="row">
@@ -202,7 +202,7 @@ export function ResultStep(props: ResultStepProps) {
 
         <div className="panel-stage">
           {hasVideo ? (
-            // updatedAt 作版本号，播放器才会换新片；海报挡住 fade-in 的黑场
+            // updatedAt 作版本号，播放器才会换新片；海报让首屏在淡入时也是封面
             <video
               className="player"
               src={resultUrl(task.updatedAt)}
@@ -227,6 +227,11 @@ export function ResultStep(props: ResultStepProps) {
         <button className="secondary" type="button" onClick={onRestart}>
           {t("result.again")}
         </button>
+        {hasVideo && (
+          <a className="secondary link-btn" href={resultPosterUrl(task.updatedAt, true)}>
+            {t("result.downloadCover")}
+          </a>
+        )}
         {hasVideo &&
           (onReveal ? (
             <button className="secondary" type="button" onClick={() => onReveal(task.result as string)}>

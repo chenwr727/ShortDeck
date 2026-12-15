@@ -3,10 +3,10 @@ import { loadConfig, numberOrZero } from "../config.js";
 import { runFfmpeg } from "./ffmpeg.js";
 
 /**
- * 成片海报（播放器 poster）。
+ * 成片海报（播放器 poster / 平台封面）。
  *
- * 成片开头带着 `fade=t=in` 的黑场，播放器挂载时若直接显示首帧就是一块黑。
- * 这里抽一帧「淡入已经走完」的画面，让首屏先显示它。
+ * 有片头时首帧本身就是封面；没有片头又开了画面淡入时，首帧仍是一块黑。
+ * 这里统一抽「淡入已经走完」的画面，让首屏和下载的封面都不是黑场。
  */
 const POSTER_AFTER_FADE = 0.3;
 /** 播放器最大高度约 420px，960 高足够高 DPI，又不至于每次拖几百 KB */

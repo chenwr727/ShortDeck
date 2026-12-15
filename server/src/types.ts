@@ -2,7 +2,7 @@ import type { Bilingual } from "./i18n.js";
 
 export type PromptSource = "podcast" | "crosstalk" | "talkshow";
 export type TtsEngine = "cosyvoice" | "edge" | "seedtts";
-export type MaterialSource = "pixabay" | "pexels";
+export type MaterialSource = "pixabay" | "pexels" | "both";
 
 export interface GenerateOptions {
   promptSource: PromptSource;
@@ -243,6 +243,8 @@ export interface CardBeat {
 export interface TimelineItem {
   time: string;
   text: string;
+  /** 台词里能定位到这个节点的原句片段；合成时算节点点亮时刻 */
+  quote?: string;
 }
 
 /** 数据卡的一根柱子 */
@@ -264,7 +266,9 @@ export interface CardSpec {
   /** 本次实际出了几张章节卡 */
   chapterTotal?: number;
   title: string;
-  /** 角标文案，如 AI 摘要 / PART 02 */
+  /** 片头副标题：补足标题没说完的钩子，留空不显示 */
+  subtitle?: string;
+  /** 角标文案，如 PART 02 */
   label: string;
   /** 片尾账号，留空不显示 */
   handle?: string;
@@ -276,6 +280,8 @@ export interface CardSpec {
   videoPath?: string;
   /** 静帧预览图 */
   stillPath?: string;
+  /** 封面底图来源（素材路径+大小+时间戳），只用来判断要不要重新抽帧 */
+  bgSource?: string;
 
   // ——— 信息卡专用字段，按 compositionId 取用 ———
   /** PersonCard：头像位上的 1 个汉字；音译名留空，卡片用抽象人形标记 */
@@ -292,6 +298,8 @@ export interface CardSpec {
   timeline?: TimelineItem[];
   /** StatCard：主数字与说明 */
   stat?: { value: string; caption?: string; note?: string; bars?: StatBar[] };
+  /** StatCard：主数字在台词里的出处，用来定位上屏时刻，避免提前剧透 */
+  statQuote?: string;
   /** 逐条上屏的要点：PersonCard 替代 line，StatCard 替代 note */
   beats?: CardBeat[];
   /**

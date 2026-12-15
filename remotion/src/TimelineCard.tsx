@@ -11,6 +11,8 @@ import { wrapPhrase } from "./text";
 export type TimelineItem = {
   time: string;
   text: string;
+  /** 台词出处，仅用于后端算时间；渲染时看 timelineAt */
+  quote?: string;
 };
 
 export type TimelineCardProps = {
@@ -18,6 +20,8 @@ export type TimelineCardProps = {
   title?: string;
   /** 2-4 个节点，多了排不下也没必要 */
   timeline?: TimelineItem[];
+  /** 每个节点各自的点亮秒数；null/缺省时按固定节奏铺开 */
+  timelineAt?: (number | null)[];
   label?: string;
   accent?: string;
   /** 底图（素材帧的 data URI）；传了就走「叠加」形态 */
@@ -37,6 +41,7 @@ const MAX_ITEMS = 4;
 export const TimelineCard: React.FC<TimelineCardProps> = ({
   title = "",
   timeline = [],
+  timelineAt,
   label = "时间线",
   accent = "#ff5a3c",
   bgImage,
@@ -49,8 +54,26 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
 
   const list = timeline.slice(0, MAX_ITEMS);
 
-  // 节点均匀铺开，总时长扣掉入场，保证最后一个节点在片子结束前亮完
-  const step = Math.max(6, Math.floor((durationInFrames - 30) / Math.max(1, list.length)));
+  // 节点在前半段逐个点亮，后半段整条时间线都能读
+  const step = Math.max(6, Math.floor((durationInFrames * 0.45 - 10) / Math.max(1, list.length - 1)));
+  /*
+   * 有 quote 时间的节点按台词亮；没定位到的节点不能退回固定节奏后抢在
+   * 前面的节点之前亮 —— 从上一节点往后补，保证时间线始终是单向的。
+   * 一个节点都没定位到时，才整体退回固定节奏。
+   */
+  const timed = timelineAt?.some((at) => at !== null && at !== undefined) ?? false;
+  const fillGap = Math.max(6, Math.round(step * 0.5));
+  let lastStart = 0;
+  const startFrames = list.map((_, i) => {
+    if (!timed) return 10 + i * step;
+    const at = timelineAt?.[i];
+    if (at !== null && at !== undefined) {
+      lastStart = Math.max(lastStart, Math.round(at * fps));
+      return lastStart;
+    }
+    lastStart = lastStart === 0 ? 10 : lastStart + fillGap;
+    return lastStart;
+  });
 
   /*
    * 时间线卡不必延后：节点从第 10 帧起就逐个点亮，板子一开始就有内容，
@@ -59,12 +82,14 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
   const titleIn = springIn(frame, fps, 0);
   const plateIn = springIn(frame, fps, 0, "float");
 
+  // 节点多时收紧字号与行距，否则四节点会顶出玻璃板
+  const dense = list.length >= 4;
   const timeSize = Math.round(width * (overlay ? 0.03 : 0.034));
-  const textSize = Math.round(width * (overlay ? 0.038 : 0.044));
+  const textSize = Math.round(width * (overlay ? (dense ? 0.034 : 0.038) : 0.044));
   const dotSize = Math.round(width * 0.018);
   const railX = Math.round(width * 0.006);
   const contentPadLeft = Math.round(width * 0.075);
-  const gapY = Math.round(width * (overlay ? 0.05 : 0.075));
+  const gapY = Math.round(width * (overlay ? (dense ? 0.042 : 0.05) : 0.075));
   const timeColWidth = Math.round(width * 0.15);
   const colGap = Math.round(width * 0.045);
 
@@ -109,7 +134,8 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
         />
 
         {list.map((item, i) => {
-          const appear = springIn(frame, fps, 10 + i * step);
+          const start = startFrames[i] ?? 10 + i * step;
+          const appear = springIn(frame, fps, start);
           const active = appear > 0.02;
           // 圆点额外做一次「点亮」放大，强化事件发生的瞬间
           const dotScale = 0.7 + appear * 0.3;
@@ -157,7 +183,7 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
                   color: active ? "#f5f7ff" : "rgba(245,247,255,0.28)",
                   fontSize: textSize,
                   fontWeight: 500,
-                  lineHeight: 1.42,
+                  lineHeight: dense ? 1.34 : 1.42,
                   opacity: 0.35 + appear * 0.65,
                   transform: `translateX(${snapPx((1 - appear) * 12)}px)`,
                 }}
@@ -223,7 +249,7 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
       )}
 
       {/* 叠加形态下角标由 OverlayPlate 一起排，这里只管纯设计卡 */}
-      {overlay ? null : (
+      {overlay || !label ? null : (
         <div
           style={{
             position: "absolute",

@@ -181,6 +181,10 @@ const CARRIER_WORDS = new Set([
   "device",
   "video",
   "footage",
+  "film",
+  "production",
+  "documentary",
+  "clapperboard",
 ]);
 
 /** 检索词里的内容词：去掉功能词、画幅词与载体词；为空说明这个词判不了内容 */
@@ -225,6 +229,31 @@ function sameWord(a: string, b: string): boolean {
   return long.slice(0, short.length) === short && /^(s|es|ing|ed)$/.test(long.slice(short.length));
 }
 
+/**
+ * 同形异义词：检索词里带了明确语境时，标签也必须落在同一语境才算命中。
+ *
+ * 「auto plant」里的 plant 是工厂，但野燕麦、水草这类标签也会写 plant；
+ * 以前只要求一个强词命中，结果讲汽车资本的段落搜到了水边植物。
+ */
+const AMBIGUOUS_WORDS: Record<string, string[]> = {
+  plant: ["auto", "automobile", "car", "vehicle", "truck", "factory", "assembly", "manufacturing", "industrial"],
+};
+
+/** 参与匹配的内容词；歧义词要看标签里有没有同一语境 */
+function relevantKeysOf(tagWords: string[], term: string): string[] {
+  const termWords = contentWordsOf(term);
+  return termWords.filter((key) => {
+    const context = AMBIGUOUS_WORDS[key];
+    if (!context) return true;
+
+    // 检索词自己没给语境（例如只说 plant），仍按普通词匹配
+    const hasContext = termWords.some((word) => word !== key && context.some((c) => sameWord(word, c)));
+    if (!hasContext) return true;
+
+    return tagWords.some((tag) => context.some((c) => sameWord(tag, c)));
+  });
+}
+
 /** 贴合度：2 命中实义内容词，1 只命中通用词，0 跑题 */
 export function relevanceOf(tags: string, term: string): Relevance {
   // 没有标签（Pexels）就不判，交给选片模型
@@ -235,8 +264,11 @@ export function relevanceOf(tags: string, term: string): Relevance {
   if (isUnusableBackdrop(tags)) return 0;
 
   // 检索词剔完画幅词与载体词后什么都不剩，只能判次档
-  const keys = contentWordsOf(term);
-  if (keys.length === 0) return 1;
+  if (contentWordsOf(term).length === 0) return 1;
+
+  // 歧义词被语境过滤光（如 auto plant 遇上植物标签）是跑题，不是「词太泛」
+  const keys = relevantKeysOf(tagWords, term);
+  if (keys.length === 0) return 0;
 
   const hitKeys = keys.filter((key) => tagWords.some((t) => sameWord(t, key)));
   if (hitKeys.length === 0) return 0;
@@ -250,7 +282,8 @@ export function relevanceOf(tags: string, term: string): Relevance {
 export function relevanceScore(tags: string, term: string): number {
   const tagWords = tagWordsOf(tags);
   if (tagWords.length === 0) return 0;
-  return contentWordsOf(term).filter((key) => !WEAK_WORDS.has(key) && tagWords.some((t) => sameWord(t, key))).length;
+  return relevantKeysOf(tagWords, term).filter((key) => !WEAK_WORDS.has(key) && tagWords.some((t) => sameWord(t, key)))
+    .length;
 }
 
 /** 画幅筛选词：Pixabay 用它筛竖屏，缩短检索词时必须保留 */
@@ -370,7 +403,11 @@ async function searchPexels(term: string, query: MaterialQuery): Promise<Materia
   return items;
 }
 
-export function searchMaterials(source: MaterialSource, term: string, query: MaterialQuery): Promise<MaterialInfo[]> {
+export function searchMaterials(
+  source: Exclude<MaterialSource, "both">,
+  term: string,
+  query: MaterialQuery,
+): Promise<MaterialInfo[]> {
   if (source === "pexels") return searchPexels(term, query);
   return searchPixabay(term, query);
 }
@@ -403,8 +440,13 @@ function pruneCache(keep: string): void {
 
 /** 连上后多久没有数据算挂起 */
 const DEFAULT_IDLE_TIMEOUT_MS = 15_000;
-/** 整段下载最长耗时，防止单段拖满几分钟 */
-const DEFAULT_TOTAL_TIMEOUT_MS = 90_000;
+/**
+ * 整段下载最长耗时。
+ *
+ * Pexels 的 1080×1920 竖屏文件常有几十 MB，国内网络 90s 经常传不完；
+ * 放宽到 180s，仍由下面的 idle 看门狗兜住真正卡死的连接。
+ */
+const DEFAULT_TOTAL_TIMEOUT_MS = 180_000;
 
 export interface DownloadMaterialOptions {
   idleTimeoutMs?: number;
@@ -458,9 +500,16 @@ export async function downloadMaterial(
     const res = await fetch(url, { signal: controller.signal });
     if (!res.ok || !res.body) throw userError("clipDownloadFailed", 500, { status: res.status });
 
+    const expected = Number(res.headers.get("content-length")) || 0;
     const stream = Readable.fromWeb(res.body as unknown as WebReadableStream);
     stream.on("data", resetIdle);
     await pipeline(stream, fs.createWriteStream(temp));
+
+    // chunked 响应没有长度；有长度时先对账，截断文件不值得再交给 ffprobe
+    const got = fs.statSync(temp).size;
+    if (expected > 0 && got < expected) {
+      throw new Error(`下载不完整：${got}/${expected} 字节`);
+    }
 
     await probeVideo(temp).catch((e: unknown) => {
       fs.rmSync(temp, { force: true });

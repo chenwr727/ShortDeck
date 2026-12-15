@@ -11,9 +11,11 @@ export default tseslint.config(
       "**/release/**",
       "**/node_modules/**",
       "server/data/**",
+      // 根目录 data 下也有运行期产物（Remotion 临时目录、任务缓存），不是源码
+      "data/**",
       "desktop/assets/**",
       // 渲染期临时目录：Remotion 的 webpack 产物与 Chrome profile，不是源码
-      ".tmp-*/**",
+      "**/.tmp-*/**",
     ],
   },
   js.configs.recommended,

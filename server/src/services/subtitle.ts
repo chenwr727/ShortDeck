@@ -1,3 +1,5 @@
+import { createRequire } from "node:module";
+
 export interface SubtitleCue {
   text: string;
   start: number;
@@ -62,14 +64,13 @@ const BAD_LINE_START = /^[的地得着了过们之其]$/;
 const BAD_LINE_END =
   /[的了着过地得是把被靠对向从为以之其个只次种件条位名句段张本台套份但更还也就都又才再然而并或因所如既虽可却将且于是若则]$/;
 
-/** 环境不支持分词器时为 null */
-const segmenter = (() => {
-  try {
-    return new Intl.Segmenter("zh-CN", { granularity: "word" });
-  } catch {
-    return null;
-  }
-})();
+/*
+ * jieba 词典的纯 JS 实现，和卡片断行用同一套分词。
+ * segmentit 是 CJS，Node 的 ESM 加载器认不出具名导出，这里用 require 取。
+ */
+const require = createRequire(import.meta.url);
+const jiebaModule = require("segmentit") as typeof import("segmentit");
+const jieba = jiebaModule.useDefault(new jiebaModule.Segment());
 
 /** 断点等级：词内 0 / 不确定 1 / 词接缝 2 / 标点后 3 / 禁止 4 */
 const Break = {
@@ -93,12 +94,30 @@ interface Segment {
   /** 该段字符数 */
   length: number;
   text: string;
+  /** segmentit 的词性位掩码；补齐的空格/标点段没有词性 */
+  pos?: number | number[];
 }
 
 /** 两个相邻分词之间的接缝等级：数词粘连与中英交界按词内处理，单字落在实词一侧按不确定处理 */
+/** 单字后缀：断在它前面会把「生鲜区」这类词拆开 */
+const SUFFIX = new Set(Array.from("区店市省县镇村街路层楼号期届季"));
+
+/** segmentit 词性位掩码里的地名（ns） */
+const PLACE_POS = 64;
+
+function hasPos(segment: Segment, pos: number): boolean {
+  return Array.isArray(segment.pos) ? segment.pos.includes(pos) : segment.pos === pos;
+}
+
 function seamLevel(prev: Segment, next: Segment, chars: string[]): number {
   const prevLast = prev.text.slice(-1);
   const nextFirst = next.text.slice(0, 1);
+  // 空格两侧天然可以断行
+  if (/\s/.test(prevLast) || /\s/.test(nextFirst)) return Break.BetweenWords;
+  // 「生鲜 / 区卖」这种把后缀甩到行首的断法，尽量别选
+  if (SUFFIX.has(nextFirst)) return Break.Forbidden;
+  // 未收录的品牌/店名 + 地名（「永辉广州」）不要断在中间
+  if (prev.pos === undefined && hasPos(next, PLACE_POS)) return Break.Forbidden;
   const mixed =
     (HAN_CHAR.test(prevLast) && ALNUM_CHAR.test(nextFirst)) || (ALNUM_CHAR.test(prevLast) && HAN_CHAR.test(nextFirst));
   if (mixed) return Break.Inside;
@@ -131,25 +150,79 @@ function isNumeralSeam(prev: string, next: string): boolean {
   return MEASURE.test(next);
 }
 
+/** 在 chars 里从 from 开始找 token，找到返回字符下标，找不到返回 -1 */
+function findToken(chars: string[], token: string[], from: number): number {
+  outer: for (let i = from; i <= chars.length - token.length; i++) {
+    for (let j = 0; j < token.length; j++) {
+      if (chars[i + j] !== token[j]) continue outer;
+    }
+    return i;
+  }
+  return -1;
+}
+
+/** 字母数字与连接符视为一个整体：8GB+128GB / 15% / AI */
+function joinsAlnum(left: string, right: string): boolean {
+  const l = Array.from(left).at(-1) ?? "";
+  const r = Array.from(right)[0] ?? "";
+  if (!l || !r) return false;
+  if (/[A-Za-z0-9]/.test(l) && /[A-Za-z0-9%+./-]/.test(r)) return true;
+  if (/[%+./-]/.test(l) && /[A-Za-z0-9]/.test(r)) return true;
+  return false;
+}
+
+/**
+ * jieba 分词，补齐被它丢掉的空格/符号，再把 8GB+128GB 这类字母数字串粘回去。
+ * 索引按字符（code point）算，和 chars 数组保持一致。
+ */
+function jiebaParts(text: string): Segment[] {
+  const chars = [...text];
+  const raw: Segment[] = [];
+  let cursor = 0;
+
+  const push = (index: number, token: string, pos?: number | number[]) => {
+    const length = [...token].length;
+    if (length > 0) raw.push({ index, length, text: token, pos });
+  };
+
+  for (const token of jieba.doSegment(text, { simple: false })) {
+    const word = [...token.w];
+    if (word.length === 0) continue;
+    const at = findToken(chars, word, cursor);
+    // 对不上就跳过，避免把后续索引整体带偏
+    if (at < 0) continue;
+    if (at > cursor) push(cursor, chars.slice(cursor, at).join(""));
+    push(at, token.w, token.p);
+    cursor = at + word.length;
+  }
+  if (cursor < chars.length) push(cursor, chars.slice(cursor).join(""));
+
+  const parts: Segment[] = [];
+  for (const part of raw) {
+    const prev = parts.at(-1);
+    if (prev && joinsAlnum(prev.text, part.text)) {
+      prev.text += part.text;
+      prev.length += part.length;
+      prev.pos = undefined;
+    } else {
+      parts.push({ ...part });
+    }
+  }
+  return parts;
+}
+
 /** 标记每个位置前一位的断点等级 */
 function breakLevels(text: string, size: number): Uint8Array {
   const levels = new Uint8Array(size + 1);
   const chars = [...text];
+  const parts = jiebaParts(text);
 
-  if (!segmenter) {
-    let index = 0;
-    for (const ch of chars) {
-      index += 1;
-      if (TAIL_PUNCT.test(ch)) levels[index] = Break.AfterPunct;
-    }
-    return levels;
+  // 词内部的单字后缀（「生鲜区」整词被切出时）同样不许断在它前面
+  for (const part of parts) {
+    if (part.length <= 1) continue;
+    const last = part.text.slice(-1);
+    if (SUFFIX.has(last)) levels[part.index + part.length - 1] = Break.Forbidden;
   }
-
-  const parts: Segment[] = [...segmenter.segment(text)].map((part) => ({
-    index: part.index,
-    length: [...part.segment].length,
-    text: part.segment,
-  }));
 
   for (let i = 1; i < parts.length; i++) {
     const prev = parts[i - 1];
@@ -290,9 +363,9 @@ function optLines(chars: string[], width: number[], maxChars: number, levels: Ui
   return preferred ?? relaxed;
 }
 
-/** 按可见宽度折行，行间用 \N */
-export function wrapAssText(text: string, maxChars: number): string {
-  if (maxChars < 4) return text;
+/** 按可见宽度折行，返回每行文本 */
+export function wrapLines(text: string, maxChars: number): string[] {
+  if (maxChars < 4) return [text];
 
   const chars = [...text];
   // width[i]：前 i 个字的累计可见宽度
@@ -300,11 +373,11 @@ export function wrapAssText(text: string, maxChars: number): string {
   for (const ch of chars) width.push((width[width.length - 1] as number) + charWidth(ch));
   const total = width[width.length - 1] as number;
   const n = chars.length;
-  if (total <= maxChars) return text;
+  if (total <= maxChars) return [text];
 
   const levels = breakLevels(text, n);
   const cuts = optLines(chars, width, maxChars, levels);
-  if (!cuts) return text;
+  if (!cuts) return [text];
 
   const lines: string[] = [];
   let at = 0;
@@ -312,8 +385,103 @@ export function wrapAssText(text: string, maxChars: number): string {
     lines.push(chars.slice(at, cut).join(""));
     at = cut;
   }
+  return lines;
+}
 
-  return lines.join("\\N");
+/** 按可见宽度折行，行间用 \N */
+export function wrapAssText(text: string, maxChars: number): string {
+  return wrapLines(text, maxChars).join("\\N");
+}
+
+/** 单条字幕最多渲染的行数；再多会顶进画面中部的信息板 */
+export const MAX_SUBTITLE_LINES = 3;
+
+/** 可见宽度：汉字 1，半角 0.5 */
+export function textWidth(text: string): number {
+  let width = 0;
+  for (const ch of text) width += charWidth(ch);
+  return width;
+}
+
+/** 按标点切出的最小语义段，标点跟着前一段走 */
+const CLAUSE = /[^，。、；：！？…]+[，。、；：！？…]?/g;
+
+/**
+ * 优先在标点后切长 cue，找不到合规切法时返回 null。
+ * 直接按 3 行硬切会把「永辉广州」拆到两条 cue，观众要等下一句才知道是同一家店。
+ */
+function punctuationChunks(text: string, maxChars: number): string[] | null {
+  const clauses = (text.match(CLAUSE) ?? [text]).map((clause) => clause.trim()).filter(Boolean);
+  if (clauses.length < 2) return null;
+
+  const fits = (candidate: string) => wrapLines(escapeAssText(candidate), maxChars).length <= MAX_SUBTITLE_LINES;
+
+  // best[i]：clauses[i..] 最少切成几段；next[i] 记录第一段结束的位置
+  const count = clauses.length;
+  const best = new Array<number>(count + 1).fill(Number.POSITIVE_INFINITY);
+  const next = new Array<number>(count + 1).fill(-1);
+  best[count] = 0;
+
+  for (let i = count - 1; i >= 0; i--) {
+    let joined = "";
+    for (let j = i; j < count; j++) {
+      joined += clauses[j] ?? "";
+      if (!fits(joined)) break;
+      const rest = best[j + 1] ?? Number.POSITIVE_INFINITY;
+      if (rest + 1 < (best[i] ?? Number.POSITIVE_INFINITY)) {
+        best[i] = rest + 1;
+        next[i] = j + 1;
+      }
+    }
+  }
+
+  if (!Number.isFinite(best[0])) return null;
+
+  const chunks: string[] = [];
+  for (let i = 0; i < count;) {
+    const j = next[i] ?? -1;
+    if (j <= i) return null;
+    chunks.push(clauses.slice(i, j).join(""));
+    i = j;
+  }
+  return chunks.length > 1 ? chunks : null;
+}
+
+/** 退路：按行硬切，保证超长 cue 仍能被拆开 */
+function lineChunks(lines: string[]): string[] {
+  const chunks: string[] = [];
+  for (let i = 0; i < lines.length; i += MAX_SUBTITLE_LINES) {
+    chunks.push(lines.slice(i, i + MAX_SUBTITLE_LINES).join(""));
+  }
+  return chunks;
+}
+
+/**
+ * 超长字幕切成多条按时间先后播放。
+ *
+ * 一条台词折出四五行时，顶上几行会压住信息板；这里优先在标点处切成
+ * 每段最多 MAX_SUBTITLE_LINES 行，时长按各段可见宽度分配，读音不变。
+ */
+export function splitLongCue(cue: SubtitleCue, maxChars: number): SubtitleCue[] {
+  if (cue.style !== "Subtitle" || cue.end <= cue.start) return [cue];
+
+  const lines = wrapLines(escapeAssText(cue.text), maxChars);
+  if (lines.length <= MAX_SUBTITLE_LINES) return [cue];
+
+  const chunks = punctuationChunks(cue.text, maxChars) ?? lineChunks(lines);
+
+  const widths = chunks.map((chunk) => textWidth(chunk));
+  const total = widths.reduce((sum, width) => sum + width, 0) || 1;
+  const duration = cue.end - cue.start;
+
+  const pieces: SubtitleCue[] = [];
+  let start = cue.start;
+  chunks.forEach((chunk, i) => {
+    const end = i === chunks.length - 1 ? cue.end : start + (duration * (widths[i] ?? 0)) / total;
+    pieces.push({ ...cue, text: chunk, start, end });
+    start = end;
+  });
+  return pieces;
 }
 
 /** 转义后折行 */

@@ -26,6 +26,22 @@ test("完全没有交集时报跑题", () => {
   );
 });
 
+test("auto plant 不能命中植物标签", () => {
+  // 实测讲「中资持股/奔驰」的段落被配上了水边野燕麦，标签里的 plant 被当成汽车工厂
+  const botanical = "wild oat, grass, seedhead, stalk, plant, sea, water, wave, turquoise, sunlight";
+  assert.equal(relevanceOf(botanical, "vertical auto plant"), 0);
+  assert.equal(relevanceScore(botanical, "vertical auto plant"), 0);
+
+  // 真正的工厂标签同时带 auto / factory 语境，照常判贴合
+  assert.equal(
+    relevanceOf("auto plant, car factory, assembly line, manufacturing, industrial", "vertical auto plant"),
+    2,
+  );
+
+  // 检索词自己没给汽车语境时，plant 仍按普通词匹配
+  assert.equal(relevanceOf(botanical, "vertical plant"), 1);
+});
+
 test("画幅词与载体词都不进内容词", () => {
   assert.deepEqual(contentWordsOf("vertical short drama"), ["short", "drama"]);
   assert.deepEqual(contentWordsOf("portrait stock chart"), ["stock", "chart"]);
@@ -112,6 +128,16 @@ test("命中强度只数强词，供同档位内排序", () => {
 test("真实的 3D 动画素材仍能判成贴合", () => {
   // 第 3 段稿子讲数字人、3D 动画，这一段的两条候选确实对得上
   assert.equal(relevanceOf("skull, eyes, bones, fear, horror, 3d, animation, skeleton", "vertical 3d animation"), 2);
+});
+
+test("影视工业词不算内容命中，自然空镜蹭不到商誉减值", () => {
+  // 自然纪录片标签里带 video production，不能让 `film production` 靠它凑成贴合
+  const nature =
+    "low altitude flight, video production, nature documentary, spring photos, landscape shots, field, plant world, film sequence, nature experience, landscape film, natural scenery, spring landscape, film project, video art";
+  assert.equal(relevanceOf(nature, "vertical film production"), 1);
+  assert.equal(relevanceOf(nature, "vertical tv drama"), 0);
+  // 内容词本身仍然有效
+  assert.equal(relevanceOf("short drama series, vertical, streaming app, smartphone", "vertical short drama"), 2);
 });
 
 /**

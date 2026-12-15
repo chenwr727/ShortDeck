@@ -6,6 +6,8 @@ export type TitleCardProps = {
   subtitle?: string;
   label?: string;
   accent?: string;
+  /** 素材抽帧的 data URI；有它就用真实画面当封面底图 */
+  bgImage?: string;
   width: number;
   height: number;
   fps: number;
@@ -14,13 +16,13 @@ export type TitleCardProps = {
 
 const FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif';
 
-export const TitleCard: React.FC<TitleCardProps> = ({ title, subtitle, label, accent = "#ff5a3c" }) => {
+export const TitleCard: React.FC<TitleCardProps> = ({ title, subtitle, label, accent = "#ff5a3c", bgImage }) => {
   const frame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
 
   const fontSize = Math.round(width * 0.092);
-  // 两侧各留 9% 边距，中文字宽约等于字号，按可用宽度算每行字数
-  const available = width * 0.82;
+  // 左边 9% 让出呼吸感，右边 14% 避开平台的点赞/评论图标列
+  const available = width * 0.77;
   const lines = wrapTitle(title, Math.max(6, Math.floor(available / (fontSize * 1.02))));
 
   const titleSize = fontSize * (lines.length >= 4 ? 0.72 : lines.length === 3 ? 0.82 : 1);
@@ -31,21 +33,11 @@ export const TitleCard: React.FC<TitleCardProps> = ({ title, subtitle, label, ac
    * 入场节奏按时长自适应：只占前一半，剩余留白，时长越长节奏越慢。
    */
   const entrance = Math.max(10, Math.round(durationInFrames * 0.5));
-  const lineIn = Math.max(10, Math.round(entrance * 0.55));
-  const lineStep = Math.max(1, Math.round(entrance * 0.1));
   const accentDelay = Math.round(entrance * 0.6);
   const accentIn = Math.max(8, Math.round(entrance * 0.3));
-  const subtitleDelay = Math.round(entrance * 0.72);
-  const subtitleIn = Math.max(8, Math.round(entrance * 0.28));
 
   const fadeIn = spring({ frame, fps, config: { damping: 200 }, durationInFrames: Math.round(entrance * 0.6) });
   const accentGrow = spring({ frame: frame - accentDelay, fps, config: { damping: 200 }, durationInFrames: accentIn });
-  const subtitleSpring = spring({
-    frame: frame - subtitleDelay,
-    fps,
-    config: { damping: 200 },
-    durationInFrames: subtitleIn,
-  });
 
   // 整段轻微推近，避免画面"死"在最后一帧
   const scale = interpolate(frame, [0, durationInFrames], [1, 1.025], { extrapolateRight: "clamp" });
@@ -65,8 +57,29 @@ export const TitleCard: React.FC<TitleCardProps> = ({ title, subtitle, label, ac
 
   return (
     <AbsoluteFill style={{ backgroundColor: "#080b12", fontFamily: FONT }}>
-      <AbsoluteFill style={{ background: "linear-gradient(165deg, #080b12 0%, #101828 55%, #080b12 100%)" }} />
-      <AbsoluteFill style={{ background: `radial-gradient(circle at 50% 36%, ${accent}26 0%, transparent 58%)` }} />
+      {bgImage ? (
+        <>
+          <AbsoluteFill
+            style={{
+              backgroundImage: `url(${bgImage})`,
+              backgroundPosition: "center",
+              backgroundSize: "cover",
+              filter: "brightness(0.54) saturate(0.95)",
+            }}
+          />
+          {/* 压暗 + 底部加深：标题压在真实画面上，仍然要一眼读清 */}
+          <AbsoluteFill
+            style={{
+              background: `linear-gradient(180deg, rgba(4,6,10,0.62) 0%, rgba(4,6,10,0.28) 38%, rgba(4,6,10,0.9) 100%), radial-gradient(circle at 50% 30%, ${accent}22 0%, transparent 56%)`,
+            }}
+          />
+        </>
+      ) : (
+        <>
+          <AbsoluteFill style={{ background: "linear-gradient(165deg, #080b12 0%, #101828 55%, #080b12 100%)" }} />
+          <AbsoluteFill style={{ background: `radial-gradient(circle at 50% 36%, ${accent}26 0%, transparent 58%)` }} />
+        </>
+      )}
 
       {/* 斜向光带：给纯色底一层方向感，随进度缓慢横扫 */}
       <AbsoluteFill
@@ -76,7 +89,7 @@ export const TitleCard: React.FC<TitleCardProps> = ({ title, subtitle, label, ac
         }}
       />
 
-      {watermark ? (
+      {watermark && !bgImage ? (
         <div
           style={{
             /*
@@ -105,13 +118,15 @@ export const TitleCard: React.FC<TitleCardProps> = ({ title, subtitle, label, ac
         </div>
       ) : null}
 
-      <AbsoluteFill
-        style={{
-          opacity: 0.05,
-          backgroundImage: "linear-gradient(rgba(255,255,255,0.6) 1px, transparent 1px)",
-          backgroundSize: `100% ${Math.round(height * 0.062)}px`,
-        }}
-      />
+      {bgImage ? null : (
+        <AbsoluteFill
+          style={{
+            opacity: 0.05,
+            backgroundImage: "linear-gradient(rgba(255,255,255,0.6) 1px, transparent 1px)",
+            backgroundSize: `100% ${Math.round(height * 0.062)}px`,
+          }}
+        />
+      )}
       <AbsoluteFill
         style={{ boxShadow: `inset 0 0 ${Math.round(width * 0.28)}px ${Math.round(width * 0.1)}px rgba(0,0,0,0.8)` }}
       />
@@ -120,7 +135,7 @@ export const TitleCard: React.FC<TitleCardProps> = ({ title, subtitle, label, ac
         style={{
           alignItems: "center",
           justifyContent: "center",
-          padding: `0 ${Math.round(width * 0.09)}px`,
+          padding: `0 ${Math.round(width * 0.14)}px 0 ${Math.round(width * 0.09)}px`,
           transform: `scale(${scale})`,
         }}
       >
@@ -152,32 +167,21 @@ export const TitleCard: React.FC<TitleCardProps> = ({ title, subtitle, label, ac
           ) : null}
 
           <div style={{ height: titleHeight }}>
-            {lines.map((line, index) => {
-              const enter = spring({
-                frame: frame - Math.round(entrance * 0.15) - index * lineStep,
-                fps,
-                config: { damping: 200, stiffness: 130 },
-                durationInFrames: lineIn,
-              });
-
-              return (
-                <div
-                  key={`${line}-${index}`}
-                  style={{
-                    color: "#ffffff",
-                    fontSize: titleSize,
-                    fontWeight: 800,
-                    lineHeight,
-                    letterSpacing: "-0.02em",
-                    whiteSpace: "nowrap",
-                    opacity: enter,
-                    transform: `translateY(${(1 - enter) * titleSize * 0.42}px)`,
-                  }}
-                >
-                  {line}
-                </div>
-              );
-            })}
+            {lines.map((line, index) => (
+              <div
+                key={`${line}-${index}`}
+                style={{
+                  color: "#ffffff",
+                  fontSize: titleSize,
+                  fontWeight: 800,
+                  lineHeight,
+                  letterSpacing: "-0.02em",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {line}
+              </div>
+            ))}
           </div>
 
           <div
@@ -198,8 +202,6 @@ export const TitleCard: React.FC<TitleCardProps> = ({ title, subtitle, label, ac
                 fontSize: Math.round(width * 0.036),
                 fontWeight: 400,
                 lineHeight: 1.55,
-                opacity: subtitleSpring,
-                transform: `translateY(${(1 - subtitleSpring) * 16}px)`,
                 maxWidth: "92%",
               }}
             >

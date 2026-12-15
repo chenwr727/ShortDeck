@@ -33,7 +33,7 @@ Backend spawn: `process.execPath` + `tsx/dist/cli.mjs` + `server/src/index.ts`, 
 | Development | Fixed `4000`; reused if already running (avoids spawning a duplicate) |
 | Packaged | Dynamically allocated via `findFreePort()` |
 
-When reusing an externally started backend, `backend.proc === null`. "Save and restart backend" cannot work in that case — the IPC handler returns `reused: true` and the UI tells the user to restart manually.
+When reusing an externally started backend, `backend.proc === null`. `settings:restart` cannot stop it in that case — the IPC handler returns `reused: true`; normal settings saves do not depend on a restart.
 
 ### Portable Mode
 
@@ -112,7 +112,7 @@ Field descriptions live in the [main README's configuration table](../README_EN.
 pnpm dist:win     # build → electron-builder → artifact self-check
 ```
 
-Artifact: `desktop/release/ShortDeck-<version>-win-portable.zip` — currently about 214 MB / 2719 entries at `0.2.1`. `compression: maximum` makes the zip stage very slow; switch to `normal` temporarily during day-to-day iteration.
+Artifact: `desktop/release/ShortDeck-<version>-win-portable.zip` — the standard `0.2.1` release is about 189 MB (zip, varies by version). The card-enabled slim package is about 206 MB; see [docs/packaging.md](../docs/packaging.md) for build commands. `compression: maximum` makes the zip stage very slow; switch to `normal` temporarily during day-to-day iteration.
 
 Unzip and run; data lands in the sibling `UserData/`:
 
@@ -170,8 +170,8 @@ If `web/dist/index.html` is missing the backend serves no frontend. Run `pnpm bu
 **Backend won't start**
 Logs appear in the Electron console with a `[server]` prefix. Common causes: `tsx` not installed (the error lists the paths it tried), port in use, `server/src/index.ts` missing.
 
-**"Save and restart backend" does nothing**
-The backend was started externally (`pnpm dev:server` was already running). The main process cannot stop it — restart it manually.
+**`settings:restart` does nothing**
+The backend was started externally (`pnpm dev:server` was already running). The main process cannot stop it — restart it manually. Normal settings saves do not depend on this IPC.
 
 **Files missing after packaging**
 Run `npm run verify` inside `desktop/`. It checks `build/bin`, `build/resources/payload`, `web/dist`, `dist/main.js` item by item, then the actual artifacts under `release/win-unpacked/resources`.

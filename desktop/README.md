@@ -33,7 +33,7 @@ health() 检查 LLM Key    → 未配置则弹设置页
 | 开发态 | 固定 `4000`，已在运行则直接复用（避免重复拉起） |
 | 打包态 | `findFreePort()` 动态分配 |
 
-复用外部后端时 `backend.proc === null`，此时「保存并重启后端」无法生效，IPC 返回 `reused: true`，界面会提示手动重启。
+复用外部后端时 `backend.proc === null`，此时 `settings:restart` 无法停掉它，IPC 返回 `reused: true`；常规设置保存不依赖重启。
 
 ### 免安装模式
 
@@ -112,7 +112,7 @@ Electron 在开发态会复用已在运行的 `:4000` 后端。调试用 `SHORTD
 pnpm dist:win     # 构建 → electron-builder → 产物自检
 ```
 
-产物：`desktop/release/ShortDeck-<version>-win-portable.zip`，当前 `0.2.1` 约 214 MB / 2719 个条目。`compression: maximum` 让 zip 阶段要跑很久，日常迭代可临时改成 `normal`。
+产物：`desktop/release/ShortDeck-<version>-win-portable.zip`，当前 `0.2.1` 标准包约 189 MB（发布 zip，随版本浮动）。带卡片的 slim 包约 206 MB，构建方式见 [docs/packaging.md](../docs/packaging.md)。`compression: maximum` 让 zip 阶段要跑很久，日常迭代可临时改成 `normal`。
 
 解压即用，数据落在同级 `UserData/`：
 
@@ -170,8 +170,8 @@ pnpm 默认的符号链接结构打包后会失效，必须重装成扁平依赖
 **后端起不来**
 日志以 `[server]` 前缀打在 Electron 控制台。常见原因：`tsx` 没装（提示会列出尝试过的路径）、端口被占、`server/src/index.ts` 缺失。
 
-**「保存并重启后端」无反应**
-后端是外部启动的（`pnpm dev:server` 先跑起来了），主进程停不掉它，需手动重启。
+**`settings:restart` 无反应**
+后端是外部启动的（`pnpm dev:server` 先跑起来了），主进程停不掉它，需手动重启；常规设置保存不依赖这个 IPC。
 
 **打包后缺文件**
 在 `desktop/` 下跑 `npm run verify`，它会逐项检查 `build/bin`、`build/resources/payload`、`web/dist`、`dist/main.js`；再检查 `release/win-unpacked/resources` 下的实际产物。
