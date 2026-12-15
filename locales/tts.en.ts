@@ -10,7 +10,8 @@ export const tts = {
   engineDoubao: "Doubao Seed-TTS",
   engineEdge: "Edge voices",
   hint: "Synthesizes voiceover sentence by sentence. Intermediates are saved to disk, so cache hits are reused.",
-  hint2: "Pick a voice per character. After you confirm, voiceover, footage matching and compositing run in order.",
+  hint2:
+    "Pick a voice per character. After you confirm, voiceover and footage matching run; the task then pauses for footage review.",
   hintSetup:
     "Voiceover hasn't started. Confirm voice and speed, then hit Start. Finished sentences stay on disk, so an interruption only fills in the gaps.",
   nextMaterial: "Next: footage",

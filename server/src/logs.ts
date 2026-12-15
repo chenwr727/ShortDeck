@@ -461,8 +461,8 @@ export const LOG_TEXT = {
   },
   bgmFailed: { zh: "BGM 生成失败，跳过混音", en: "BGM generation failed; skipping the mix" },
   bgmOff: {
-    zh: "配置里关掉了 BGM，本次只保留配音",
-    en: "BGM is off in the config; keeping the voice-over only",
+    zh: "配置里关掉了 BGM，本次不混入背景音乐",
+    en: "BGM is off in the config; skipping background music this run",
   },
   sfxFailed: {
     zh: "音效生成失败，本次不加音效",

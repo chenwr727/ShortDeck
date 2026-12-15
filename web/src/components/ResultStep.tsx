@@ -113,7 +113,7 @@ export function ResultStep(props: ResultStepProps) {
   });
 
   return (
-    <Panel title={t("result.title")} desc={hasVideo ? t("result.hint") : t("render.hintNoTts")} fill>
+    <Panel title={t("result.title")} desc={hasVideo ? t("result.hintFinal") : t("render.hintNoTts")} fill>
       {/* 有片子时收起配置与日志，把高度留给预览 */}
       <ConfigSection title={t("render.params")} summary={configSummary} open={layout.configOpen} resetKey={stepStage}>
         <div className="row">

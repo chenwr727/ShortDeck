@@ -2967,7 +2967,10 @@ body.prompt-window #root {
   background: var(--aisv-ok);
 }
 
-/* 内容区：左右 24 与标题行文字对齐，底部留出滚动余量 */
+/*
+ * 内容区：左右 24 与标题行文字对齐，底部留出状态气泡的高度，
+ * 滚到底时字数统计不会被「已保存」盖住。
+ */
 .pm-standalone .options,
 .pm-overlay .options {
   grid-area: options;
@@ -2975,7 +2978,7 @@ body.prompt-window #root {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  padding: 0 24px 24px;
+  padding: 0 24px 56px;
   overflow-y: auto;
   transition: opacity var(--aisv-t-fast) var(--aisv-ease);
 }

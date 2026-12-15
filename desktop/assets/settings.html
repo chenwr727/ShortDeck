@@ -399,12 +399,15 @@
 
 
 
-      /* 内容区：pad 0/24/24，自身滚动 */
+      /*
+       * 内容区：左右 24，底部留出状态气泡的高度，滚到底时最后一项
+       * 不会被「已保存」盖住。
+       */
       .options {
         grid-area: options;
         min-width: 0;
         min-height: 0;
-        padding: 0 24px 24px;
+        padding: 0 24px 56px;
         overflow-y: auto;
       }
 
@@ -710,15 +713,19 @@
         }
       }
 
-      /* 文字按钮：低权重，用于「测试连接」「恢复默认值」 */
+      /*
+       * 文字按钮：低权重，用于「测试连接」。
+       * 保留发丝描边，否则灰字看起来像禁用态。
+       */
       .btn.text {
         height: 28px;
-        padding: 0 10px;
-        box-shadow: none;
+        padding: 0 12px;
+        border-radius: var(--radius-sm);
+        box-shadow: inset 0 0 0 1px var(--border-l3);
         background: transparent;
         font-size: 13px;
         font-weight: 400;
-        color: var(--label-tertiary);
+        color: var(--label-secondary);
       }
 
       @media (hover: hover) {
@@ -1796,11 +1803,16 @@
         return "";
       }
 
-      /** 导航上的绿点/黄点：这个分区里配了 Key 的项有没有填 */
+      /**
+       * 导航上的绿点/黄点：这个分区里配了 Key 的项有没有填。
+       *
+       * 配音分区的 Key 是可选的：Edge 默认就能用，没填 CosyVoice / Seed
+       * 不该标成「未配置」。只有填了可选 Key 才用绿点提示。
+       */
       const NAV_KEYS = {
-        llm: ["LLM_API_KEY"],
-        tts: ["DASHSCOPE_API_KEY", "SEED_TTS_API_KEY"],
-        material: ["PIXABAY_API_KEY", "PEXELS_API_KEY"],
+        llm: { keys: ["LLM_API_KEY"], optional: false },
+        tts: { keys: ["DASHSCOPE_API_KEY", "SEED_TTS_API_KEY"], optional: true },
+        material: { keys: ["PIXABAY_API_KEY", "PEXELS_API_KEY"], optional: false },
       };
 
       function paintNavState() {
@@ -1809,10 +1821,12 @@
           const btn = navList.querySelector(`.nav-cell[data-section="${section.id}"]`);
           if (!btn) continue;
           btn.querySelector(".nav-dot")?.remove();
-          const keys = NAV_KEYS[section.id];
-          if (!keys) continue;
+          const spec = NAV_KEYS[section.id];
+          if (!spec) continue;
 
-          const filled = keys.some((key) => String(values[key] ?? "").trim() !== "");
+          const filled = spec.keys.some((key) => String(values[key] ?? "").trim() !== "");
+          if (!filled && spec.optional) continue;
+
           const dot = document.createElement("span");
           dot.className = filled ? "nav-dot" : "nav-dot warn";
           dot.title = filled ? t("nav.configured") : t("nav.unconfigured");

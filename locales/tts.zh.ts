@@ -8,7 +8,7 @@ export const tts = {
   engineDoubao: "豆包 Seed-TTS",
   engineEdge: "Edge 语音",
   hint: "逐句合成配音，中间产物都会落盘，命中缓存会直接复用。",
-  hint2: "按角色选择音色；确认后开始配音、找素材并合成成片。",
+  hint2: "按角色选择音色；确认后开始配音并匹配素材，完成后停在素材确认页。",
   hintSetup: "配音还没开始：确认音色与语速后，点「开始生成配音」。已合成的句子会落盘，中断后只补缺失的部分。",
   nextMaterial: "下一步：素材确认",
   paragraph: "第 {n} 段",
