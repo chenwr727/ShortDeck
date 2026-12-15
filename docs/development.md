@@ -55,12 +55,12 @@ desktop/     Electron 外壳：窗口与自绘菜单、拉起后端、设置面�
 server/      Fastify 后端
              src/pipeline/  抓取写稿 / 分句 / 配音 / 素材 / 版式卡 / 合成
              src/services/  LLM、TTS（edge / cosyvoice / seed）、素材站、ffmpeg、字幕、Remotion、音效
-             src/task/      任务状态机与流水线编排（三个人工确认点，版式那步可关）
+             src/task/      任务状态机与流水线编排（剧本、素材/版式两次人工确认）
              src/card-templates.ts  卡片模板清单（片头 / 章节 / 片尾 / 兜底观点卡）
              assets/prompts/  内置提示词模板，可用数据目录下的 prompts/ 覆盖
              data/          运行期产物：workspaces/、cache/、out/（不入库）
 web/         React + Vite 前端，打包态由后端托管
-remotion/    可选 Remotion 子工程：片头 / 片尾 / 版式卡（独立依赖，不打包进桌面版）
+remotion/    可选 Remotion 子工程：片头 / 片尾 / 版式卡（slim 发布包带运行时；标准包不带）
 docs/        详细文档，中英双版
 ```
 
