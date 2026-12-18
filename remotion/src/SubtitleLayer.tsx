@@ -10,10 +10,14 @@ export type SubtitleLayerCue = {
   start: number;
   end: number;
   style: "Subtitle" | "Title";
+  /** 与卡片要点联动的待高亮关键词 */
+  highlight?: string[];
 };
 
 export type SubtitleLayerProps = {
   cues: SubtitleLayerCue[];
+  /** 卡片联动高亮主色（#rrggbb） */
+  accent?: string;
   width: number;
   height: number;
   fps: number;
@@ -115,9 +119,62 @@ function textStyle(s: CueStyle, fontName: string) {
   };
 }
 
+/** 与服务端 subtitle.ts 的 MARK_SKIP 一致：标点空白不参与关键词匹配 */
+const HIGHLIGHT_SKIP = /[\s，,。.！!？?；;：:、“”‘’"'（）()《》〈〉【】…—\-·~\\]/;
+
+/** 逐行算出关键词命中区间（忽略标点空白，允许跨行命中） */
+function highlightRangesByLine(lines: string[], patterns: string[]): { start: number; end: number }[][] {
+  const charsByLine = lines.map((line) => Array.from(line));
+  const positions: { line: number; col: number }[] = [];
+  let normalized = "";
+  charsByLine.forEach((chars, line) => {
+    chars.forEach((ch, col) => {
+      if (HIGHLIGHT_SKIP.test(ch)) return;
+      normalized += ch;
+      positions.push({ line, col });
+    });
+  });
+
+  const ranges = charsByLine.map(() => [] as { start: number; end: number }[]);
+  for (const pattern of patterns) {
+    const needle = Array.from(pattern)
+      .filter((ch) => !HIGHLIGHT_SKIP.test(ch))
+      .join("");
+    if (needle.length < 2) continue;
+    let from = 0;
+    while (from <= normalized.length - needle.length) {
+      const at = normalized.indexOf(needle, from);
+      if (at < 0) break;
+      const first = positions[at];
+      const after = positions[at + needle.length - 1];
+      if (first && after) {
+        for (let line = first.line; line <= after.line; line++) {
+          const start = line === first.line ? first.col : 0;
+          const end = line === after.line ? after.col + 1 : charsByLine[line]!.length;
+          if (end > start) ranges[line]!.push({ start, end });
+        }
+      }
+      from = at + needle.length;
+    }
+  }
+
+  return ranges.map((list) => {
+    list.sort((a, b) => a.start - b.start || b.end - a.end);
+    const merged: { start: number; end: number }[] = [];
+    for (const range of list) {
+      const last = merged[merged.length - 1];
+      if (last && range.start <= last.end) last.end = Math.max(last.end, range.end);
+      else merged.push({ ...range });
+    }
+    return merged;
+  });
+}
+
 const Cue: React.FC<{ cue: SubtitleLayerCue; props: SubtitleLayerProps }> = ({ cue, props: p }) => {
   const s = styleOf(cue, p);
   const title = cue.style === "Title";
+  const highlightAccent = !title && cue.highlight && cue.highlight.length > 0 ? p.accent : undefined;
+  const rangesByLine = highlightAccent ? highlightRangesByLine(cue.lines, cue.highlight ?? []) : null;
 
   // Alignment 2 = 底边居中，MarginV 是文字块底边到画面底边的距离
   // Alignment 5 = 顶边居中，MarginV 换成到顶边的距离
@@ -140,9 +197,34 @@ const Cue: React.FC<{ cue: SubtitleLayerCue; props: SubtitleLayerProps }> = ({ c
       }}
     >
       <div style={{ width: available, textAlign: "center", ...textStyle(s, p.fontName) }}>
-        {cue.lines.map((line, i) => (
-          <div key={i}>{line}</div>
-        ))}
+        {cue.lines.map((line, i) => {
+          const ranges = rangesByLine?.[i];
+          if (!highlightAccent || !ranges || ranges.length === 0) return <div key={i}>{line}</div>;
+          const chars = Array.from(line);
+          const segments: { text: string; hl: boolean }[] = [];
+          let cursor = 0;
+          for (const range of ranges) {
+            const start = Math.max(cursor, Math.min(chars.length, range.start));
+            const end = Math.max(start, Math.min(chars.length, range.end));
+            if (start > cursor) segments.push({ text: chars.slice(cursor, start).join(""), hl: false });
+            if (end > start) segments.push({ text: chars.slice(start, end).join(""), hl: true });
+            cursor = end;
+          }
+          if (cursor < chars.length) segments.push({ text: chars.slice(cursor).join(""), hl: false });
+          return (
+            <div key={i}>
+              {segments.map((segment, j) =>
+                segment.hl ? (
+                  <span key={j} style={{ color: highlightAccent }}>
+                    {segment.text}
+                  </span>
+                ) : (
+                  <span key={j}>{segment.text}</span>
+                ),
+              )}
+            </div>
+          );
+        })}
       </div>
     </div>
   );

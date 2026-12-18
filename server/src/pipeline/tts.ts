@@ -9,6 +9,7 @@ import type {
   AudioFileInfo,
   AudioManifest,
   AudioParagraph,
+  AudioWordTiming,
   TaskContext,
   Transcript,
   TtsEngine,
@@ -45,17 +46,50 @@ function voiceList(engine: TtsEngine): string[] {
   return voicesFor(engine).map((voice) => voice.id);
 }
 
+/** 词边界侧车文件：`1_2_1.words.json`，音频文件被复用（中断续跑）时还能找回词时间 */
+function wordsSidecar(workspace: string, base: string): string {
+  return path.join(workspace, `${base}.words.json`);
+}
+
+function readWordsSidecar(workspace: string, base: string): AudioWordTiming[] | undefined {
+  const file = wordsSidecar(workspace, base);
+  if (!fs.existsSync(file)) return undefined;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, "utf-8")) as unknown;
+    if (!Array.isArray(parsed)) return undefined;
+    const words = parsed.filter(
+      (entry): entry is AudioWordTiming =>
+        Boolean(entry) &&
+        typeof (entry as AudioWordTiming).text === "string" &&
+        Number.isFinite((entry as AudioWordTiming).start) &&
+        Number.isFinite((entry as AudioWordTiming).end),
+    );
+    return words.length > 0 ? words : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function synthesizeWithRetry(
   ctx: TaskContext,
   engine: TtsEngineRuntime,
   text: string,
   voice: string,
   retries = 3,
-): Promise<Buffer> {
+): Promise<{ audio: Buffer; words?: AudioWordTiming[] }> {
   let lastError: unknown;
   for (let attempt = 0; attempt < retries; attempt++) {
     try {
-      return await engine.synthesize({ text, voice, signal: ctx.signal });
+      let words: AudioWordTiming[] | undefined;
+      const audio = await engine.synthesize({
+        text,
+        voice,
+        signal: ctx.signal,
+        onWords: (next) => {
+          words = next;
+        },
+      });
+      return { audio, words };
     } catch (error) {
       lastError = error;
       if (ctx.signal.aborted) throw error;
@@ -96,7 +130,9 @@ export async function runTtsStage(
     ctx.log(logText("ttsScriptChanged"), "warn");
     fs.rmSync(manifestFile, { force: true });
     for (const name of fs.readdirSync(ctx.workspace)) {
-      if (/^\d+_\d+_\d+\.(wav|mp3)$/i.test(name)) fs.rmSync(path.join(ctx.workspace, name), { force: true });
+      if (/^\d+_\d+_\d+\.(wav|mp3)$|^\d+_\d+_\d+\.words\.json$/i.test(name)) {
+        fs.rmSync(path.join(ctx.workspace, name), { force: true });
+      }
     }
   }
 
@@ -151,17 +187,24 @@ export async function runTtsStage(
         const text = (texts[si] ?? "").trim();
         if (!text) continue;
 
-        let file = existingAudio(ctx.workspace, `${base}_${si + 1}`);
+        const clipBase = `${base}_${si + 1}`;
+        let file = existingAudio(ctx.workspace, clipBase);
+        let words: AudioWordTiming[] | undefined;
         if (file) {
           ctx.log(logText("reuseAudio", { file: path.basename(file) }));
+          words = readWordsSidecar(ctx.workspace, clipBase);
         } else {
-          const buf = await synthesizeWithRetry(ctx, engine, text, voice);
-          file = path.join(ctx.workspace, `${base}_${si + 1}.${detectAudioExt(buf)}`);
-          fs.writeFileSync(file, buf);
+          const synthesized = await synthesizeWithRetry(ctx, engine, text, voice);
+          file = path.join(ctx.workspace, `${clipBase}.${detectAudioExt(synthesized.audio)}`);
+          fs.writeFileSync(file, synthesized.audio);
+          words = synthesized.words;
+          if (words && words.length > 0) {
+            fs.writeFileSync(wordsSidecar(ctx.workspace, clipBase), JSON.stringify(words), "utf-8");
+          }
         }
 
         const duration = await audioDuration(file);
-        files.push({ file: path.basename(file), duration, text });
+        files.push({ file: path.basename(file), duration, text, ...(words && words.length > 0 ? { words } : {}) });
         paragraphDuration += duration;
       }
 

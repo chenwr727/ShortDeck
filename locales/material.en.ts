@@ -8,7 +8,7 @@ export const material = {
   beforeSection: "Before section {n}",
   cardApplied: "Section {n} now uses an info card. It takes effect when you confirm.",
   cardAutoHint:
-    "Decide per section which ones suit a person / compare / timeline / stat card, then generate and layer those automatically",
+    "Decide per section which ones suit a person / compare / timeline / stat card, then generate and layer those automatically; at most 2 per video, sections under 12s are skipped (you can still add cards per section)",
   cardCleared: "Section {n} is back to live footage",
   cardHint: "Turn this section's lines into a person / compare / timeline / stat card layered over the clip",
   cardLabel: "Info card",

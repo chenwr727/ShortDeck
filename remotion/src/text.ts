@@ -1,11 +1,18 @@
-import { Segment, useDefault } from "segmentit";
+import * as segmentitModule from "segmentit";
 
 /*
  * 中文没有空格，纯按字数断行会把「厨师」拆成「厨 / 师」。
  * 用 jieba 词典的纯 JS 实现先分词，再按词装行；Remotion 渲染在 Chrome 里，
  * 原生 nodejieba 进不来，segmentit 是能在浏览器里跑的 jieba 词典实现。
+ *
+ * 打包器走 ESM 构建（具名导出），Node 直接跑单测时走 CJS 构建（只有 default），
+ * 两种形态都接住，text.ts 才能在服务端单测里直接验证断行规则。
  */
-const jieba = useDefault(new Segment());
+const segmentit =
+  "Segment" in segmentitModule
+    ? segmentitModule
+    : ((segmentitModule as unknown as { default?: typeof segmentitModule }).default ?? segmentitModule);
+const jieba = segmentit.useDefault(new segmentit.Segment());
 
 /** jieba 分词，并把被切开的数字+单位重新粘起来（29块 + 9 → 29块9） */
 function tokensOf(text: string): string[] {
@@ -161,9 +168,41 @@ export function wrapTitle(text: string, perLine: number): string[] {
   const settled = avoidPunctuationStart(balance(picked));
   // 含数字的标题走 evenSplit，字符级挪动容易把 230亿 / 二十天 这类拆开
   if (/[\d零一二三四五六七八九十百千万亿两半]/.test(text)) {
-    return avoidPunctuationStart(evenSplit(text, perLine));
+    return avoidSplitNegation(avoidPunctuationStart(evenSplit(text, perLine)));
   }
-  return settled;
+  return avoidSplitNegation(settled);
+}
+
+/**
+ * 单字否定词不能吊在行尾：「贾老板不 / 造车了」会把「不造车」读成两截。
+ * 把行尾的否定字挪到下一行行首（上一行只剩它一个字时不动）。
+ */
+const NEGATION_HEAD = /[不没未别非无莫]/;
+
+function avoidSplitNegation(lines: string[]): string[] {
+  const out = [...lines];
+  for (let i = 0; i < out.length - 1; i++) {
+    const prev = out[i] ?? "";
+    const next = out[i + 1] ?? "";
+    if (!prev || !next) continue;
+    const chars = Array.from(prev);
+    if (chars.length <= 1) continue;
+    const last = chars.at(-1) ?? "";
+    if (!NEGATION_HEAD.test(last)) continue;
+    chars.pop();
+    out[i] = chars.join("");
+    out[i + 1] = last + next;
+  }
+  // 否定字被单独挤成一行时，并回下一行
+  for (let i = out.length - 2; i >= 0; i--) {
+    const cur = out[i] ?? "";
+    const next = out[i + 1] ?? "";
+    if (Array.from(cur).length === 1 && NEGATION_HEAD.test(cur) && next) {
+      out[i] = "";
+      out[i + 1] = cur + next;
+    }
+  }
+  return out.filter(Boolean);
 }
 
 /** 中文避头尾：标点不能出现在行首，把上一行最后一个字带下来 */

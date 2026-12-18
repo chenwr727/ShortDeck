@@ -5,7 +5,8 @@ export const material = {
   backToRender: "返回成片预览",
   beforeSection: "第 {n} 段前",
   cardApplied: "第 {n} 段已改用信息卡，确认后进入合成",
-  cardAutoHint: "逐段判断哪几段适合做成人物 / 对比 / 时间线 / 数据卡，适合的自动生成并叠在素材上",
+  cardAutoHint:
+    "逐段判断哪几段适合做成人物 / 对比 / 时间线 / 数据卡，自动生成并叠在素材上；整片最多 2 张、短于 12 秒的段落不配（可逐段手动加卡）",
   cardCleared: "第 {n} 段已恢复实拍素材",
   cardHint: "按这段台词生成人物 / 对比 / 时间线 / 数据卡，叠在这段素材上",
   cardLabel: "信息卡",

@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { charsPerLine, escapeAssText, MAX_SUBTITLE_LINES, splitLongCue, wrapAssText, wrapLines } from "./subtitle.js";
+import {
+  applyAssHighlight,
+  buildCueMarks,
+  charsPerLine,
+  escapeAssText,
+  findHighlightRanges,
+  hexToAssColour,
+  MAX_SUBTITLE_LINES,
+  markPlainText,
+  splitLongCue,
+  wrapAssText,
+  wrapLines,
+} from "./subtitle.js";
 
 /** 96 号字在 1080 宽、左右各 108 边距下的容量 */
 const MAX96 = charsPerLine(1080 - 108 - 108, 96);
@@ -191,4 +203,157 @@ test("短字幕和标题字幕不拆", () => {
 
   const title = { text: "很长的一条标题也不会被拆成多段", start: 0, end: 2, style: "Title" as const };
   assert.deepEqual(splitLongCue(title, MAX96), [title]);
+});
+
+/**
+ * 回归：成片里出现过「AI递 / 归」「所 / 以」。
+ *
+ * 中英交界的词接缝（AI|递归）被当成词内，词内断行代价又压不过行宽均衡，
+ * DP 就把「递归」「所以」劈到了两行。
+ */
+test("不把「AI递归」「所以」拆到两行", () => {
+  const text = "他发了十八分钟微博，理由叫AI递归——AI自己进化，人卷不动了，所以未来三年95%的车企可能消失。";
+  for (const maxChars of [MAX96, MAX72]) {
+    const raw = wrapAssText(escapeAssText(text), maxChars);
+    assert.ok(!raw.includes("递\\N归"), raw);
+    assert.ok(!raw.includes("所\\N以"), raw);
+    assert.ok(
+      wrapLines(escapeAssText(text), maxChars).some((line) => line.includes("AI递归")),
+      `「AI递归」被拆开了：「${raw}」`,
+    );
+  }
+});
+
+/**
+ * 回归：小数点被当成句读标点，行宽较窄时「249.8」被断成「249.」/「8万」。
+ */
+test("任何行宽下都不拆小数和数字", () => {
+  const text = "今年前三季度营收249.8万美元，涨了513.8%，几乎全来自机器人，汽车可以忽略不计。";
+  const SPLIT_NUMBER = /\d\.\|\d|\d\|\.\d|\d\|\d/;
+  for (let maxChars = 8; maxChars <= MAX72; maxChars++) {
+    const joined = linesOf(text, maxChars).join("|");
+    assert.ok(!SPLIT_NUMBER.test(joined), `${maxChars} 字宽把数字拆开了：「${joined}」`);
+  }
+});
+
+test("顿号不悬在行尾", () => {
+  const lines = linesOf("机器人累计卖了817台，表演、接待、安防、学校教具，全是小生意，但比烧钱的车强。", MAX72);
+  assert.ok(!lines.slice(0, -1).some((line) => line.endsWith("、")), lines.join(" / "));
+});
+
+test("竖屏单条字幕最多两行：超出的长台词按标点拆成多条 cue", () => {
+  assert.equal(MAX_SUBTITLE_LINES, 2);
+  const text = "他发了十八分钟微博，理由叫AI递归——AI自己进化，人卷不动了，所以未来三年95%的车企可能消失。";
+  const cue = { text, start: 10, end: 20, style: "Subtitle" as const };
+  const pieces = splitLongCue(cue, MAX72);
+
+  assert.equal(pieces.length, 2);
+  assert.equal(pieces.map((piece) => piece.text).join(""), text);
+  assert.equal(pieces[0]?.start, 10);
+  assert.equal(pieces.at(-1)?.end, 20);
+  for (const piece of pieces) {
+    assert.ok(wrapLines(escapeAssText(piece.text), MAX72).length <= MAX_SUBTITLE_LINES, piece.text);
+    assert.ok(!wrapAssText(escapeAssText(piece.text), MAX72).includes("递\\N归"), piece.text);
+  }
+});
+
+test("词时间锚点：去标点字位与真实时刻对齐", () => {
+  assert.equal(markPlainText("FF干了十二年，烧了四十个亿。"), "FF干了十二年烧了四十个亿");
+  const marks = buildCueMarks(
+    "FF干了十二年，烧了四十个亿。",
+    [
+      { text: "FF", start: 0.1 },
+      { text: "干", start: 0.65 },
+      { text: "了", start: 0.825 },
+      { text: "十二", start: 0.912 },
+      { text: "年", start: 1.262 },
+      { text: "，", start: 1.6 },
+      { text: "烧", start: 1.8 },
+    ],
+    10,
+    3,
+  );
+  assert.deepEqual(marks, [
+    { at: 0, time: 10.1 },
+    { at: 2, time: 10.65 },
+    { at: 3, time: 10.825 },
+    { at: 4, time: 10.912 },
+    { at: 6, time: 11.262 },
+    { at: 7, time: 11.8 },
+    // 末尾补锚点收住句尾（去标点正文共 13 字，最后一条词起点在第 7 字）
+    { at: 13, time: 13 },
+  ]);
+});
+
+test("超长字幕按词时间锚点切分：第二段从真实念到的时刻开始，而非按宽度比例", () => {
+  const text = "他发了十八分钟微博，理由叫AI递归——AI自己进化，人卷不动了，所以未来三年95%的车企可能消失。";
+  // 比例分配时第二段约在 14.2s；锚点把「人卷不动了…」提前到真实念到的 9.5s
+  const cue = {
+    text,
+    start: 8,
+    end: 20,
+    style: "Subtitle" as const,
+    marks: [
+      { at: 0, time: 8.1 },
+      { at: 22, time: 9.5 },
+      { at: 43, time: 18 },
+    ],
+  };
+  const pieces = splitLongCue(cue, MAX72);
+  assert.ok(pieces.length >= 2);
+  const second = pieces[1]!;
+  assert.equal(second.start, 9.5);
+  assert.equal(pieces[0]?.start, 8);
+  assert.equal(pieces.at(-1)?.end, 20);
+  // 切完的片段不再携带整句锚点
+  assert.equal(second.marks, undefined);
+});
+
+test("没有锚点时仍按宽度比例切分超长字幕", () => {
+  const text = "他发了十八分钟微博，理由叫AI递归——AI自己进化，人卷不动了，所以未来三年95%的车企可能消失。";
+  const cue = { text, start: 8, end: 20, style: "Subtitle" as const };
+  const pieces = splitLongCue(cue, MAX72);
+  assert.ok(pieces.length >= 2);
+  // 按宽度比例：第一段占 22/43 字宽 → 第二段起点约 14.2s
+  assert.ok(Math.abs((pieces[1]?.start ?? 0) - 14.2) < 0.1, `second start=${pieces[1]?.start}`);
+});
+
+test("主色转 ASS 内联颜色：BBGGRR 顺序，非法值返回 null", () => {
+  assert.equal(hexToAssColour("#ff5a3c"), "&H3C5AFF&");
+  assert.equal(hexToAssColour("#fff"), null);
+  assert.equal(hexToAssColour("red"), null);
+});
+
+test("字幕关键词高亮：忽略标点、能跨 \\N 折行，重叠区间合并", () => {
+  // 台词里带逗号，关键词不带标点也能定位
+  const layout = "机器人累计卖了817台，\\N表演、接待全是小生意";
+  // 「卖了817台表演」跨过逗号和换行符
+  const ranges = findHighlightRanges(layout, ["卖了817台表演"]);
+  assert.equal(ranges.length, 1);
+  // 区间收在下一个可见字之前，夹带的标点一起上色
+  assert.equal(layout.slice(ranges[0]!.start, ranges[0]!.end), "卖了817台，\\N表演、");
+
+  const out = applyAssHighlight(layout, ["卖了817台", "817台表演"], "#ff5a3c");
+  assert.equal(out, "机器人累计{\\c&H3C5AFF&}卖了817台，\\N表演、{\\r}接待全是小生意");
+  // 没命中时原样返回
+  assert.equal(applyAssHighlight(layout, ["完全无关"], "#ff5a3c"), layout);
+});
+
+test("有关键词词时间时：念到之前保持白色，到点用 \\t 过渡到主色", () => {
+  const layout = "今天买了苹果";
+  // 去标点正文：今(0)天(1)买(2)了(3)苹(4)果(5)； cue 从 10s 开始，「苹」在 12s 被念到
+  const out = applyAssHighlight(layout, ["苹果"], "#ff5a3c", {
+    start: 10,
+    marks: [
+      { at: 0, time: 10.1 },
+      { at: 4, time: 12 },
+    ],
+  });
+  assert.equal(out, "今天买了{\\1c&HFFFFFF&\\t(2000,2140,\\1c&H3C5AFF&)}苹果{\\r}");
+  // 句首就念到的词（相对时间 <= 80ms）直接上色，不额外延迟
+  const atStart = applyAssHighlight("苹果很贵", ["苹果"], "#ff5a3c", {
+    start: 10,
+    marks: [{ at: 0, time: 10.05 }],
+  });
+  assert.equal(atStart, "{\\c&H3C5AFF&}苹果{\\r}很贵");
 });

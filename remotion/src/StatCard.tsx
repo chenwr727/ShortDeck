@@ -1,5 +1,15 @@
-import { AbsoluteFill, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
-import { BeatList, CardBackdrop, OverlayPlate, plateStartFrame, riseIn, snapPx, springIn, type Beat } from "./card-kit";
+import { AbsoluteFill, Easing, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
+import {
+  BeatList,
+  CardBackdrop,
+  OverlayPlate,
+  exitOpacity,
+  plateStartFrame,
+  riseIn,
+  snapPx,
+  springIn,
+  type Beat,
+} from "./card-kit";
 import { wrapPhrase } from "./text";
 
 /** 数据卡：放大的主数字配柱状对比 */
@@ -36,6 +46,8 @@ export type StatCardProps = {
   transparent?: boolean;
   /** 透明层：整张卡在段内第几秒出现（由后端按数字出现的台词算） */
   startSec?: number;
+  /** 只对透明层生效：整张卡在段内第几秒前淡出退场 */
+  exitSec?: number;
   width: number;
   height: number;
   fps: number;
@@ -49,6 +61,16 @@ const EMPTY_STAT: StatPayload = { value: "—" };
 
 export type StatVariant = "stack" | "split";
 
+/** 把大数字拆成「前缀 + 阿拉伯数字 + 后缀」，用于入场时数字滚动；拆不出返回 null */
+function splitNumericValue(value: string): { prefix: string; target: number; decimals: number; suffix: string } | null {
+  const match = /^(\D*?)(\d+(?:\.\d+)?)(.*)$/.exec(value.trim());
+  if (!match) return null;
+  const target = Number(match[2]);
+  if (!Number.isFinite(target)) return null;
+  const decimals = (match[2] ?? "").split(".")[1]?.length ?? 0;
+  return { prefix: match[1] ?? "", target, decimals, suffix: match[3] ?? "" };
+}
+
 export const StatCard: React.FC<StatCardProps> = ({
   title = "",
   stat = EMPTY_STAT,
@@ -59,6 +81,7 @@ export const StatCard: React.FC<StatCardProps> = ({
   variant = "stack",
   transparent = false,
   startSec = 0,
+  exitSec,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -69,6 +92,8 @@ export const StatCard: React.FC<StatCardProps> = ({
   const { value, caption = "", note = "", bars = [] } = stat;
   const list = bars.slice(0, MAX_BARS);
   const max = Math.max(...list.map((b) => Math.abs(b.value)), 1);
+  /* 阿拉伯数字做位滚动（零 → 目标值）；中文数字/约数保持静态 */
+  const numeric = splitNumericValue(value);
 
   /*
    * 板子跟着内容出现：叠加形态下有要点就从第一条要说的事开始，
@@ -85,6 +110,17 @@ export const StatCard: React.FC<StatCardProps> = ({
   const valueIn = springIn(frame, fps, startFrame + 4);
   const noteIn = springIn(frame, fps, startFrame + 12);
   const plateIn = springIn(frame, fps, startFrame, "float");
+
+  /* 大数字从 0 滚到目标值，与「落定」缩放同步收束 */
+  const countIn = interpolate(frame, [startFrame + 4, startFrame + 28], [0, 1], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+    easing: Easing.out(Easing.cubic),
+  });
+  const displayedValue =
+    numeric && countIn < 1
+      ? `${numeric.prefix}${(numeric.target * countIn).toFixed(numeric.decimals)}${numeric.suffix}`
+      : value;
 
   // 数字轻微上浮收束，读起来有「落定」的感觉
   const settle = interpolate(frame - startFrame, [4, 30], [1.06, 1], {
@@ -151,7 +187,7 @@ export const StatCard: React.FC<StatCardProps> = ({
           opacity: valueIn,
         }}
       >
-        {value}
+        {displayedValue}
       </div>
 
       {beats && beats.length > 0 ? (
@@ -295,7 +331,13 @@ export const StatCard: React.FC<StatCardProps> = ({
   );
 
   return (
-    <AbsoluteFill style={{ fontFamily: FONT, backgroundColor: transparent ? "transparent" : undefined }}>
+    <AbsoluteFill
+      style={{
+        fontFamily: FONT,
+        backgroundColor: transparent ? "transparent" : undefined,
+        opacity: overlay ? exitOpacity(frame, fps, exitSec) : 1,
+      }}
+    >
       {overlay ? (
         <>
           {/* transparent 优先于 bgImage：透明层不能自带底图，否则会盖掉素材 */}

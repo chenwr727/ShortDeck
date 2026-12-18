@@ -2,6 +2,7 @@ import { Composition } from "remotion";
 import { ChapterCard, type ChapterCardProps } from "./ChapterCard";
 import { ChapterSplit } from "./ChapterSplit";
 import { CompareCard, type CompareCardProps } from "./CompareCard";
+import { ListCard, type ListCardProps } from "./ListCard";
 import { OutroCard, type OutroCardProps } from "./OutroCard";
 import { OutroMinimal } from "./OutroMinimal";
 import { PersonCard, type PersonCardProps } from "./PersonCard";
@@ -14,7 +15,7 @@ import { TitleHero } from "./TitleHero";
 
 /**
  * 所有卡片的画幅/帧率/时长都由 props 决定，Studio 只做预览。
- * 16 个 Composition 共用同一段计算，不必各写一遍。
+ * 17 个 Composition 共用同一段计算，不必各写一遍。
  */
 const calculateMetadata = ({ props }: { props: Record<string, unknown> }) => ({
   width: props.width as number,
@@ -110,6 +111,17 @@ const timelineDefaults: TimelineCardProps = {
 const statDefaults: StatCardProps = {
   stat: { value: "", bars: [] },
   label: "数据",
+  accent: "#ff5a3c",
+  width: 1080,
+  height: 1920,
+  fps: 24,
+  durationInFrames: 72,
+};
+
+const listDefaults: ListCardProps = {
+  title: "",
+  beats: [],
+  label: "要点",
   accent: "#ff5a3c",
   width: 1080,
   height: 1920,
@@ -282,6 +294,16 @@ export const RemotionRoot: React.FC = () => (
       fps={timelineDefaults.fps}
       durationInFrames={timelineDefaults.durationInFrames}
       defaultProps={timelineDefaults}
+      calculateMetadata={calculateMetadata}
+    />
+    <Composition
+      id="ListCard"
+      component={ListCard}
+      width={listDefaults.width}
+      height={listDefaults.height}
+      fps={listDefaults.fps}
+      durationInFrames={listDefaults.durationInFrames}
+      defaultProps={listDefaults}
       calculateMetadata={calculateMetadata}
     />
     <Composition

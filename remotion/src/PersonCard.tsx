@@ -4,6 +4,7 @@ import {
   CardBackdrop,
   OverlayPlate,
   PLATE_BOTTOM_RATIO,
+  exitOpacity,
   popIn,
   riseIn,
   snapPx,
@@ -37,6 +38,8 @@ export type PersonCardProps = {
   variant?: PersonVariant;
   /** 只输出透明的信息层，不含任何背景，给 ffmpeg overlay 用 */
   transparent?: boolean;
+  /** 只对透明层生效：整张卡在段内第几秒前淡出退场 */
+  exitSec?: number;
   width: number;
   height: number;
   fps: number;
@@ -106,6 +109,7 @@ export const PersonCard: React.FC<PersonCardProps> = ({
   bgImage,
   variant = "plate",
   transparent = false,
+  exitSec,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -233,7 +237,13 @@ export const PersonCard: React.FC<PersonCardProps> = ({
   );
 
   return (
-    <AbsoluteFill style={{ fontFamily: FONT, backgroundColor: transparent ? "transparent" : undefined }}>
+    <AbsoluteFill
+      style={{
+        fontFamily: FONT,
+        backgroundColor: transparent ? "transparent" : undefined,
+        opacity: overlay ? exitOpacity(frame, fps, exitSec) : 1,
+      }}
+    >
       {overlay ? (
         <>
           {/* transparent 优先于 bgImage：透明层不能自带底图，否则会盖掉素材 */}

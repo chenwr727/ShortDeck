@@ -103,6 +103,14 @@ export const LOG_TEXT = {
     en: "Info cards added to {n} sections{failed}",
   },
   infoCardNone: { zh: "本次没有段落配信息卡", en: "No info cards this time" },
+  infoCardTooShort: {
+    zh: "第 {n} 段只有 {sec} 秒（不足 {min} 秒），跳过信息卡",
+    en: "Section {n} is only {sec}s (under {min}s); skipping the info card",
+  },
+  infoCardLimit: {
+    zh: "自动信息卡已达上限（{max} 张），后续段落不再自动配卡",
+    en: "Auto info cards reached the limit ({max}); later sections skip auto cards",
+  },
   subtitleResize: {
     zh: "字幕字号变了，分段片段会重新渲染",
     en: "Subtitle size changed, so segments will be re-rendered",

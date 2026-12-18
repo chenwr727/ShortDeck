@@ -360,3 +360,59 @@ test("信息卡指纹不因工作区路径变化而变", () => {
   const changed = { ...spec, fingerprint: "def456" } as typeof spec;
   assert.notEqual(infoCardKey(spec), infoCardKey(changed), "改卡面参数后指纹应变化");
 });
+
+/**
+ * 结尾淡出不再压在最后一句上：没有片尾卡时末段尾巴等长于淡出秒数，
+ * 淡出从字幕落下之后才开始；这段尾巴只加在最后一段。
+ */
+function twoParagraphInput() {
+  const transcript: Transcript = {
+    title: "标题",
+    paragraphs: [
+      { description: "", dialogues: [{ speaker: "小简", contents: ["甲"], contentsTts: ["甲"] }] },
+      { description: "", dialogues: [{ speaker: "小简", contents: ["乙"], contentsTts: ["乙"] }] },
+    ],
+  };
+  const audio = audioOf([0.8]);
+  const files = audio.paragraphs[0]?.dialogues[0]?.files ?? [];
+  audio.paragraphs.push({
+    index: 2,
+    duration: 0.8,
+    dialogues: [{ speaker: "小简", voice: "v", duration: 0.8, files }],
+  });
+  audio.totalDuration = 1.6;
+  return { transcript, audio };
+}
+
+test("tailHold 只垫在末段末尾，字幕与末句落点不被拖后", () => {
+  const { transcript, audio } = twoParagraphInput();
+  const plans = planParagraphs(transcript, audio, {
+    titleDuration: 0,
+    interval: 0,
+    padLead: 0.5,
+    padTail: 0.5,
+    tailHold: 0.5,
+  });
+  const [first, second] = plans;
+  assert.ok(first && second);
+  near(first.padTail, 0.5);
+  near(second.padTail, 0.5);
+  near(second.duration, 0.8 + 0.5 + 0.5);
+  // 字幕仍在念完时结束，不跟着尾巴一起拖长
+  const lastCue = second.cues[second.cues.length - 1];
+  near(lastCue?.end ?? -1, 0.5 + 0.8);
+});
+
+test("没有转场时 tailHold 同样生效，且只影响末段", () => {
+  const { transcript, audio } = twoParagraphInput();
+  const plans = planParagraphs(transcript, audio, {
+    titleDuration: 0,
+    interval: 0,
+    padLead: 0,
+    padTail: 0,
+    tailHold: 0.5,
+  });
+  near(plans[0]?.padTail ?? -1, 0);
+  near(plans[1]?.padTail ?? -1, 0.5);
+  near(plans[1]?.duration ?? -1, 1.3);
+});

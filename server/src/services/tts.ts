@@ -1,5 +1,5 @@
 import type { AppConfig } from "../config.js";
-import type { TtsEngine } from "../types.js";
+import type { AudioWordTiming, TtsEngine } from "../types.js";
 import { synthesizeCosyvoice } from "./tts-cosyvoice.js";
 import { synthesizeEdge } from "./tts-edge.js";
 import { synthesizeSeed } from "./tts-seed.js";
@@ -9,6 +9,8 @@ export interface TtsRequest {
   text: string;
   voice: string;
   signal: AbortSignal;
+  /** 引擎支持词边界时回调（Edge TTS）；不支持或没读到时不调用 */
+  onWords?: (words: AudioWordTiming[]) => void;
 }
 
 export interface TtsEngineRuntime {

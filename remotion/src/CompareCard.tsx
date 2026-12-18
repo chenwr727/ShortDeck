@@ -1,5 +1,14 @@
 import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
-import { CardBackdrop, OverlayPlate, PLATE_LATEST, plateStartFrame, riseIn, snapPx, springIn } from "./card-kit";
+import {
+  CardBackdrop,
+  OverlayPlate,
+  PLATE_LATEST,
+  exitOpacity,
+  plateStartFrame,
+  riseIn,
+  snapPx,
+  springIn,
+} from "./card-kit";
 import { wrapPhrase } from "./text";
 
 /**
@@ -39,6 +48,8 @@ export type CompareCardProps = {
   compareAt?: { left: number; right: number };
   /** 只对透明层生效：整张卡在段内第几秒出现（0 表示段首） */
   startSec?: number;
+  /** 只对透明层生效：整张卡在段内第几秒前淡出退场 */
+  exitSec?: number;
   /** 只输出透明的信息层，不含背景，给 ffmpeg overlay 用 */
   transparent?: boolean;
   width: number;
@@ -88,7 +99,9 @@ const Column: React.FC<{
         flexDirection: "column",
         alignItems: align === "left" ? "flex-start" : "flex-end",
         textAlign: align,
-        ...riseIn(appear, 34),
+        // 左右两栏各从自己一侧滑入，强化「一边 vs 另一边」的对照感
+        opacity: appear,
+        transform: `translate(${snapPx((1 - appear) * (align === "left" ? -44 : 44))}px, ${snapPx((1 - appear) * 14)}px)`,
       }}
     >
       <div style={{ color, fontSize: nameSize, fontWeight: 600, letterSpacing: "0.04em", whiteSpace: "nowrap" }}>
@@ -177,6 +190,7 @@ export const CompareCard: React.FC<CompareCardProps> = ({
   compareAt,
   startSec = 0,
   transparent = false,
+  exitSec,
 }) => {
   const rawFrame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -341,7 +355,14 @@ export const CompareCard: React.FC<CompareCardProps> = ({
   );
 
   return (
-    <AbsoluteFill style={{ fontFamily: FONT, backgroundColor: transparent ? "transparent" : undefined }}>
+    <AbsoluteFill
+      style={{
+        fontFamily: FONT,
+        backgroundColor: transparent ? "transparent" : undefined,
+        // 退场按段内原始帧算：frame 已扣过 startAt，直接用会晚/早一个偏移
+        opacity: overlay ? exitOpacity(rawFrame, fps, exitSec) : 1,
+      }}
+    >
       {overlay ? (
         <>
           {/* transparent 优先于 bgImage：透明层不能自带底图，否则会盖掉素材 */}

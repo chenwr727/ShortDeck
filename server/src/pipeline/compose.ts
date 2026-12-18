@@ -27,10 +27,12 @@ import {
 } from "../services/remotion.js";
 import {
   attachIntroBackdrop,
+  cardHighlightPatterns,
   dialogueText,
   ensureCardLayer,
   ensureCardVideo,
   fillChapterNumbers,
+  introDurationFor,
   introSubtitle,
   normalizeCard,
   softenGrowthClaim,
@@ -38,9 +40,17 @@ import {
 } from "./cards.js";
 import { transcriptFingerprint } from "./tts.js";
 import { probeVideo } from "../services/probe.js";
-import { buildAss, charsPerLine, layoutCueText, splitLongCue, type SubtitleCue } from "../services/subtitle.js";
+import {
+  buildAss,
+  buildCueMarks,
+  charsPerLine,
+  layoutCueText,
+  splitLongCue,
+  type SubtitleCue,
+} from "../services/subtitle.js";
 import type {
   AudioManifest,
+  AudioWordTiming,
   CardManifest,
   CardSpec,
   GenerateOptions,
@@ -246,16 +256,18 @@ function clampFade(value: number, durationSec: number): number {
   return Math.min(value, Math.max(0.1, durationSec / 3));
 }
 
-function videoFadeChain(o: RenderOptions, durationSec: number): string[] {
-  const chain: string[] = [];
+/** 开场淡入：烧字幕前做，避免字幕跟着开头一起被压暗 */
+function videoFadeInChain(o: RenderOptions, durationSec: number): string[] {
   const fadeIn = clampFade(o.videoFadeIn, durationSec);
+  return fadeIn > 0 ? [`fade=t=in:st=0:d=${fadeIn.toFixed(3)}`] : [];
+}
+
+/** 结尾淡出：烧字幕后再做，字幕跟着画面一起淡出，不会挂在黑场上 */
+function videoFadeOutChain(o: RenderOptions, durationSec: number): string[] {
   const fadeOut = clampFade(o.videoFadeOut, durationSec);
-  if (fadeIn > 0) chain.push(`fade=t=in:st=0:d=${fadeIn.toFixed(3)}`);
-  if (fadeOut > 0) {
-    const start = Math.max(0, durationSec - fadeOut);
-    chain.push(`fade=t=out:st=${start.toFixed(3)}:d=${fadeOut.toFixed(3)}`);
-  }
-  return chain;
+  if (fadeOut <= 0) return [];
+  const start = Math.max(0, durationSec - fadeOut);
+  return [`fade=t=out:st=${start.toFixed(3)}:d=${fadeOut.toFixed(3)}`];
 }
 
 /** 只作用于音乐轨 */
@@ -277,6 +289,8 @@ interface Sentence {
   start: number;
   /** TTS 这一句的时长；信息卡按 quote 做句内插值用 */
   duration: number;
+  /** Edge TTS 词边界：字幕切分与卡片上屏时刻优先按真实词时间定位 */
+  words?: AudioWordTiming[];
 }
 
 interface ParagraphPlan {
@@ -302,6 +316,11 @@ interface TimelineOptions {
   leadCard?: boolean;
   /** 末段后面还排着一张卡（片尾），同理需要尾部留白 */
   tailCard?: boolean;
+  /**
+   * 末段尾巴留白（秒）：结尾淡出会吃进最后一段，留出同长的尾巴，
+   * 淡出从最后一句念完才开始，不会压在落点上。没有片尾卡时才给。
+   */
+  tailHold?: number;
 }
 
 /** 排时间轴：首句前插标题，句间留间隔，转场时垫首尾留白 */
@@ -335,8 +354,22 @@ export function planParagraphs(transcript: Transcript, audio: AudioManifest, o: 
         }
 
         const start = cursor;
-        sentences.push({ file: info.file, text: info.text, start, duration: info.duration });
-        cues.push({ text: info.text, start, end: start + info.duration, style: "Subtitle" });
+        sentences.push({
+          file: info.file,
+          text: info.text,
+          start,
+          duration: info.duration,
+          ...(info.words && info.words.length > 0 ? { words: info.words } : {}),
+        });
+        const marks =
+          info.words && info.words.length > 0 ? buildCueMarks(info.text, info.words, start, info.duration) : undefined;
+        cues.push({
+          text: info.text,
+          start,
+          end: start + info.duration,
+          style: "Subtitle",
+          ...(marks ? { marks } : {}),
+        });
         cursor = start + info.duration;
       }
     }
@@ -351,7 +384,7 @@ export function planParagraphs(transcript: Transcript, audio: AudioManifest, o: 
     const plan = plans[i];
     if (!plan) continue;
     plan.padLead = i === 0 ? (o.leadCard ? o.padLead : 0) : o.padLead;
-    plan.padTail = i === plans.length - 1 ? (o.tailCard ? o.padTail : 0) : o.padTail;
+    plan.padTail = i === plans.length - 1 ? (o.tailCard ? o.padTail : 0) + Math.max(0, o.tailHold ?? 0) : o.padTail;
     if (plan.padLead === 0 && plan.padTail === 0) continue;
 
     for (const sentence of plan.sentences) sentence.start += plan.padLead;
@@ -893,13 +926,13 @@ async function mergeWithTransitions(options: MergeOptions): Promise<void> {
   const args: string[] = [];
   for (const clip of clips) args.push("-i", clip);
 
-  const videoChain = videoFadeChain(render, outputSec);
-  if (videoChain.length > 0) {
-    filters.push(`[${videoLabel}]${videoChain.join(",")}[vf]`);
+  const fadeInChain = videoFadeInChain(render, outputSec);
+  if (fadeInChain.length > 0) {
+    filters.push(`[${videoLabel}]${fadeInChain.join(",")}[vf]`);
     videoLabel = "vf";
   }
 
-  // 字幕放在调色与淡入淡出之后，否则会被暗角、颗粒和首尾淡出一起吃掉
+  // 字幕放在调色与开场淡入之后，否则会被暗角、颗粒和淡入一起吃掉
   let nextInput = clips.length;
   const subs = await options.buildSubs?.(transitionStarts(durations, fade));
   if (subs) {
@@ -909,6 +942,13 @@ async function mergeWithTransitions(options: MergeOptions): Promise<void> {
       args.push("-c:v", "libvpx-vp9", "-i", subs.file);
       nextInput++;
     }
+  }
+
+  // 结尾淡出放在字幕之后：字幕跟着画面一起淡出，不会留在黑场上
+  const fadeOutChain = videoFadeOutChain(render, outputSec);
+  if (fadeOutChain.length > 0) {
+    filters.push(`[${videoLabel}]${fadeOutChain.join(",")}[vout]`);
+    videoLabel = "vout";
   }
 
   const mixLabels: string[] = audioLabel ? [audioLabel] : [];
@@ -978,22 +1018,29 @@ async function mergeByConcat(options: MergeOptions): Promise<void> {
     0.1,
     durations.reduce((sum, d) => sum + d, 0),
   );
-  const videoChain = videoFadeChain(render, outputSec);
+  const fadeInChain = videoFadeInChain(render, outputSec);
 
   const args: string[] = ["-f", "concat", "-safe", "0", "-i", listFile];
-  const filters: string[] = [`[0:v]${videoChain.length > 0 ? videoChain.join(",") : "null"}[v]`];
-  let videoMap = "[v]";
+  const filters: string[] = [`[0:v]${fadeInChain.length > 0 ? fadeInChain.join(",") : "null"}[v]`];
+  let videoLabel = "v";
 
   // 无转场时片段首尾相接，起点就是前面时长累加
   let nextInput = 1;
   const subs = await options.buildSubs?.(transitionStarts(durations, 0));
   if (subs) {
-    const attached = attachSubs(filters, "v", subs, nextInput);
-    videoMap = `[${attached.label}]`;
+    const attached = attachSubs(filters, videoLabel, subs, nextInput);
+    videoLabel = attached.label;
     if (attached.usedInput) {
       args.push("-c:v", "libvpx-vp9", "-i", subs.file);
       nextInput++;
     }
+  }
+
+  // 结尾淡出放在字幕之后：字幕跟着画面一起淡出，不会留在黑场上
+  const fadeOutChain = videoFadeOutChain(render, outputSec);
+  if (fadeOutChain.length > 0) {
+    filters.push(`[${videoLabel}]${fadeOutChain.join(",")}[vout]`);
+    videoLabel = "vout";
   }
 
   // 无转场时只在片头加一个落点音效
@@ -1020,7 +1067,7 @@ async function mergeByConcat(options: MergeOptions): Promise<void> {
     audioMap = "[a]";
   }
 
-  args.push("-filter_complex", filters.join(";"), "-map", videoMap, "-map", audioMap, ...encode);
+  args.push("-filter_complex", filters.join(";"), "-map", `[${videoLabel}]`, "-map", audioMap, ...encode);
   if (bgm) args.push("-shortest");
   args.push(output);
 
@@ -1114,9 +1161,15 @@ export function composeFingerprint(
       motion: Math.min(MAX_MOTION_LEVEL, numberOrZero(cfg.CAMERA_MOTION, 0)),
       grade: Math.min(MAX_MOTION_LEVEL, numberOrZero(cfg.COLOR_GRADE, 0)),
       // 信息层上屏时机：Lv5 把 CompareCard 延到左栏主角第一次被提到
-      infoLayer: 2,
+      // 3：Lv7 要点不再提前占位（数据卡不留空窗），旧成片要重合成
+      // 4：Lv8 信息层按最后一条内容退场淡出，不再整段常驻
+      infoLayer: 4,
       // 首帧封面规则：有片头时不走 fade-in、片头第 0 帧就带标题
       cover: 1,
+      // 字幕断行 / 长 cue 拆分 / 卡片关键词高亮（词时间到点变色）规则版本：换规则后旧成片必须重合成
+      subtitleLayout: 4,
+      // 片头/片尾卡与正片之间走黑场（和章节卡一致），避免文字叠在下一段画面上
+      introXfade: CARD_XFADE,
       // 种子决定运镜方向与转场顺序，换了必须重合成
       variationSeed: variationSeed(cfg, transcript),
       bgm: options.bgmEnabled ?? bool(cfg.BGM_ENABLED, true),
@@ -1124,6 +1177,8 @@ export function composeFingerprint(
       bgmFile: (options.bgmFile ?? "").trim(),
       bgmFade: [numberOrZero(cfg.AUDIO_FADE_IN, 0), numberOrZero(cfg.AUDIO_FADE_OUT, 0)],
       videoFade: [numberOrZero(cfg.VIDEO_FADE_IN, 0), numberOrZero(cfg.VIDEO_FADE_OUT, 0)],
+      // 结尾规则：2 = 字幕跟着结尾淡出，末段垫等长尾巴（不压落点）
+      ending: 2,
       sfx: bool(cfg.SFX_ENABLED, true) ? numberOrZero(cfg.SFX_VOLUME, 0.2) : "off",
       // 片头/片尾/章节：时长决定出不出，任一改动都要重合成
       intro: numberOrZero(cfg.TITLE_DURATION, 0),
@@ -1236,7 +1291,7 @@ export async function runComposeStage(
       }),
     );
   }
-  let titleDuration = numberOrZero(cfg.TITLE_DURATION, 0);
+  let titleDuration = introDurationFor(cfg, numberOrZero(cfg.TITLE_DURATION, 0));
   let introClip: string | null = null;
   let outroClip: string | null = null;
   /** 实际产物时长，BGM 与总时长都按它算 */
@@ -1251,6 +1306,11 @@ export async function runComposeStage(
     if (item.paragraph !== undefined && item.kind === "chapter") cardChapters.set(item.paragraph, item);
   }
   const cardTotal = transcript.paragraphs.length;
+  /** 字幕联动高亮用卡片主色：优先版式卡主色，其次信息卡主色，最后默认橙红 */
+  const highlightAccent =
+    cards?.items.find((item) => item.accent)?.accent ??
+    material.items.find((item) => item.infoCard?.accent)?.infoCard?.accent ??
+    "#ff5a3c";
 
   if (cards) {
     const introSpec = cards.items.find((item) => item.kind === "intro");
@@ -1309,8 +1369,8 @@ export async function runComposeStage(
         }
       }
       if (introClip) {
+        introSec = titleDuration;
         titleDuration = 0;
-        introSec = numberOrZero(cfg.TITLE_DURATION, 0);
       }
     }
 
@@ -1349,8 +1409,14 @@ export async function runComposeStage(
     interval: numberOrZero(cfg.SUBTITLE_INTERVAL, 0),
   };
 
+  /*
+   * 结尾淡出会吃进画面末尾；没有片尾卡时在末段后面垫一段等长的尾巴，
+   * 让淡出从最后一句念完、字幕落下之后才开始，不压在落点上。
+   */
+  const endHold = outroClip ? 0 : numberOrZero(cfg.VIDEO_FADE_OUT, 0);
+
   // 多段且有转场时才补首尾留白
-  const bare = planParagraphs(transcript, audio, { ...timeline, padLead: 0, padTail: 0 });
+  const bare = planParagraphs(transcript, audio, { ...timeline, padLead: 0, padTail: 0, tailHold: endHold });
   if (bare.length === 0) throw userError("noComposeParagraphs", 500);
 
   const withTransition = bare.length >= 2 && transition > 0;
@@ -1364,6 +1430,7 @@ export async function runComposeStage(
           padTail: pad,
           leadCard: Boolean(introClip),
           tailCard: Boolean(outroClip),
+          tailHold: endHold,
         })
       : bare;
 
@@ -1375,7 +1442,7 @@ export async function runComposeStage(
   let chapterCount = 0;
   let chapterMs = 0;
   /** 上一段是不是卡片：卡片前后都走黑场，正片之间保持原来的轮换转场 */
-  let afterCard = false;
+  let afterCard = Boolean(introClip);
 
   const clips: string[] = [];
   const transitionStyles: string[] = [];
@@ -1421,6 +1488,7 @@ export async function runComposeStage(
         text: sentence.text,
         start: sentence.start,
         duration: sentence.duration,
+        ...(sentence.words && sentence.words.length > 0 ? { words: sentence.words } : {}),
       }));
 
       if (hasMaterial) {
@@ -1544,11 +1612,17 @@ export async function runComposeStage(
       overlayLayer,
       seed,
     );
-    addClip(clip, afterCard ? CARD_XFADE : undefined, plan.cues);
+    // 本段有信息卡时，把卡片要点对应的台词关键词标在字幕上，旁白念到时与卡片联动高亮
+    const highlightPatterns = infoSpec ? cardHighlightPatterns(infoSpec) : [];
+    const cues =
+      highlightPatterns.length > 0
+        ? plan.cues.map((cue) => (cue.style === "Subtitle" ? { ...cue, highlight: highlightPatterns } : cue))
+        : plan.cues;
+    addClip(clip, afterCard ? CARD_XFADE : undefined, cues);
     afterCard = false;
   }
 
-  if (outroClip) addClip(outroClip);
+  if (outroClip) addClip(outroClip, CARD_XFADE);
 
   const totalDurationMs = contentMs + introSec * 1000 + outroActualSec * 1000 + chapterMs;
 
@@ -1575,7 +1649,16 @@ export async function runComposeStage(
       if (!cues) return;
       const offset = starts[i] ?? 0;
       for (const cue of cues) {
-        merged.push({ ...cue, start: cue.start + offset, end: cue.end + offset });
+        merged.push({
+          ...cue,
+          start: cue.start + offset,
+          end: cue.end + offset,
+          ...(cue.marks
+            ? {
+                marks: cue.marks.map((mark) => ({ at: mark.at, time: Math.round((mark.time + offset) * 1000) / 1000 })),
+              }
+            : {}),
+        });
       }
     });
     if (merged.length === 0) return null;
@@ -1590,6 +1673,7 @@ export async function runComposeStage(
         start: cue.start,
         end: cue.end,
         style: cue.style,
+        ...(cue.highlight && cue.highlight.length > 0 ? { highlight: cue.highlight } : {}),
       }));
       const ok = await renderSubtitleLayer({
         cues: remotionCues,
@@ -1597,13 +1681,14 @@ export async function runComposeStage(
         durationSec: totalDurationMs / 1000,
         output: layerFile,
         signal: ctx.signal,
+        accent: highlightAccent,
         ...style,
       });
       if (ok) return { file: layerFile, kind: "webm" };
       ctx.log(logText("remotionSubtitleUnavailable", { reason: lastRenderErrorMessage() }), "warn");
     }
 
-    fs.writeFileSync(subsFile, buildAss(cues, style), "utf-8");
+    fs.writeFileSync(subsFile, buildAss(cues, style, highlightAccent), "utf-8");
     return { file: "subs/all.ass", kind: "ass" };
   };
 

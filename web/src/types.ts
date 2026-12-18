@@ -284,10 +284,19 @@ export interface CardPrefs {
   outroDurationSec?: number;
 }
 
+/** Edge TTS 词边界：秒数相对这一条台词的音频起点（已含开头静音偏移） */
+export interface AudioWordTiming {
+  text: string;
+  start: number;
+  end: number;
+}
+
 export interface AudioFileInfo {
   file: string;
   duration: number;
   text: string;
+  /** 可选词级时间戳：只有支持词边界的引擎（Edge TTS）才会写 */
+  words?: AudioWordTiming[];
 }
 
 export interface AudioDialogue {

@@ -5,6 +5,17 @@ export interface SubtitleCue {
   start: number;
   end: number;
   style: "Subtitle" | "Title";
+  /** 词级时间锚点：去标点正文第 at 个字开始念的绝对时刻（秒） */
+  marks?: CueMark[];
+  /** 卡片要点对应的关键词（与卡面联动高亮） */
+  highlight?: string[];
+}
+
+export interface CueMark {
+  /** 去标点后的字符下标 */
+  at: number;
+  /** 绝对时刻（秒） */
+  time: number;
 }
 
 export interface AssOptions {
@@ -98,7 +109,7 @@ interface Segment {
   pos?: number | number[];
 }
 
-/** 两个相邻分词之间的接缝等级：数词粘连与中英交界按词内处理，单字落在实词一侧按不确定处理 */
+/** 两个相邻分词之间的接缝等级：中英交界与单字实词按不确定处理，单字落在虚词一侧按词接缝处理 */
 /** 单字后缀：断在它前面会把「生鲜区」这类词拆开 */
 const SUFFIX = new Set(Array.from("区店市省县镇村街路层楼号期届季"));
 
@@ -120,8 +131,17 @@ function seamLevel(prev: Segment, next: Segment, chars: string[]): number {
   if (prev.pos === undefined && hasPos(next, PLACE_POS)) return Break.Forbidden;
   const mixed =
     (HAN_CHAR.test(prevLast) && ALNUM_CHAR.test(nextFirst)) || (ALNUM_CHAR.test(prevLast) && HAN_CHAR.test(nextFirst));
-  if (mixed) return Break.Inside;
+  /*
+   * 中英交界是分词器切出来的词接缝（「AI / 递归」「FF / 干了」），不是词内。
+   * 以前当词内处理，结果「AI|递归」拿不到可断点，DP 只好到「递归」中间去断。
+   * 降价成「不确定」：优先走别的接缝，实在需要时仍可在这里断。
+   */
+  if (mixed) return Break.Uncertain;
 
+  /*
+   * 两个相邻单字：可能是词典没收录、被逐字切开的词（「两 / 亿」），
+   * 保持词内等级，现在 MID_WORD_COST 足够高，DP 不会为了均衡去拆它。
+   */
   if (prev.length === 1 && next.length === 1) return Break.Inside;
 
   // 单字在实词一侧：不可信，但也不能完全禁止，否则没法断行
@@ -231,7 +251,13 @@ function breakLevels(text: string, size: number): Uint8Array {
     levels[next.index] = seamLevel(prev, next, chars);
   }
 
+  // 小数点、千分位逗号夹在数字中间时不是句读标点，不能当成可断点（「249.」/「8万」）
+  const isNumericSep = (at: number) => {
+    const ch = chars[at];
+    return (ch === "." || ch === ",") && /[0-9]/.test(chars[at - 1] ?? "") && /[0-9]/.test(chars[at + 1] ?? "");
+  };
   for (let at = 0; at < chars.length; at++) {
+    if (isNumericSep(at)) continue;
     if (TAIL_PUNCT.test(chars[at] as string)) levels[at + 1] = Break.AfterPunct;
   }
 
@@ -245,7 +271,14 @@ function breakLevels(text: string, size: number): Uint8Array {
   return levels;
 }
 
-const MID_WORD_COST = 300;
+/**
+ * 词内断行代价：同样只作最后退让。
+ *
+ * 以前是 300，行宽均衡的平方误差轻松压过它，成片里出现过
+ * 「AI递 / 归」「所 / 以」这种把词劈成两行的断法。
+ * 比 FORBIDDEN 略低：真要退让时先拆词，不拆数字。
+ */
+const MID_WORD_COST = 50000;
 
 /** 数字内部断行代价：远高于任何可接受的行长偏差，只作最后退让 */
 const FORBIDDEN_SEAM_COST = 100000;
@@ -264,6 +297,9 @@ const FUNC_WORD = new Set<string>(
 
 /** 悬空虚词代价，只罚行尾不罚行首 */
 const TAIL_FUNC_COST = 120;
+
+/** 顿号悬在行尾代价：下一行直接从并列项开始，断得难看 */
+const LINE_END_ENUM_COST = 80;
 
 /** 畸短行代价：低于目标宽度 55% 的行额外记一笔，逼 DP 选更均衡的切法 */
 const SHORT_LINE_COST = 400;
@@ -319,6 +355,7 @@ function solveLines(
           if (BAD_LINE_END.test(tail)) cost += BAD_EDGE_COST;
           // 分词器已判定这是单字词：让它在行尾单独悬着最难看
           if (FUNC_WORD.has(tail)) cost += TAIL_FUNC_COST;
+          if (tail === "、") cost += LINE_END_ENUM_COST;
         }
 
         const rest = bestRest[end] as number;
@@ -353,7 +390,14 @@ function optLines(chars: string[], width: number[], maxChars: number, levels: Ui
   const lineCount = Math.max(1, Math.ceil(total / maxChars));
 
   const preferred = solveLines(chars, width, maxChars, levels, lineCount);
-  const blocked = (cuts: number[] | null) => !cuts || cuts.some((cut) => (levels[cut] as number) === Break.Forbidden);
+  // 词内和禁止接缝（数字内部）都算「踩线」：宁多加一行，也不拆词/拆数字
+  const blocked = (cuts: number[] | null) => {
+    if (!cuts) return true;
+    return cuts.some((cut) => {
+      const level = levels[cut] as number;
+      return level === Break.Forbidden || level === Break.Inside;
+    });
+  };
   if (!blocked(preferred)) return preferred;
 
   const relaxed = solveLines(chars, width, maxChars, levels, lineCount + 1);
@@ -393,8 +437,13 @@ export function wrapAssText(text: string, maxChars: number): string {
   return wrapLines(text, maxChars).join("\\N");
 }
 
-/** 单条字幕最多渲染的行数；再多会顶进画面中部的信息板 */
-export const MAX_SUBTITLE_LINES = 3;
+/**
+ * 单条字幕最多渲染的行数；再多会顶进画面中部的信息板。
+ *
+ * 从 3 降到 2：竖屏里三行字幕加上方的信息卡太压画面，
+ * 超出的句子按标点切成前后两条 cue（时长按可见宽度分配）。
+ */
+export const MAX_SUBTITLE_LINES = 2;
 
 /** 可见宽度：汉字 1，半角 0.5 */
 export function textWidth(text: string): number {
@@ -456,11 +505,165 @@ function lineChunks(lines: string[]): string[] {
   return chunks;
 }
 
+/** 定位尺与字幕折行共用的去标点规则：标点不占词时间 */
+const MARK_STRIP = /[\s，,。.！!？?；;：:、“”‘’"'（）()《》〈〉【】…—\-·~]/g;
+const MARK_SKIP = /[\s，,。.！!？?；;：:、“”‘’"'（）()《》〈〉【】…—\-·~\\]/;
+
+/** 去掉标点空白后的正文，用作词时间锚点的下标空间 */
+export function markPlainText(text: string): string {
+  return text.replace(MARK_STRIP, "");
+}
+
+/** #rrggbb → ASS 内联颜色 &HBBGGRR&；格式不合法返回 null */
+export function hexToAssColour(hex: string): string | null {
+  const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex.trim());
+  if (!match) return null;
+  const [, r, g, b] = match;
+  return `&H${(b as string).toUpperCase()}${(g as string).toUpperCase()}${(r as string).toUpperCase()}&`;
+}
+
+/**
+ * 在已折好行的字幕文本里找关键词区间（下标按原字符串）。
+ * 匹配时忽略标点/空白/换行符 `\N`，所以关键词跨行或台词里带不带逗号都能对上。
+ */
+export function findHighlightRanges(text: string, patterns: string[]): { start: number; end: number }[] {
+  const map: number[] = [];
+  let normalized = "";
+  for (let i = 0; i < text.length;) {
+    if (text[i] === "\\" && text[i + 1] === "N") {
+      i += 2;
+      continue;
+    }
+    const ch = text[i] as string;
+    if (!MARK_SKIP.test(ch)) {
+      normalized += ch;
+      map.push(i);
+    }
+    i += 1;
+  }
+
+  const ranges: { start: number; end: number }[] = [];
+  for (const pattern of patterns) {
+    const needle = markPlainText(pattern);
+    if (needle.length < 2) continue;
+    let from = 0;
+    while (from <= normalized.length - needle.length) {
+      const at = normalized.indexOf(needle, from);
+      if (at < 0) break;
+      const start = map[at] as number;
+      const end = at + needle.length < map.length ? (map[at + needle.length] as number) : text.length;
+      ranges.push({ start, end });
+      from = at + needle.length;
+    }
+  }
+  if (ranges.length === 0) return ranges;
+
+  ranges.sort((a, b) => a.start - b.start || b.end - a.end);
+  const merged: { start: number; end: number }[] = [];
+  for (const range of ranges) {
+    const last = merged[merged.length - 1];
+    if (last && range.start <= last.end) last.end = Math.max(last.end, range.end);
+    else merged.push({ ...range });
+  }
+  return merged;
+}
+
+/** 折好行的字幕里，某个原串下标之前有多少个「去标点正文字位」 */
+function plainIndexBefore(text: string, layoutIndex: number): number {
+  let count = 0;
+  for (let i = 0; i < layoutIndex;) {
+    if (text[i] === "\\" && text[i + 1] === "N") {
+      i += 2;
+      continue;
+    }
+    const ch = text[i] as string;
+    if (!MARK_SKIP.test(ch)) count += 1;
+    i += 1;
+  }
+  return count;
+}
+
+/**
+ * 给折好行的 ASS 字幕文本按关键词插入主色标签；没有命中时原样返回。
+ *
+ * 传入 cue（start/marks）时按词时间让关键词在真正念到时才亮起：
+ * 先用白色，到点用 ASS `\t` 在 140ms 内过渡到主色；念到之前保持普通字幕色。
+ */
+export function applyAssHighlight(
+  layoutText: string,
+  patterns: string[],
+  accentHex: string,
+  cue?: { start: number; marks?: CueMark[] },
+): string {
+  const ranges = findHighlightRanges(layoutText, patterns);
+  if (ranges.length === 0) return layoutText;
+  const colour = hexToAssColour(accentHex) ?? "&H3C5AFF&";
+  let out = "";
+  let cursor = 0;
+  for (const range of ranges) {
+    const span = layoutText.slice(range.start, range.end);
+    let open = `{\\c${colour}}`;
+    if (cue?.marks && cue.marks.length > 0) {
+      const plainStart = plainIndexBefore(layoutText, range.start);
+      const absolute = markTimeAt(cue.marks, plainStart, cue.start);
+      const relMs = Math.round((absolute - cue.start) * 1000);
+      if (relMs > 80) {
+        // 先保持白色，等旁白念到这个词再切主色
+        open = `{\\1c&HFFFFFF&\\t(${relMs},${relMs + 140},\\1c${colour})}`;
+      }
+    }
+    out += `${layoutText.slice(cursor, range.start)}${open}${span}{\\r}`;
+    cursor = range.end;
+  }
+  return out + layoutText.slice(cursor);
+}
+
+/**
+ * 用 Edge TTS 词边界构造字幕时间锚点。
+ * 每个词起点记一条 `(去标点字位, 绝对秒数)`，末尾补一条锚点收住句尾。
+ */
+export function buildCueMarks(
+  text: string,
+  words: { text: string; start: number }[],
+  startAbs: number,
+  duration: number,
+): CueMark[] | undefined {
+  const marks: CueMark[] = [];
+  let cursor = 0;
+  for (const word of words) {
+    const norm = markPlainText(word.text);
+    if (!norm) continue;
+    marks.push({ at: cursor, time: startAbs + Math.max(0, word.start) });
+    cursor += norm.length;
+  }
+  if (marks.length === 0) return undefined;
+  const total = markPlainText(text).length;
+  if (duration > 0 && cursor < total) marks.push({ at: total, time: startAbs + duration });
+  return marks;
+}
+
+/** 去标点正文字位对应的绝对秒数；越过末端锚点时退回给定上界 */
+function markTimeAt(marks: CueMark[], at: number, fallback: number): number {
+  if (at <= (marks[0]?.at ?? 0)) return (marks[0]?.time ?? fallback) || fallback;
+  for (let i = 0; i < marks.length - 1; i++) {
+    const left = marks[i] as CueMark;
+    const right = marks[i + 1] as CueMark;
+    if (at <= right.at) {
+      const span = right.at - left.at;
+      if (span <= 0) return left.time;
+      return left.time + ((right.time - left.time) * (at - left.at)) / span;
+    }
+  }
+  const last = marks[marks.length - 1] as CueMark;
+  return last.time;
+}
+
 /**
  * 超长字幕切成多条按时间先后播放。
  *
  * 一条台词折出四五行时，顶上几行会压住信息板；这里优先在标点处切成
- * 每段最多 MAX_SUBTITLE_LINES 行，时长按各段可见宽度分配，读音不变。
+ * 每段最多 MAX_SUBTITLE_LINES 行。有词时间锚点时按每段首字的真实念到时刻切，
+ * 没有时才按各段可见宽度分配。
  */
 export function splitLongCue(cue: SubtitleCue, maxChars: number): SubtitleCue[] {
   if (cue.style !== "Subtitle" || cue.end <= cue.start) return [cue];
@@ -469,19 +672,35 @@ export function splitLongCue(cue: SubtitleCue, maxChars: number): SubtitleCue[] 
   if (lines.length <= MAX_SUBTITLE_LINES) return [cue];
 
   const chunks = punctuationChunks(cue.text, maxChars) ?? lineChunks(lines);
-
   const widths = chunks.map((chunk) => textWidth(chunk));
   const total = widths.reduce((sum, width) => sum + width, 0) || 1;
   const duration = cue.end - cue.start;
 
-  const pieces: SubtitleCue[] = [];
-  let start = cue.start;
-  chunks.forEach((chunk, i) => {
-    const end = i === chunks.length - 1 ? cue.end : start + (duration * (widths[i] ?? 0)) / total;
-    pieces.push({ ...cue, text: chunk, start, end });
-    start = end;
+  // 先算按宽度分配的起点，再用词时间锚点校正（锚点不可信时保留宽度分配）
+  const ratioStarts: number[] = [];
+  let offsetWidth = 0;
+  chunks.forEach((_, i) => {
+    ratioStarts.push(cue.start + (duration * offsetWidth) / total);
+    offsetWidth += widths[i] ?? 0;
   });
-  return pieces;
+  const starts = ratioStarts.slice();
+  if (cue.marks && cue.marks.length > 0) {
+    let plainOffset = 0;
+    for (let i = 1; i < chunks.length; i++) {
+      plainOffset += markPlainText(chunks[i - 1] ?? "").length;
+      const mapped = markTimeAt(cue.marks, plainOffset, starts[i] as number);
+      const prev = starts[i - 1] as number;
+      if (mapped > prev + 0.05 && mapped < cue.end - 0.05) starts[i] = mapped;
+    }
+  }
+
+  return chunks.map((chunk, i) => ({
+    ...cue,
+    text: chunk,
+    start: starts[i] as number,
+    end: i + 1 < chunks.length ? (starts[i + 1] as number) : cue.end,
+    marks: undefined,
+  }));
 }
 
 /** 转义后折行 */
@@ -489,7 +708,7 @@ export function layoutCueText(text: string, o: AssOptions): string {
   return wrapAssText(escapeAssText(text), o.maxChars);
 }
 
-export function buildAss(cues: SubtitleCue[], o: AssOptions): string {
+export function buildAss(cues: SubtitleCue[], o: AssOptions, highlightAccent?: string): string {
   const header = [
     "[Script Info]",
     "ScriptType: v4.00+",
@@ -508,13 +727,14 @@ export function buildAss(cues: SubtitleCue[], o: AssOptions): string {
     "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
   ];
 
-  const events = cues.map(
-    (cue) =>
-      `Dialogue: 0,${formatAssTime(cue.start)},${formatAssTime(cue.end)},${cue.style},,0,0,0,,${layoutCueText(
-        cue.text,
-        o,
-      )}`,
-  );
+  const events = cues.map((cue) => {
+    const laid = layoutCueText(cue.text, o);
+    const decorated =
+      cue.style === "Subtitle" && highlightAccent && cue.highlight && cue.highlight.length > 0
+        ? applyAssHighlight(laid, cue.highlight, highlightAccent, cue)
+        : laid;
+    return `Dialogue: 0,${formatAssTime(cue.start)},${formatAssTime(cue.end)},${cue.style},,0,0,0,,${decorated}`;
+  });
 
   return `${[...header, ...events].join("\n")}\n`;
 }

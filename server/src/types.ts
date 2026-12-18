@@ -17,6 +17,7 @@ export interface GenerateOptions {
   /**
    * 素材匹配完成后是否顺带配置信息卡，缺省 true。
    * 关掉就只出实拍素材；打开则逐段判断哪几段适合做信息卡并生成。
+   * 自动配置有上限：整片最多 2 张、短于 12 秒的段落不配（素材页手动加卡不受限）。
    * 生成 / 重新生成素材都按这个配置走。
    */
   autoInfoCards?: boolean;
@@ -115,10 +116,19 @@ export type TaskStatus =
   | "failed"
   | "cancelled";
 
+/** Edge TTS 词边界：秒数相对这一条台词的音频起点（已含开头静音偏移） */
+export interface AudioWordTiming {
+  text: string;
+  start: number;
+  end: number;
+}
+
 export interface AudioFileInfo {
   file: string;
   duration: number;
   text: string;
+  /** 可选词级时间戳：只有支持词边界的引擎（Edge TTS）才会写 */
+  words?: AudioWordTiming[];
 }
 
 export interface AudioDialogue {
@@ -213,6 +223,7 @@ export type CardComposition =
   | "CompareCard"
   | "CompareCardStacked"
   | "TimelineCard"
+  | "ListCard"
   | "StatCard"
   | "StatCardSplit";
 

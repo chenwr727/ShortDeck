@@ -11,6 +11,7 @@ import { runFfmpeg } from "../services/ffmpeg.js";
 import { transcriptFingerprint } from "./tts.js";
 import type {
   AudioManifest,
+  AudioWordTiming,
   CardBeat,
   CardKind,
   CardManifest,
@@ -50,6 +51,35 @@ const DEFAULT_CHAPTER_SEC = 2;
 /** 章节卡总量上限：再多的段也只插这么多张，避免成片全是卡片 */
 export const MAX_CHAPTER_CARDS = 6;
 
+/**
+ * 让模型挑章节时最多给几张。
+ * 章节卡应只标真正的话题转折（通常 0–2 张）；平铺直叙的段落不硬塞，
+ * AI 明确返回空数组时就真的不出章节卡（不再退回每段一张）。
+ */
+export const MAX_AI_CHAPTER_CARDS = 2;
+
+/**
+ * 段落短于这个秒数就不插章节卡。
+ * 一张 2 秒的章节卡再加转场，会把一个 7、8 秒的短段落切掉三分之一；
+ * 这种段落直接接在前一张卡/上一段后面更顺。
+ */
+export const MIN_CHAPTER_PARAGRAPH_SEC = 10;
+
+/**
+ * 适合插章节卡的段号（从第 2 段起，最多 MAX_CHAPTER_CARDS 张）。
+ * 时长未知（音频清单缺失）时不拦，保持旧行为。
+ */
+export function chapterParagraphs(audio: AudioManifest | null | undefined, paragraphCount: number): number[] {
+  const out: number[] = [];
+  for (let paragraph = 2; paragraph <= paragraphCount; paragraph++) {
+    const seconds = audio?.paragraphs.find((entry) => entry.index === paragraph)?.duration;
+    if (typeof seconds === "number" && Number.isFinite(seconds) && seconds < MIN_CHAPTER_PARAGRAPH_SEC) continue;
+    out.push(paragraph);
+    if (out.length >= MAX_CHAPTER_CARDS) break;
+  }
+  return out;
+}
+
 /** 按实际张数给章节卡编号 1..N 并回填总数；编号上屏，指纹需重算 */
 function numberChapters(items: CardSpec[], width: number, height: number, fps: number): CardSpec[] {
   const chapters = items
@@ -65,10 +95,26 @@ function numberChapters(items: CardSpec[], width: number, height: number, fps: n
   return items;
 }
 
+/** 片头完整展示（不含退场转场）的最短秒数 */
+export const MIN_INTRO_HOLD_SEC = 1;
+
+/**
+ * 片头卡的实际时长（秒）。
+ *
+ * 片头和正文之间走转场，这段时间片头已经在淡出；TITLE_DURATION 填得比转场还短时，
+ * 片头几乎只剩一次淡出。开启时至少留出「转场 + 最短完整展示」，0 仍表示不出片头。
+ */
+export function introDurationFor(cfg: AppConfig, requested: number): number {
+  if (!(requested > 0)) return 0;
+  const transition = numberOrZero(cfg.TRANSITION_DURATION, 0);
+  const floor = Math.round((transition + MIN_INTRO_HOLD_SEC) * 10) / 10;
+  return Math.max(requested, floor);
+}
+
 /** 三类卡片由各自时长决定：0 = 不出 */
 export function cardDefaults(cfg: AppConfig): CardPlan {
   return {
-    introSec: Math.max(0, numberOrZero(cfg.TITLE_DURATION, 0)),
+    introSec: introDurationFor(cfg, Math.max(0, numberOrZero(cfg.TITLE_DURATION, 0))),
     chapterSec: Math.max(0, numberOrZero(cfg.CHAPTER_DURATION, DEFAULT_CHAPTER_SEC)),
     outroSec: Math.max(0, numberOrZero(cfg.OUTRO_DURATION, 0)),
   };
@@ -91,7 +137,7 @@ export function cardPlan(
     manual === undefined ? fallback : Math.max(0, manual);
 
   const plan: CardPlan = {
-    introSec: pick(overrides.introDurationSec, base.introSec),
+    introSec: introDurationFor(cfg, pick(overrides.introDurationSec, base.introSec)),
     // 章节卡插在段落之间，只有 1 段时没有位置
     chapterSec: chapterLimit > 0 ? pick(overrides.chapterDurationSec, base.chapterSec) : 0,
     outroSec: pick(overrides.outroDurationSec, base.outroSec),
@@ -440,20 +486,66 @@ function citedBy(quote: string | undefined, ground: string): boolean {
   return needle.length >= 3 && normalizeLine(ground).includes(needle);
 }
 
-/** 合成阶段拿到的分句时间；duration 用于把片段插值到句子内部 */
+/** 合成阶段拿到的分句时间；duration / words 用于定位片段在句内的真实时刻 */
 export interface BeatSentence {
   text: string;
   start: number;
   /** 这一句 TTS 的时长；老调用方不传时退回句子起点 */
   duration?: number;
+  /** Edge TTS 词边界（相对音频起点）；有就用真实词时间，不再按字数估算 */
+  words?: AudioWordTiming[];
+}
+
+/**
+ * 用词级时间戳把片段起点换算成句内绝对秒数。
+ *
+ * 把各词去标点后拼起来作为定位尺，找到 quote 第一个字落在哪个词里；
+ * 若片段从词中间开始，按词内字位线性插值。文本和分词拼不回同一串
+ * （数字/英文被 TTS 规范化等）时，长度一致才按原字位近似映射，否则退回估算。
+ */
+function quoteTimeByWords(needle: string, sentence: BeatSentence, fallbackIndex: number): number | null {
+  const words = sentence.words;
+  if (!words || words.length === 0) return null;
+  const parts: { norm: string; start: number; end: number }[] = [];
+  for (const word of words) {
+    const norm = normalizeLine(word.text);
+    if (!norm) continue;
+    parts.push({ norm, start: word.start, end: word.end });
+  }
+  if (parts.length === 0) return null;
+
+  const joined = parts.map((part) => part.norm).join("");
+  const hay = normalizeLine(sentence.text);
+  let index = joined.indexOf(needle);
+  if (index < 0) {
+    if (fallbackIndex >= 0 && joined.length === hay.length) index = fallbackIndex;
+    else return null;
+  }
+
+  let cursor = 0;
+  for (const part of parts) {
+    const length = part.norm.length;
+    if (index < cursor + length) {
+      const within = (index - cursor) / length;
+      const local = part.start + (part.end - part.start) * within;
+      if (!Number.isFinite(local)) return null;
+      const bounded =
+        sentence.duration && sentence.duration > 0
+          ? Math.max(0, Math.min(sentence.duration, local))
+          : Math.max(0, local);
+      return Math.round((sentence.start + bounded) * 100) / 100;
+    }
+    cursor += length;
+  }
+  return null;
 }
 
 /**
  * 台词片段对齐到秒数；对不上返回 null，宁可不出现也不挂错时间。
  *
- * 分句时间只有整句起点。像「2029 年前…2030 年起…」这种一句里两个节点，
- * 都返回句子起点会同时点亮；有 duration 时按片段在句中的字符位置插值。
- * 这是估算，不是字级对齐，但对中文旁白通常够用。
+ * 有词级时间戳（Edge TTS 元数据）时用真实词时间；没有时退回到句内按字位比例
+ * 插值 —— 分句时间只有整句起点，像「2029 年前…2030 年起…」这种一句里两个节点，
+ * 按字位估算也能错开，但不如词级对齐准。
  */
 export function resolveQuote(quote: string | undefined, sentences: BeatSentence[]): number | null {
   const needle = normalizeLine(quote ?? "");
@@ -462,6 +554,8 @@ export function resolveQuote(quote: string | undefined, sentences: BeatSentence[
     const hay = normalizeLine(sentence.text);
     const at = hay.indexOf(needle);
     if (at < 0) continue;
+    const byWords = quoteTimeByWords(needle, sentence, at);
+    if (byWords !== null) return byWords;
     if (at === 0 || !sentence.duration || sentence.duration <= 0) return sentence.start;
     const ratio = at / Math.max(1, hay.length);
     return Math.round((sentence.start + sentence.duration * ratio) * 100) / 100;
@@ -523,6 +617,42 @@ export function resolveBeats(
   return out;
 }
 
+/** 最后一条内容出现后还留多久给人读（秒） */
+export const CARD_HOLD_AFTER_LAST_SEC = 2.8;
+
+/** 没有分时内容（只有大数字 / 一句判断）的静态卡展示秒数 */
+export const CARD_STATIC_HOLD_SEC = 7;
+
+/** 离场淡出时长（秒），与 remotion/src/card-kit.tsx 的 EXIT_FADE_SEC 保持一致 */
+export const CARD_EXIT_FADE_SEC = 0.4;
+
+/**
+ * 信息卡退场时刻（段内绝对秒数）；undefined 表示一直留到段尾。
+ *
+ * 以前卡片从 startSec 一直挂到段落结束：旁白早讲到下一件事，面板还压着画面。
+ * 现在按最后一条内容（要点 / 对比栏 / 时间线节点）出现后再留 2.8 秒，
+ * 随后在 0.4 秒内淡出，把画面还给实拍；没有分时内容的静态卡展示 7 秒后收。
+ * 离段尾太近（不足 0.8 秒）就不做淡出，直接留到段尾，免得淡到一半被硬切。
+ */
+export function infoCardExitSec(input: {
+  startSec: number;
+  durationSec: number;
+  /** 最后一条内容出现的绝对秒数；不传表示这张卡没有分时内容 */
+  lastContentSec?: number;
+}): number | undefined {
+  const { startSec, durationSec, lastContentSec } = input;
+  if (!(durationSec > 0)) return undefined;
+  const timed = lastContentSec !== undefined && Number.isFinite(lastContentSec);
+  const anchor = timed ? lastContentSec : startSec;
+  const exit = Math.min(
+    durationSec,
+    Math.max(startSec, anchor) + (timed ? CARD_HOLD_AFTER_LAST_SEC : CARD_STATIC_HOLD_SEC),
+  );
+  if (durationSec - exit < 0.8) return undefined;
+  if (exit - CARD_EXIT_FADE_SEC <= startSec + 0.2) return undefined;
+  return Math.round(exit * 100) / 100;
+}
+
 // 渲染行为变更时 +1，让旧缓存失效
 // v3：信息板改为跟着内容出现，旧的空板产物不能复用
 // v4：对比卡两栏摊平成 left/right、玻璃板改半透明、数字按字宽收缩 ——
@@ -535,7 +665,8 @@ export function resolveBeats(
 // v10：片头改为「首帧即封面」——标题第 0 帧可见、素材抽帧做底、新增副标题
 // v11：章节卡也改为第 0 帧完整显示；数据卡按台词提到数字再上屏
 // v12：TimelineCard 节点按台词 quote 点亮，分句内按字符位置插值
-const CARD_RENDER_VERSION = 12;
+// v13：信息卡按最后一条内容错峰退场（淡出），不再整段常驻
+const CARD_RENDER_VERSION = 13;
 
 /** 只算影响画面的字段：参数不变就命中缓存 */
 export function cardFingerprint(spec: CardSpec, width: number, height: number, fps: number): string {
@@ -738,6 +869,14 @@ export function draftInfoToSpec(
       line: line || undefined,
       beats: parseBeats(draft, ground),
     };
+  }
+
+  if (baseTemplate === "ListCard") {
+    const title = cleanCardText(draft.title, MAX_TITLE);
+    // 清单卡就是一组逐条出现的要点：标题 + 至少两条要点，缺一不可
+    const beats = parseBeats(draft, ground);
+    if (!title || !beats) return null;
+    return { ...base, title, beats };
   }
 
   if (baseTemplate === "CompareCard") {
@@ -1020,6 +1159,29 @@ export function cardTitleKey(spec: CardSpec): string {
   return normalizeLine((spec.title ?? "").trim());
 }
 
+/**
+ * 字幕关键词联动：把卡片上跟着旁白出现的要点 / 对比栏 / 时间线 / 大数字的
+ * 台词出处抽成待高亮关键词。长句里已包含更短关键词时只留短的
+ * （例如 statQuote 里含大数字 value，只高亮数字本身）。
+ */
+export function cardHighlightPatterns(spec: CardSpec): string[] {
+  const raw: string[] = [];
+  if (spec.stat?.value) raw.push(spec.stat.value);
+  if (spec.statQuote) raw.push(spec.statQuote);
+  for (const beat of spec.beats ?? []) raw.push(beat.quote);
+  if (spec.compare) raw.push(spec.compare.left.quote ?? "", spec.compare.right.quote ?? "");
+  for (const node of spec.timeline ?? []) if (node.quote) raw.push(node.quote);
+
+  const items = [...new Set(raw.map((value) => value.trim()).filter(Boolean))]
+    .map((value) => ({ raw: value, norm: normalizeLine(value) }))
+    .filter((item) => item.norm.length >= 2);
+  const kept = items.filter(
+    (item) =>
+      !items.some((other) => other !== item && other.norm.length < item.norm.length && item.norm.includes(other.norm)),
+  );
+  return kept.sort((a, b) => b.norm.length - a.norm.length).map((item) => item.raw);
+}
+
 interface DraftChapters {
   style?: string;
   intro?: DraftCard;
@@ -1076,10 +1238,21 @@ export function transcriptText(transcript: Transcript): string {
   return transcript.paragraphs.map((paragraph) => (paragraph.dialogues ?? []).map(dialogueText).join(" ")).join(" ");
 }
 
-function buildPrompt(transcript: Transcript, chapterLimit: number, template: string): string {
+function buildPrompt(
+  transcript: Transcript,
+  chapterLimit: number,
+  template: string,
+  chapterEligible?: Set<number>,
+  audio?: AudioManifest | null,
+): string {
   const lines = transcript.paragraphs.map((paragraph, index) => {
     const first = dialogueText(paragraph.dialogues[0] ?? {});
-    return `第 ${index + 1} 段 · 主题：${paragraph.description || "无"} · 首句：${first}`;
+    const paragraphNo = index + 1;
+    const seconds = audio?.paragraphs.find((entry) => entry.index === paragraphNo)?.duration;
+    const duration =
+      typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0 ? `（约 ${Math.round(seconds)} 秒）` : "";
+    const eligible = chapterEligible?.has(paragraphNo) ? " 【可插章节卡】" : "";
+    return `第 ${paragraphNo} 段${duration} · 主题：${paragraph.description || "无"} · 首句：${first}${eligible}`;
   });
 
   const shape: Record<string, unknown> = {
@@ -1148,6 +1321,7 @@ async function pickAccentByVision(
 function fallbackManifest(
   cfg: AppConfig,
   transcript: Transcript,
+  audio: AudioManifest | null,
   width: number,
   height: number,
   fps: number,
@@ -1180,16 +1354,17 @@ function fallbackManifest(
   }
 
   if (plan.chapterSec > 0) {
-    transcript.paragraphs.forEach((paragraph, index) => {
-      if (index === 0) return;
-      const first = paragraph.dialogues[0]?.contents[0] ?? paragraph.description ?? "";
+    for (const paragraph of chapterParagraphs(audio, transcript.paragraphs.length)) {
+      const source = transcript.paragraphs[paragraph - 1];
+      if (!source) continue;
+      const first = source.dialogues[0]?.contents[0] ?? source.description ?? "";
       items.push(
         normalizeSpec(
           {
-            id: `chapter-${index + 1}`,
+            id: `chapter-${paragraph}`,
             kind: "chapter",
             compositionId: defaultTemplate("chapter"),
-            paragraph: index + 1,
+            paragraph,
             title: first,
             label: `${DEFAULT_LABEL.chapter}`,
             accent,
@@ -1201,7 +1376,7 @@ function fallbackManifest(
           fps,
         ),
       );
-    });
+    }
   }
 
   const outroSec = plan.outroSec;
@@ -1299,7 +1474,7 @@ export function buildCards(
 export async function runCardsStage(
   ctx: TaskContext,
   transcript: Transcript,
-  _audio: AudioManifest | null,
+  audio: AudioManifest | null,
   material: MaterialManifest | null,
   prefs?: CardPrefs | null,
 ): Promise<CardManifest> {
@@ -1307,10 +1482,14 @@ export async function runCardsStage(
   const { width, height, fps } = ctx.options;
   const palette = cardAccentPalette(cfg);
   const paragraphs = transcript.paragraphs.length;
-  const chapterLimit = Math.max(0, Math.min(paragraphs - 1, MAX_CHAPTER_CARDS));
+  // 太短的段落不插章节卡：2 秒过场卡会把 7、8 秒的段落切掉三分之一
+  const eligibleChapters = new Set(chapterParagraphs(audio, paragraphs));
+  const chapterLimit = eligibleChapters.size;
 
   const plan = cardPlan(cfg, paragraphs, prefs ?? {});
-  const fallback = fallbackManifest(cfg, transcript, width, height, fps, prefs);
+  const chapterSec = chapterLimit > 0 ? plan.chapterSec : 0;
+  const aiChapterLimit = Math.min(chapterLimit, MAX_AI_CHAPTER_CARDS);
+  const fallback = fallbackManifest(cfg, transcript, audio, width, height, fps, prefs);
   fallback.prefsSignature = cardPrefsSignature(prefs);
 
   /** 片头有可用素材时抽一帧当封面底图；没有就保持纯设计底 */
@@ -1320,7 +1499,7 @@ export async function runCardsStage(
     return items;
   };
 
-  if (plan.introSec === 0 && plan.chapterSec === 0 && plan.outroSec === 0) {
+  if (plan.introSec === 0 && chapterSec === 0 && plan.outroSec === 0) {
     ctx.log(logText("noCardTypes"), "warn");
     await withCover(fallback.items);
     return fallback;
@@ -1338,11 +1517,15 @@ export async function runCardsStage(
 
   let draft: DraftChapters | null = null;
   try {
-    const text = await chat(prompts.chaptersSystem, buildPrompt(transcript, chapterLimit, prompts.chaptersUser), {
-      json: true,
-      temperature: 0.8,
-      signal: ctx.signal,
-    });
+    const text = await chat(
+      prompts.chaptersSystem,
+      buildPrompt(transcript, aiChapterLimit, prompts.chaptersUser, eligibleChapters, audio),
+      {
+        json: true,
+        temperature: 0.8,
+        signal: ctx.signal,
+      },
+    );
     const json = extractJsonObject(text);
     draft = json ? (JSON.parse(json) as DraftChapters) : null;
   } catch (error) {
@@ -1386,13 +1569,19 @@ export async function runCardsStage(
     );
   }
 
-  const chapterSec = plan.chapterSec;
   if (chapterSec > 0) {
     const seen = new Set<number>();
-    const drafts = (draft.chapters ?? []).slice(0, chapterLimit);
+    /*
+     * 模型给了 chapters 字段（哪怕是空数组）就尊重它的判断：
+     * 空数组 = 这段内容没有需要标出的转折，不再退回每段一张。
+     * 只有字段整个缺失（模型输出不规范）才用兜底清单，避免章节卡全丢。
+     */
+    const hasChapterField = Array.isArray(draft.chapters);
+    const drafts = (Array.isArray(draft.chapters) ? draft.chapters : []).slice(0, aiChapterLimit);
     for (const entry of drafts) {
       const paragraph = Number(entry?.paragraph);
       if (!Number.isFinite(paragraph) || paragraph < 2 || paragraph > paragraphs) continue;
+      if (!eligibleChapters.has(paragraph)) continue;
       if (seen.has(paragraph)) continue;
       const paragraphBody = transcript.paragraphs[paragraph - 1]?.dialogues.map(dialogueText).join(" ") ?? "";
       const title = softenGrowthClaim(cleanCardText(entry?.title, MAX_CHAPTER), paragraphBody);
@@ -1418,8 +1607,8 @@ export async function runCardsStage(
       );
     }
 
-    // AI 一张都没选出来时退回每段一张，避免空清单
-    if (items.every((item) => item.kind !== "chapter")) {
+    // 只有模型根本没给 chapters 字段时才退回兜底清单
+    if (!hasChapterField) {
       for (const item of fallback.items) {
         if (item.kind === "chapter") items.push(item);
       }
@@ -2023,21 +2212,51 @@ export async function ensureCardLayer(
     ? { left: Math.max(0, rawCompareAt.left - startSec), right: Math.max(0, rawCompareAt.right - startSec) }
     : undefined;
   const timelineAt = timelineTimes(spec.timeline, sentences ?? [], startSec);
+
+  /*
+   * 退场时刻：最后一条分时内容出现后再留一会儿，接着淡出收起，把画面还给实拍。
+   * 各类分时时间在这里统一还原成段内绝对秒数：
+   *   StatCard 的 beats 已是绝对时间；其他卡的 beats 相对 startSec；
+   *   compareAt / timelineAt 相对 startSec。
+   */
+  const lastTimes: number[] = [];
+  if (spec.kind === "info") {
+    for (const beat of beats ?? []) lastTimes.push(statCard ? beat.at : startSec + beat.at);
+    if (compareAt) lastTimes.push(startSec + compareAt.left, startSec + compareAt.right);
+    if (!statCard && timelineAt) {
+      for (const at of timelineAt) if (typeof at === "number") lastTimes.push(startSec + at);
+    }
+    // TimelineCard 没有 quote 时间时退回固定节奏，节点大约在段长 45% 内亮完
+    if (spec.compositionId === "TimelineCard" && !timelineAt && (spec.timeline?.length ?? 0) > 0) {
+      lastTimes.push(finalSec * 0.45);
+    }
+  }
+  const exitSec =
+    spec.kind === "info"
+      ? infoCardExitSec({
+          startSec,
+          durationSec: finalSec,
+          ...(lastTimes.length > 0 ? { lastContentSec: Math.max(...lastTimes) } : {}),
+        })
+      : undefined;
+
   /*
    * 时长进指纹：换段落时长就要重渲图层。
-   * Lv6 是图层缓存版本：
+   * Lv8 是图层缓存版本：
    *   v1 的图层里误画了静帧底图（整框不透明，把素材盖成死图）；
    *   v2 的图层是「板子第 0 帧就挂上」的空板；
    *   v3 的对比卡会等右栏的台词一直等到段落快结束（板子半边空着）；
    *   v4 的对比卡从段首就挂「绝味关店」，和前半段讲盒马/大润发价格对不上；
    *   v5 把 CompareCard 延到左栏主角第一次被提到再上屏；
-   *   v6 TimelineCard 节点按 quote 点亮，句内按字符位置插值。
+   *   v6 TimelineCard 节点按 quote 点亮，句内按字符位置插值；
+   *   v7 要点未到时间不再占位，数据卡等板子不再留一大块空窗；
+   *   v8 信息层按最后一条内容退场淡出，不再整段常驻。
    * 不升版本就会一直命中那批旧图层。
    */
   const layerSpec: CardSpec = {
     ...spec,
     durationSec: finalSec,
-    fingerprint: `${spec.fingerprint ?? "raw"}-Lv6-${Math.round(finalSec * 10)}${timingSuffix(beats, compareAt, timelineAt)}-s${Math.round(startSec * 10)}`,
+    fingerprint: `${spec.fingerprint ?? "raw"}-Lv8-${Math.round(finalSec * 10)}${timingSuffix(beats, compareAt, timelineAt)}-s${Math.round(startSec * 10)}-x${exitSec ? Math.round(exitSec * 10) : 0}`,
   };
   const dir = path.join(ctx.workspace, "cards");
   const file = path.join(dir, `${layerSpec.id}-${layerSpec.fingerprint}.webm`);
@@ -2059,6 +2278,7 @@ export async function ensureCardLayer(
     compareAt,
     timelineAt,
     startSec,
+    exitSec,
     width: ctx.options.width,
     height: ctx.options.height,
     fps: ctx.options.fps,

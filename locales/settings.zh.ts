@@ -105,7 +105,8 @@ export const settings = {
   "subtitle.seed": "外观种子",
   "subtitle.seed.desc": "留空按标题自动派生。不同选题自动不同观感，同一条重跑结果一致",
   "subtitle.titleDuration": "片头 / 标题时长",
-  "subtitle.titleDuration.desc": "0 = 不出片头；大于 0 用 Remotion 渲染片头卡，失败自动回退字幕标题",
+  "subtitle.titleDuration.desc":
+    "0 = 不出片头；大于 0 用 Remotion 渲染片头卡，失败自动回退字幕标题；不足「转场 + 1 秒」时自动补足",
   "subtitle.transition": "段落转场",
   "subtitle.transition.desc": "0 = 关闭",
   "subtitle.transitionStyle": "转场风格",

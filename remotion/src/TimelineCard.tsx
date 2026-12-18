@@ -1,5 +1,5 @@
 import { AbsoluteFill, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
-import { CardBackdrop, OverlayPlate, riseIn, snapPx, springIn } from "./card-kit";
+import { CardBackdrop, OverlayPlate, exitOpacity, riseIn, snapPx, springIn } from "./card-kit";
 import { wrapPhrase } from "./text";
 
 /**
@@ -28,6 +28,8 @@ export type TimelineCardProps = {
   bgImage?: string;
   /** 只输出透明的信息层，不含背景，给 ffmpeg overlay 用 */
   transparent?: boolean;
+  /** 只对透明层生效：整张卡在段内第几秒前淡出退场 */
+  exitSec?: number;
   width: number;
   height: number;
   fps: number;
@@ -46,6 +48,7 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
   accent = "#ff5a3c",
   bgImage,
   transparent = false,
+  exitSec,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
@@ -207,7 +210,13 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
   );
 
   return (
-    <AbsoluteFill style={{ fontFamily: FONT, backgroundColor: transparent ? "transparent" : undefined }}>
+    <AbsoluteFill
+      style={{
+        fontFamily: FONT,
+        backgroundColor: transparent ? "transparent" : undefined,
+        opacity: overlay ? exitOpacity(frame, fps, exitSec) : 1,
+      }}
+    >
       {overlay ? (
         <>
           {/* transparent 优先于 bgImage：透明层不能自带底图，否则会盖掉素材 */}

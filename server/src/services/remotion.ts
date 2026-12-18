@@ -55,6 +55,8 @@ interface ClipOptions {
   timelineAt?: (number | null)[];
   /** 只对透明层生效：整张卡在段内第几秒出现（0 表示段首） */
   startSec?: number;
+  /** 只对透明层生效：整张卡在段内第几秒前淡出退场（缺省留到段尾） */
+  exitSec?: number;
   /** 只出透明信息层（VP9 alpha），给 ffmpeg overlay 用 */
   transparent?: boolean;
   width: number;
@@ -280,6 +282,7 @@ export function clipProps(options: ClipOptions, durationInFrames: number): Recor
   if (options.compareAt) props.compareAt = options.compareAt;
   if (options.timelineAt) props.timelineAt = options.timelineAt;
   if (options.startSec) props.startSec = options.startSec;
+  if (options.exitSec && options.exitSec > 0) props.exitSec = options.exitSec;
   if (options.transparent) props.transparent = true;
 
   return props;
@@ -427,6 +430,8 @@ export interface SpecCardOptions extends CardOptions {
   timelineAt?: (number | null)[];
   /** 只对透明层生效：整张卡在段内第几秒出现（0 表示段首） */
   startSec?: number;
+  /** 只对透明层生效：整张卡在段内第几秒前淡出退场 */
+  exitSec?: number;
 }
 
 export function renderCard(options: SpecCardOptions): Promise<boolean> {
@@ -453,6 +458,8 @@ export function renderCard(options: SpecCardOptions): Promise<boolean> {
     beats: options.beats,
     compareAt: options.compareAt,
     timelineAt: options.timelineAt,
+    startSec: options.startSec,
+    exitSec: options.exitSec,
     width: options.width,
     height: options.height,
     fps: options.fps,
@@ -468,6 +475,8 @@ export interface SubtitleLayerCue {
   start: number;
   end: number;
   style: "Subtitle" | "Title";
+  /** 与卡片要点联动的待高亮关键词 */
+  highlight?: string[];
 }
 
 /** 与 ASS 样式同名同单位，方便两条渲染路径共用一份参数 */
@@ -488,6 +497,8 @@ export interface SubtitleLayerStyle {
 
 export interface SubtitleLayerOptions extends SubtitleLayerStyle {
   cues: SubtitleLayerCue[];
+  /** 卡片联动高亮主色（#rrggbb）；缺省不高亮 */
+  accent?: string;
   width: number;
   height: number;
   fps: number;
@@ -513,6 +524,7 @@ export async function renderSubtitleLayer(options: SubtitleLayerOptions): Promis
       compositionId: "SubtitleLayer",
       codec: "vp9",
       cues: options.cues,
+      accent: options.accent,
       width: options.width,
       height: options.height,
       fps: options.fps,

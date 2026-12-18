@@ -20,7 +20,7 @@ npm run studio   # 打开 Studio 实时调标题、配色与节奏
 
 ## 版式确认与卡片模板
 
-素材确认时会一并生成版式清单：一次模型调用产出整份清单——片头（`TitleCard` / `TitleHero`）、章节卡（`ChapterCard` / `ChapterSplit`，从第 2 段起，最多 6 张）、片尾（`OutroCard` / `OutroMinimal`）。主色由视觉模型在色板里挑（`CARD_ACCENT` + 5 个预设）；生成前也可以先手动指定主色与章节卡时长，手动选过就以选择为准，没选才跟随模型与配置。
+素材确认时会一并生成版式清单：一次模型调用产出整份清单——片头（`TitleCard` / `TitleHero`）、章节卡（`ChapterCard` / `ChapterSplit`，从第 2 段起，只给不短于 10 秒的段落插；模型只挑真正的话题转折，最多 2 张，没有转折就一张都不出）、片尾（`OutroCard` / `OutroMinimal`）。主色由视觉模型在色板里挑（`CARD_ACCENT` + 5 个预设）；生成前也可以先手动指定主色与章节卡时长，手动选过就以选择为准，没选才跟随模型与配置。
 
 这一步是所见即所得：每张卡都用最终渲染的同一套组件出静帧和逐帧预览，改标题、角标、时长、配色立刻重绘；可以单张换模板 / 换文案 / 换配色，不满意就整份「换一批」。改过的卡按参数指纹重渲，没动的复用 `cards/` 里的旧文件。
 
@@ -28,7 +28,10 @@ npm run studio   # 打开 Studio 实时调标题、配色与节奏
 
 需要知道的：
 
-- 卡片与前后片段之间固定走 `fade`，正片之间的转场仍按 `TRANSITION_STYLE` 轮换，观感不会被章节卡打断。
+- 卡片与前后片段之间固定走 `fadeblack`（经黑场），片头 / 章节 / 片尾一致；正片之间的转场仍按 `TRANSITION_STYLE` 轮换，观感不会被卡片打断。
+- 信息卡自动配置有上限：整片最多 2 张、短于 12 秒的段落不配（素材页仍可逐段手动加卡）。
+- 信息卡模板：`PersonCard` / `PersonCardHero` / `PersonCardCompact`、`CompareCard` / `CompareCardStacked`、`TimelineCard`、`ListCard`（要点清单）、`StatCard` / `StatCardSplit`。信息层叠在素材上时按台词定位逐条出现（要点、对比栏、时间线节点），最后一条内容后再留 2.8 秒，随后 0.4 秒淡出把画面还给实拍；没有分时内容的静态卡展示 7 秒后收起（离段尾不足 0.8 秒时留到段尾）。
+- Edge TTS 会附带词级时间戳：要点上屏时刻、对比栏/时间线点亮、超长字幕的切分时刻，以及卡片要点关键词在字幕上的主色高亮，都按真实词时间对齐；ASS 字幕路径下关键词在旁白念到的那一刻才变色（Remotion 字幕层整条 cue 高亮）。其他 TTS 引擎没有词时间时退回句内按字位估算。数据卡的大数字入场时做 0 → 目标值滚动，对比卡左右两栏从各自一侧滑入。
 - **任一步失败都会回退**到原来的 ASS 大字标题，不会中断出片；日志里会写明原因。
 - 想改样式直接编辑 `remotion/src/` 下对应的组件（`TitleCard` / `TitleHero` / `ChapterCard` / `ChapterSplit` / `OutroCard` / `OutroMinimal` / `QuoteCard`），详见 [remotion/README.md](../remotion/README.md)。
 - 标准桌面包**默认不打包**这个目录；`-slim.zip` 发布包自带卡片运行时（用系统 Edge / Chrome），标准包要用卡片需改用带卡片的打包命令（见 [packaging.md](packaging.md)），或把整个 `remotion/` 放到应用根目录、或设置 `SHORTDECK_REMOTION_DIR` 指向它。

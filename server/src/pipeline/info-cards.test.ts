@@ -4,12 +4,14 @@ import {
   abbreviateNumber,
   avatarChar,
   cardFingerprint,
+  cardHighlightPatterns,
   cardStartSec,
   cardTopicKey,
   cardTitleKey,
   cleanCardText,
   compareTimes,
   draftInfoToSpec,
+  infoCardExitSec,
   parseBarValue,
   resolveBeats,
   resolveQuote,
@@ -1572,4 +1574,111 @@ test("标题键按去标点后的文案判重，不同的对比卡也能撞标�
   // 主题不同，所以才需要单独的标题键
   assert.notEqual(cardTopicKey(a), cardTopicKey(b));
   assert.equal(cardTitleKey(a), cardTitleKey(b));
+});
+
+test("信息卡在最后一条内容之后退场，不再整段常驻", () => {
+  // 最后一条要点 14.2s，段长 21.6s：14.2 + 2.8 = 17.0s 淡出
+  assert.equal(infoCardExitSec({ startSec: 0, durationSec: 21.6, lastContentSec: 14.2 }), 17);
+  // 对比卡右栏 8s 亮完，段长 22s → 10.8s 收
+  assert.equal(infoCardExitSec({ startSec: 2, durationSec: 22, lastContentSec: 8 }), 10.8);
+  // 内容已经贴近段尾：不值得做一次淡出，留到段尾
+  assert.equal(infoCardExitSec({ startSec: 0, durationSec: 33.7, lastContentSec: 30.5 }), undefined);
+  // 没有任何分时内容的静态卡，展示 7 秒后收起
+  assert.equal(infoCardExitSec({ startSec: 1, durationSec: 25 }), 8);
+  // 段落本身比静态展示时长还短：整段保留，别刚出现就收
+  assert.equal(infoCardExitSec({ startSec: 0, durationSec: 5 }), undefined);
+  // 无效时长不计算退场
+  assert.equal(infoCardExitSec({ startSec: 0, durationSec: 0 }), undefined);
+});
+
+test("清单卡：标题 + 至少两条要点才成立", () => {
+  const good: DraftInfoCard = {
+    template: "ListCard",
+    title: "留不住人的原因",
+    beats: [
+      { text: "钱给得少", quote: "工资太低" },
+      { text: "活太累", quote: "天天加班" },
+    ],
+  };
+  const spec = draftInfoToSpec(good, ACCENT, 12, 2, undefined, "工资太低，天天加班。");
+  assert.ok(spec);
+  assert.equal(spec.compositionId, "ListCard");
+  assert.equal(spec.kind, "info");
+  assert.equal(spec.beats?.length, 2);
+  // 只有一条要点：整张丢掉
+  assert.equal(draftInfoToSpec({ ...good, beats: [good.beats![0]!] }, ACCENT, 12, 2), null);
+  // 缺标题：丢掉
+  assert.equal(draftInfoToSpec({ ...good, title: "" }, ACCENT, 12, 2), null);
+});
+
+test("字幕联动关键词：长句含短词时只留短的，要点台词都保留", () => {
+  const statSpec = draftInfoToSpec(
+    {
+      template: "StatCard",
+      title: "营收结构",
+      stat: { value: "249.8万美元", quote: "今年前三季度营收249.8万美元" },
+      beats: [
+        { text: "机器人卖了817台", quote: "机器人累计卖了817台" },
+        { text: "股价跌超99%", quote: "股价跌了99%以上" },
+      ],
+    },
+    ACCENT,
+    20,
+    2,
+    undefined,
+    "今年前三季度营收249.8万美元，机器人累计卖了817台，股价跌了99%以上。",
+  )!;
+  const patterns = cardHighlightPatterns(statSpec);
+  // statQuote 已包含大数字，只保留「249.8万美元」本身
+  assert.ok(patterns.includes("249.8万美元"));
+  assert.ok(!patterns.includes("今年前三季度营收249.8万美元"));
+  // 要点台词保留；重复项去重
+  assert.ok(patterns.includes("机器人累计卖了817台"));
+  assert.equal(patterns.filter((item) => item === "股价跌了99%以上").length, 1);
+});
+
+test("resolveQuote 优先用词级时间戳：词起点与词内字位插值", () => {
+  const words = [
+    { text: "FF", start: 0.1, end: 0.637 },
+    { text: "干", start: 0.65, end: 0.825 },
+    { text: "了", start: 0.825, end: 0.9 },
+    { text: "十二", start: 0.9125, end: 1.2625 },
+    { text: "年", start: 1.2625, end: 1.6 },
+    { text: "烧", start: 1.8, end: 2.0375 },
+    { text: "了", start: 2.0375, end: 2.1125 },
+    { text: "四十", start: 2.1375, end: 2.5 },
+    { text: "个", start: 2.5, end: 2.6 },
+    { text: "亿", start: 2.6, end: 2.875 },
+  ];
+  const sentences = [
+    {
+      text: "FF干了十二年，烧了四十个亿。",
+      start: 2,
+      duration: 3.337,
+      words,
+    },
+  ];
+  // 「十二年」从「十二」这个词的起点开始 → 2 + 0.9125 = 2.91
+  assert.equal(resolveQuote("十二年", sentences), 2.91);
+  // 「二年」从「十二」词中间开始：半个词时长 → 2 + 1.0875 = 3.09
+  assert.equal(resolveQuote("二年", sentences), 3.09);
+  // 按字位估算会给出 3.0x，结果与词时间明显不同，证明不是走旧逻辑
+  assert.notEqual(resolveQuote("烧了四十个亿", sentences), Math.round((2 + (3.337 * 5) / 13) * 100) / 100);
+});
+
+test("resolveQuote：词文本拼不回正文且长度不同时退回字位估算", () => {
+  const sentences = [
+    {
+      text: "涨了40%，很猛。",
+      start: 1,
+      duration: 4,
+      // 词文本和正文拼不回同一串（TTS 规范化数字等），长度也对不上
+      words: [
+        { text: "涨", start: 0.1, end: 0.3 },
+        { text: "了", start: 0.3, end: 0.5 },
+      ],
+    },
+  ];
+  // 退回旧逻辑：去标点正文「涨了40%很猛」共 7 字，「很猛」在第 5 字 → 1 + 4 × 5/7
+  assert.equal(resolveQuote("很猛", sentences), 3.86);
 });

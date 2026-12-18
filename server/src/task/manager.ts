@@ -82,6 +82,39 @@ const MAX_LOGS = 300;
 
 const STAGE_ORDER = STAGE_DEFS.map((def) => def.id);
 
+/** 自动配信息卡的段落最短时长（秒）：更短的段落还没讲清楚，压一张卡只会盖住画面 */
+export const AUTO_INFO_CARD_MIN_SEC = 12;
+/** 一条成片自动配信息卡的上限：每段都配，实拍就只剩背景板、整片偏暗 */
+export const AUTO_INFO_CARD_MAX = 2;
+
+/**
+ * 自动配信息卡要不要跳过这一段：返回跳过原因，null 表示可以配。
+ *
+ * 只约束「自动/一键配置」；用户在素材页手动点「换成信息卡」不受此限。
+ */
+export function autoInfoCardSkipReason(paragraphSec: number | undefined, autoCount: number): "short" | "limit" | null {
+  if (typeof paragraphSec === "number" && Number.isFinite(paragraphSec) && paragraphSec < AUTO_INFO_CARD_MIN_SEC) {
+    return "short";
+  }
+  if (autoCount >= AUTO_INFO_CARD_MAX) return "limit";
+  return null;
+}
+
+function paragraphSecondsOf(audio: AudioManifest | null | undefined, paragraph: number): number | undefined {
+  const sec = audio?.paragraphs.find((entry) => entry.index === paragraph)?.duration;
+  return typeof sec === "number" && Number.isFinite(sec) ? sec : undefined;
+}
+
+/**
+ * 信息卡和片头 / 章节卡共用同一个主色。
+ * 版式阶段可能让视觉模型从色板里挑了蓝/绿等非配置主色；信息卡若固定取色板首位，
+ * 同一支片里就会一半蓝卡、一半橙卡。优先跟版式清单已选定的主色，清单缺席才回退配置主色。
+ */
+function cardsAccentOf(state: TaskState | null): string {
+  const fromCards = state?.cards?.items.find((item) => item.kind === "intro")?.accent ?? state?.cards?.items[0]?.accent;
+  return fromCards || cardAccentPalette(loadConfig())[0] || "#ff5a3c";
+}
+
 /**
  * 删文件，失败时退避重试几次。
  *
@@ -745,6 +778,10 @@ class TaskManager {
       this.emit();
     }
 
+    // 已有卡也占自动配额；overwrite 全部重配，从 0 开始算
+    let autoCount = options.overwrite ? 0 : state.material.items.filter((entry) => entry.infoCard).length;
+    let limitLogged = false;
+
     for (const [index, paragraph] of paragraphs.entries()) {
       const item = state.material.items.find((entry) => entry.paragraph === paragraph);
       if (!item) {
@@ -756,10 +793,37 @@ class TaskManager {
         options.onProgress?.(index + 1, paragraphs.length, paragraph);
         continue;
       }
+      const paragraphSec = paragraphSecondsOf(state.audio, paragraph);
+      const skip = autoInfoCardSkipReason(paragraphSec, autoCount);
+      if (skip) {
+        // overwrite 时把被跳过的旧卡一并撤掉，重配后的总数才不会超配额
+        if (options.overwrite && item.infoCard) {
+          item.infoCard = undefined;
+          this.invalidateResult(state);
+        }
+        skipped.push(paragraph);
+        if (skip === "short") {
+          this.log(
+            logText("infoCardTooShort", {
+              n: paragraph,
+              sec: (paragraphSec ?? 0).toFixed(1),
+              min: AUTO_INFO_CARD_MIN_SEC,
+            }),
+            "info",
+            "material",
+          );
+        } else if (!limitLogged) {
+          limitLogged = true;
+          this.log(logText("infoCardLimit", { max: AUTO_INFO_CARD_MAX }), "info", "material");
+        }
+        options.onProgress?.(index + 1, paragraphs.length, paragraph);
+        continue;
+      }
       try {
         const card = await this.applyInfoCard(paragraph, undefined, usedTopics, usedTitles);
         if (card) {
           applied.push(paragraph);
+          autoCount++;
           // 空主题不入表：它会把后面每一段都判成重复（见 cardTopicKey 的注释）
           const topic = cardTopicKey(card);
           if (topic) usedTopics.push(topic);
@@ -869,8 +933,8 @@ class TaskManager {
     if (!ctx) throw userError("badState", 500);
 
     try {
-      // 主色取色板首位，和版式卡一致：CARD_ACCENT 直接当主色，不必再过一遍色板
-      const accent = cardAccentPalette(loadConfig())[0] ?? "#ff5a3c";
+      // 主色跟版式清单（片头/章节卡）一致，避免同一支片两种主题色
+      const accent = cardsAccentOf(state);
       // 信息卡不是章节卡，total 只影响「第几页 / 共几页」这类角标，
       // 传段落总数才和成片一致（素材条目数可能因候选替换而变动）
       const total = state.transcript?.paragraphs.length ?? state.material.items.length;
@@ -1344,6 +1408,7 @@ class TaskManager {
       const usedTitles: string[] = [];
       let carded = 0;
       let cardFailed = 0;
+      let cardLimitLogged = false;
 
       // 版式并行规划，清单到手后按段号逐张挂入
       const cardCtx = this.makeCtx(controller, "cards");
@@ -1417,42 +1482,64 @@ class TaskManager {
 
         if (autoCards) {
           const total = transcript.paragraphs.length;
-          const accent = cardAccentPalette(loadConfig())[0] ?? "#ff5a3c";
-          try {
-            const spec = await this.generateInfoCardFor(
-              item,
-              item.paragraph,
-              total,
-              accent,
-              usedTopics,
-              undefined,
-              usedTitles,
+          // 版式清单已由视觉模型选好主色时跟它走，保证信息卡与片头/章节卡同色
+          const accent =
+            planned?.items.find((item) => item.kind === "intro")?.accent ??
+            planned?.items[0]?.accent ??
+            cardsAccentOf(state);
+          const paragraphSec = paragraphSecondsOf(audio, item.paragraph);
+          const skip = autoInfoCardSkipReason(paragraphSec, carded);
+          if (skip === "short") {
+            this.log(
+              logText("infoCardTooShort", {
+                n: item.paragraph,
+                sec: (paragraphSec ?? 0).toFixed(1),
+                min: AUTO_INFO_CARD_MIN_SEC,
+              }),
+              "info",
+              "material",
             );
-            if (spec) {
-              item.infoCard = spec;
-              // 同上：空主题不入表，否则后面每段都会被判成重复
-              const topic = cardTopicKey(spec);
-              if (topic) usedTopics.push(topic);
-              const title = cardTitleKey(spec);
-              if (title) usedTitles.push(title);
-              carded++;
+          } else if (skip === "limit" && !cardLimitLogged) {
+            cardLimitLogged = true;
+            this.log(logText("infoCardLimit", { max: AUTO_INFO_CARD_MAX }), "info", "material");
+          }
+          if (!skip) {
+            try {
+              const spec = await this.generateInfoCardFor(
+                item,
+                item.paragraph,
+                total,
+                accent,
+                usedTopics,
+                undefined,
+                usedTitles,
+              );
+              if (spec) {
+                item.infoCard = spec;
+                // 同上：空主题不入表，否则后面每段都会被判成重复
+                const topic = cardTopicKey(spec);
+                if (topic) usedTopics.push(topic);
+                const title = cardTitleKey(spec);
+                if (title) usedTitles.push(title);
+                carded++;
+                this.log(
+                  logText("infoCardAdded", { n: item.paragraph, kind: spec.compositionId, title: spec.title }),
+                  "info",
+                  "material",
+                );
+              }
+            } catch (error) {
+              if (error instanceof Error && error.name === "AbortError") throw error;
+              cardFailed++;
               this.log(
-                logText("infoCardAdded", { n: item.paragraph, kind: spec.compositionId, title: spec.title }),
-                "info",
+                logText("infoCardFailed", {
+                  n: item.paragraph,
+                  reason: error instanceof Error ? error.message : String(error),
+                }),
+                "warn",
                 "material",
               );
             }
-          } catch (error) {
-            if (error instanceof Error && error.name === "AbortError") throw error;
-            cardFailed++;
-            this.log(
-              logText("infoCardFailed", {
-                n: item.paragraph,
-                reason: error instanceof Error ? error.message : String(error),
-              }),
-              "warn",
-              "material",
-            );
           }
         }
 

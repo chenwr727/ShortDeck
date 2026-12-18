@@ -112,7 +112,7 @@ export const settings = {
     "Leave blank to derive from the title. Each topic gets its own look, and reruns of the same one stay identical",
   "subtitle.titleDuration": "Intro / title length",
   "subtitle.titleDuration.desc":
-    "0 = no intro; above 0 renders a Remotion intro card and falls back to the subtitle title on failure",
+    "0 = no intro; above 0 renders a Remotion intro card and falls back to the subtitle title on failure. Padded to at least transition + 1s",
   "subtitle.transition": "Paragraph transition",
   "subtitle.transition.desc": "0 = off",
   "subtitle.transitionStyle": "Transition style",

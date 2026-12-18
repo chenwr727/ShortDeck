@@ -1,19 +1,31 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DEFAULTS, type AppConfig } from "../config.js";
-import type { Transcript } from "../types.js";
+import type { AudioManifest, Transcript } from "../types.js";
 import {
   buildCards,
   cardDefaults,
   cardFingerprint,
   cardPlan,
   cardPrefsSignature,
+  chapterParagraphs,
+  introDurationFor,
   introSubtitle,
+  MIN_CHAPTER_PARAGRAPH_SEC,
+  MIN_INTRO_HOLD_SEC,
   softenGrowthClaim,
   MAX_CHAPTER_CARDS,
 } from "./cards.js";
 
 const cfg = (patch: Record<string, string>): AppConfig => patch as unknown as AppConfig;
+
+/** 只关心每段时长，章节卡判断用 */
+const audioOfDurations = (durations: number[]): AudioManifest => ({
+  engine: "edge",
+  model: "test",
+  totalDuration: durations.reduce((sum, d) => sum + d, 0),
+  paragraphs: durations.map((duration, index) => ({ index: index + 1, duration, dialogues: [] })),
+});
 
 /** 只关心段数，标题取段号，便于断言 */
 const transcriptOf = (count: number): Transcript => ({
@@ -264,4 +276,53 @@ test("版式参数指纹随时长与配色变化", () => {
   assert.equal(cardPrefsSignature({ introDurationSec: 1.6 }), cardPrefsSignature({ introDurationSec: 1.6 }));
   assert.notEqual(cardPrefsSignature({ chapterDurationSec: 2 }), cardPrefsSignature({ chapterDurationSec: 3 }));
   assert.notEqual(cardPrefsSignature({ accent: "#3b82f6" }), base);
+});
+
+/**
+ * 回归：片头和正文之间走转场，片头尾部已经在淡出。
+ * TITLE_DURATION 填得比转场 + 展示还短时，片头只剩一次淡出；开启时要把时长补够。
+ */
+test("片头时长下限：开启时至少留出转场 + 最短完整展示", () => {
+  const withTransition = (sec: number) => introDurationFor(cfg({ TRANSITION_DURATION: "0.5" }), sec);
+  assert.equal(withTransition(1), 1.5);
+  assert.equal(withTransition(1.6), 1.6);
+  assert.equal(withTransition(2.4), 2.4);
+  assert.equal(withTransition(0), 0);
+
+  assert.equal(introDurationFor(cfg({ TRANSITION_DURATION: "0" }), 0.4), MIN_INTRO_HOLD_SEC);
+  assert.equal(introDurationFor(cfg({}), 0.4), MIN_INTRO_HOLD_SEC);
+
+  const plan = cardPlan(cfg({ TITLE_DURATION: "0.8", TRANSITION_DURATION: "0.5", CHAPTER_DURATION: "2" }), 6);
+  assert.equal(plan.introSec, 1.5);
+  // 版式页显示的默认值与实际出片同源
+  assert.equal(cardDefaults(cfg({ TITLE_DURATION: "0.8", TRANSITION_DURATION: "0.5" })).introSec, 1.5);
+});
+
+test("片头时长下限不影响「0 = 不出片头」，手动覆盖同样受下限约束", () => {
+  const off = cardPlan(cfg({ TITLE_DURATION: "2.4", TRANSITION_DURATION: "0.5" }), 6, { introDurationSec: 0 });
+  assert.equal(off.introSec, 0);
+
+  const short = cardPlan(cfg({ TITLE_DURATION: "0", TRANSITION_DURATION: "0.5" }), 6, { introDurationSec: 0.5 });
+  assert.equal(short.introSec, 1.5);
+});
+
+/**
+ * 章节卡跳过短段落：7、8 秒的段落插一张 2 秒过场卡再加转场，
+ * 正文被切掉三分之一；这类段落直接接在后面更顺。
+ */
+test("章节卡只插在够长的段落前（>=10 秒），且总数不超过上限", () => {
+  assert.equal(MIN_CHAPTER_PARAGRAPH_SEC, 10);
+  // 样片结构：P1 21.6s / P2 33.7s / P3 7.1s → 只给第 2 段插章节卡
+  assert.deepEqual(chapterParagraphs(audioOfDurations([21.6, 33.7, 7.1]), 3), [2]);
+
+  // 第 1 段本来就不插；10 秒恰好够格，9.9 秒不够
+  assert.deepEqual(chapterParagraphs(audioOfDurations([18, 35.7, 7.1, 10, 9.9, 12]), 6), [2, 4, 6]);
+
+  // 时长未知（音频清单缺失）时不拦，保持旧行为
+  assert.deepEqual(chapterParagraphs(null, 4), [2, 3, 4]);
+
+  // 上限仍是 MAX_CHAPTER_CARDS
+  const many = audioOfDurations(Array.from({ length: 12 }, () => 15));
+  assert.deepEqual(chapterParagraphs(many, 12), [2, 3, 4, 5, 6, 7]);
+  assert.equal(chapterParagraphs(many, 12).length, MAX_CHAPTER_CARDS);
 });

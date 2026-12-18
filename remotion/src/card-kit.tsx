@@ -39,6 +39,20 @@ export function popIn(progress: number, from = 0.7) {
   };
 }
 
+/** 离场淡出时长（秒），与 server/src/pipeline/cards.ts 的 CARD_EXIT_FADE_SEC 保持一致 */
+export const EXIT_FADE_SEC = 0.4;
+
+/**
+ * 透明信息层的离场淡出：到 exitSec 前的最后 0.4 秒整层淡到透明。
+ * frame 必须是段内原始帧（CompareCard 扣除 startAt 前的 rawFrame），缺省 exitSec 时恒为 1。
+ */
+export function exitOpacity(frame: number, fps: number, exitSec?: number): number {
+  if (!exitSec || exitSec <= 0) return 1;
+  const end = Math.round(exitSec * fps);
+  const start = Math.max(0, end - Math.round(EXIT_FADE_SEC * fps));
+  return interpolate(frame, [start, end], [1, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
+}
+
 export type CardBackdropProps = {
   accent: string;
   /** 光晕中心位置，默认左上 */
@@ -221,7 +235,13 @@ export type BeatListProps = {
   gapTop?: number;
 };
 
-/** 跟着旁白逐条出现的要点；未到时间的行只改 opacity，行位一直占着 */
+/**
+ * 跟着旁白逐条出现的要点。
+ *
+ * 未到时间的行以前只改 opacity、行位一直占着 —— 数据卡先打出大数字、
+ * 要点却要十几秒后才念到时，卡片中间就空出一大块。现在未出现的行
+ * 高度收成 0，到点再随 spring 展开、浮入；板子跟着内容长，不留空窗。
+ */
 export const BeatList: React.FC<BeatListProps> = ({ beats, accent, width, size, room, gapTop }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -237,43 +257,55 @@ export const BeatList: React.FC<BeatListProps> = ({ beats, accent, width, size, 
     <div style={{ marginTop: gapTop ?? Math.round(width * 0.028) }}>
       {beats.map((beat, i) => {
         const progress = springIn(frame, fps, Math.max(0, Math.round(beat.at * fps)));
+        const rowIn = Math.min(1, Math.max(0, progress));
+        const lines = wrapPhrase(beat.text, perLine);
+        // +1px 防亚像素行高把最后一行下沿裁掉
+        const rowHeight = Math.ceil(lines.length * size * lineHeight) + 1;
+        const gapBefore = i === 0 ? 0 : Math.round(size * 0.44);
         return (
           <div
             key={`${beat.text}-${i}`}
             style={{
-              display: "flex",
-              // 圆点钉在它引领的第一行上：圆点自身 marginTop 偏移半行高
-              alignItems: "flex-start",
-              gap,
-              marginTop: i === 0 ? 0 : Math.round(size * 0.44),
-              opacity: progress,
-              transform: `translateY(${snapPx((1 - progress) * 18)}px)`,
+              height: snapPx(rowHeight * rowIn),
+              marginTop: snapPx(gapBefore * rowIn),
+              overflow: "hidden",
             }}
           >
-            {/* 半行高 − 半个点高：让点心落在第一行的字心上 */}
             <div
               style={{
-                width: dot,
-                height: dot,
-                borderRadius: 99,
-                backgroundColor: accent,
-                flexShrink: 0,
-                marginTop: Math.round((size * lineHeight - dot) / 2),
-              }}
-            />
-            <div
-              style={{
-                color: "rgba(245,247,255,0.94)",
-                fontSize: size,
-                fontWeight: 500,
-                lineHeight,
+                display: "flex",
+                // 圆点钉在它引领的第一行上：圆点自身 marginTop 偏移半行高
+                alignItems: "flex-start",
+                gap,
+                opacity: progress,
+                transform: `translateY(${snapPx((1 - progress) * 18)}px)`,
               }}
             >
-              {wrapPhrase(beat.text, perLine).map((line, li) => (
-                <div key={`${line}-${li}`} style={{ whiteSpace: "nowrap" }}>
-                  {line}
-                </div>
-              ))}
+              {/* 半行高 − 半个点高：让点心落在第一行的字心上 */}
+              <div
+                style={{
+                  width: dot,
+                  height: dot,
+                  borderRadius: 99,
+                  backgroundColor: accent,
+                  flexShrink: 0,
+                  marginTop: Math.round((size * lineHeight - dot) / 2),
+                }}
+              />
+              <div
+                style={{
+                  color: "rgba(245,247,255,0.94)",
+                  fontSize: size,
+                  fontWeight: 500,
+                  lineHeight,
+                }}
+              >
+                {lines.map((line, li) => (
+                  <div key={`${line}-${li}`} style={{ whiteSpace: "nowrap" }}>
+                    {line}
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
         );
