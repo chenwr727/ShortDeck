@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   applyAssHighlight,
+  applyAssPop,
+  buildAss,
   buildCueMarks,
   charsPerLine,
   escapeAssText,
   findHighlightRanges,
+  fitCueHighlights,
   hexToAssColour,
   MAX_SUBTITLE_LINES,
   markPlainText,
@@ -356,4 +359,108 @@ test("有关键词词时间时：念到之前保持白色，到点用 \\t 过渡
     marks: [{ at: 0, time: 10.05 }],
   });
   assert.equal(atStart, "{\\c&H3C5AFF&}苹果{\\r}很贵");
+});
+
+test("字幕动效 pop：按词时间逐词弹入并保留关键词时间高亮", () => {
+  const options = {
+    width: 1080,
+    height: 1920,
+    fontName: "Microsoft YaHei",
+    subtitleSize: 60,
+    titleSize: 84,
+    subtitleMarginV: 220,
+    titleMarginV: 160,
+    marginL: 108,
+    marginR: 108,
+    subtitleOutline: 3,
+    titleOutline: 3,
+    subtitleShadow: 2,
+    titleShadow: 2,
+    shadowColour: "&H66000000&",
+    maxChars: MAX96,
+  };
+  const ass = buildAss(
+    [
+      {
+        text: "今天买了苹果",
+        start: 10,
+        end: 13,
+        style: "Subtitle",
+        marks: [
+          { at: 0, time: 10.1 },
+          { at: 4, time: 12 },
+        ],
+        highlight: ["苹果"],
+      },
+    ],
+    options,
+    "#ff5a3c",
+    "pop",
+  );
+  const line = ass.split("\n").find((entry) => entry.startsWith("Dialogue:")) ?? "";
+  assert.equal(
+    line,
+    "Dialogue: 0,0:00:10.00,0:00:13.00,Subtitle,,0,0,0,," +
+      "{\\alpha&HFF&\\fscx88\\fscy88\\t(100,260,\\alpha&H00&\\fscx100\\fscy100)}今天买了{\\r}" +
+      "{\\alpha&HFF&\\fscx88\\fscy88\\t(2000,2160,\\alpha&H00&\\fscx100\\fscy100)}" +
+      "{\\1c&HFFFFFF&\\t(2000,2140,\\1c&H3C5AFF&)}苹果{\\r}",
+  );
+  // 没有词时间时整句一起弹入
+  const noMarks = buildAss(
+    [{ text: "就这一句", start: 2, end: 4, style: "Subtitle" }],
+    { ...options, maxChars: 20 },
+    undefined,
+    "pop",
+  );
+  assert.ok(noMarks.includes("{\\alpha&HFF&\\fscx88\\fscy88\\t(0,160,\\alpha&H00&\\fscx100\\fscy100)}就这一句{\\r}"));
+  // 默认 off 保持原样
+  const staticAss = buildAss([{ text: "就这一句", start: 2, end: 4, style: "Subtitle" }], options);
+  assert.ok(staticAss.includes(",Subtitle,,0,0,0,,就这一句"));
+});
+
+test("字幕动效 pop：高亮词不在词首时按原区间切色", () => {
+  const out = applyAssPop(
+    "机器人累计卖了817台",
+    {
+      start: 1,
+      marks: [
+        { at: 0, time: 1 },
+        { at: 5, time: 1.5 },
+      ],
+    },
+    ["817台"],
+    "#ff5a3c",
+  );
+  assert.ok(out.includes("卖了{\\1c&HFFFFFF&\\t(500,640,\\1c&H3C5AFF&)}817台{\\r}"), out);
+});
+
+test("标点不吊在行首：两行刚好排满时把上一行末字带下来", () => {
+  const text = "对，财报里汽车收入可以忽略不计，两百五十万基本全是机器人的。";
+  const lines = wrapAssText(escapeAssText(text), 15).split("\\N");
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0], "对，财报里汽车收入可以忽略不");
+  assert.equal(lines[1], "计，两百五十万基本全是机器人的。");
+  assert.equal(lines.join(""), text);
+});
+
+test("字幕关键词过滤：只留本句出现的词，几乎盖满整句时改回不高亮", () => {
+  assert.deepEqual(fitCueHighlights("今年前三季度营收249.8万美元，去年才40.7万。", ["249.8万", "不存在"]), ["249.8万"]);
+  // 三个出处拼起来覆盖整句 → 整条字幕会全变橙，不如不标
+  assert.deepEqual(
+    fitCueHighlights("FF成立十二年，烧了四十个亿，车只交付了二十台左右。", [
+      "FF成立十二年",
+      "烧了四十个亿",
+      "车只交付了二十台左右",
+      "平均一台两亿",
+    ]),
+    [],
+  );
+  // 约占半句仍保留
+  assert.deepEqual(
+    fitCueHighlights("对，财报里汽车收入可以忽略不计，两百五十万基本全是机器人的。", [
+      "250万",
+      "两百五十万基本全是机器人的",
+    ]),
+    ["两百五十万基本全是机器人的"],
+  );
 });

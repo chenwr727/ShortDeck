@@ -18,11 +18,11 @@ The 19 editable fields:
 | `card_accent.json` | System message / User message | Pick an accent from the palette using material thumbnails |
 | `card_chapters.json` | System message / User message | Intro, chapter and outro titles plus layouts |
 | `card_rewrite.json` | System message / User message | Rewrite only the card title when asked for another option |
-| `card_info.json` | System message / User message | Build an info card grounded in the paragraph's lines |
+| `card_info.json` | System message / User message | Build 0–3 info cards from the paragraph's lines (each covers at least two consecutive lines and they appear in order); facts must be grounded in the lines that card covers. Beyond the common variables it accepts `{{SENTENCES}}` (numbered lines), `{{SENTENCE_COUNT}}`, `{{MAX_CARDS}}` and `{{SCOPE}}` (the range note when swapping a card or adding another) |
 
 Worth knowing:
 
-- `{{SPEAKER_MAIN}}` / `{{SPEAKER_GUEST}}` are role-name placeholders, substituted from the names in settings before drafting — keep them when editing copy.
+- `{{SPEAKER_MAIN}}` / `{{SPEAKER_GUEST}}` are role-name placeholders, substituted from the names on the script page / in settings before drafting — keep them when editing copy. The built-in templates use them in all three styles' **planner, writer and polisher**: the planner names who talks (host / comic / solo), the writer states each role's job (e.g. in podcast the host carries the argument, facts and turns while the guest probes for the audience and adds friction) and restricts output to those two names, and the polisher enforces the names once more.
 - Card templates use placeholders such as `{{PALETTE}}`, `{{TITLE}}` and `{{PARAGRAPHS}}` for runtime data — keep them too; the full list is in each field's hint in the prompt window.
 - **Restore default** (top right of each field) only drops the override for that one key, removing the file too once it is empty; prompts cannot be saved empty.
 - You can also edit `<data dir>/prompts/*.json` directly (same shape as the built-in files) — changes are picked up on save, no backend restart, because reads compare `mtime` and file size. Shortcut: **File → Open data directory**.

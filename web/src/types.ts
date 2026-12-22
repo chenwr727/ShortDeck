@@ -146,10 +146,22 @@ export interface MaterialInfo {
 export interface MaterialItem extends MaterialInfo {
   paragraph: number;
   searchTerms: string[];
-  /** 这一段配了信息卡；有素材时叠在实拍上，没素材才整段替代画面 */
-  infoCard?: CardSpec;
+  /** 这一段配的信息卡（0–3 张）；有素材时逐张叠在实拍上，没素材才用第一张整段替代画面 */
+  infoCards?: CardSpec[];
+  /** 全 Remotion 模式的段落分镜（2~4 个连续场景） */
+  scenePlan?: ParagraphScenePlan;
   /** 没检索到可用素材，合成时改用设计卡 */
   fallback?: boolean;
+}
+
+export interface ScenePlanScene {
+  fromSentence: number;
+  toSentence: number;
+  spec: CardSpec;
+}
+
+export interface ParagraphScenePlan {
+  scenes: ScenePlanScene[];
 }
 
 export interface MaterialManifest {
@@ -241,6 +253,8 @@ export interface CardSpec {
   title: string;
   /** 片头副标题：补足标题没说完的钩子，留空不显示 */
   subtitle?: string;
+  /** StatementCard：标题里想强调的一段文字（主色显示） */
+  emphasis?: string;
   label: string;
   handle?: string;
   accent: string;
@@ -264,6 +278,9 @@ export interface CardSpec {
   beats?: CardBeat[];
   /** 信息卡底图（素材帧的 data URI） */
   bgImage?: string;
+  /** 信息卡覆盖的台词句区间：段落内第 fromSentence..toSentence 句（0 起，含两端） */
+  fromSentence?: number;
+  toSentence?: number;
 }
 
 export interface CardManifest {
@@ -284,7 +301,7 @@ export interface CardPrefs {
   outroDurationSec?: number;
 }
 
-/** Edge TTS 词边界：秒数相对这一条台词的音频起点（已含开头静音偏移） */
+/** TTS 词级时间戳（Edge / CosyVoice / 豆包）：秒数相对这一条台词的音频起点（已含开头静音偏移） */
 export interface AudioWordTiming {
   text: string;
   start: number;
@@ -295,7 +312,7 @@ export interface AudioFileInfo {
   file: string;
   duration: number;
   text: string;
-  /** 可选词级时间戳：只有支持词边界的引擎（Edge TTS）才会写 */
+  /** 可选词级时间戳：引擎返回了词/字级时间才会写（Edge / CosyVoice / 豆包均支持，个别音色或模型不支持时不写） */
   words?: AudioWordTiming[];
 }
 

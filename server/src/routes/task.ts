@@ -6,6 +6,7 @@ import { MATERIAL_SOURCES, PROMPT_SOURCES, RESOLUTIONS, ttsEngines } from "../me
 import { langOf, type Lang } from "../i18n.js";
 import { type ErrorKey, errorMessage, TaskError, userError, userText } from "../errors.js";
 import { taskManager, type MaterialReplacement } from "../task/manager.js";
+import type { SceneCompareSideEdit, SceneEdit, SceneStructureOp } from "../pipeline/scenes.js";
 import { ensurePoster } from "../services/poster.js";
 import { mimeOf, sendFileWithRange } from "./send.js";
 import type {
@@ -340,15 +341,152 @@ export async function registerTaskRoutes(app: FastifyInstance): Promise<void> {
     },
   );
 
-  /** 把某段的画面换成信息卡；template 指定时按该模板生成，否则让模型挑 */
-  app.post<{ Body: { paragraph?: number; template?: string } }>("/api/task/material/info-card", async (req, reply) => {
+  /**
+   * 给某段配信息卡：template 指定时按该模板生成，否则让模型挑。
+   * 不传 id：没有卡时出 0–3 张，已有卡时再加一张（只从没被覆盖的句子里挑）；
+   * 传 id：换掉那一张。返回本次新生成的卡（cards）与 state。
+   */
+  app.post<{ Body: { paragraph?: number; template?: string; id?: string } }>(
+    "/api/task/material/info-card",
+    async (req, reply) => {
+      try {
+        const paragraph = Number(req.body?.paragraph);
+        if (!Number.isFinite(paragraph) || paragraph <= 0) throw userError("badParagraph", 400);
+        const template = typeof req.body?.template === "string" ? req.body.template.trim() : "";
+        const rawId = req.body?.id;
+        const id = rawId !== undefined && rawId !== null && rawId !== "" ? requireCardId(rawId) : undefined;
+        const cards = await taskManager.applyInfoCard(paragraph, template || undefined, undefined, undefined, id);
+        if (cards.length === 0) return failText(reply, "cardNotFit", 422);
+        return { card: cards[cards.length - 1], cards, state: taskManager.getState() };
+      } catch (error) {
+        return fail(reply, error);
+      }
+    },
+  );
+
+  /** 全 Remotion 模式：重新生成某一段的段落分镜；传 sceneIndex 时只重生成单个场景 */
+  app.post<{ Body: { paragraph?: number; sceneIndex?: number; template?: string } }>(
+    "/api/task/material/scene-plan/regenerate",
+    async (req, reply) => {
+      try {
+        const paragraph = Number(req.body?.paragraph);
+        if (!Number.isFinite(paragraph) || paragraph <= 0) throw userError("badParagraph", 400);
+        const rawIndex = req.body?.sceneIndex;
+        const sceneIndex = rawIndex === undefined || rawIndex === null ? undefined : Number(rawIndex);
+        const template = typeof req.body?.template === "string" ? req.body.template.trim() : "";
+        const plan = await taskManager.regenerateScenePlan(paragraph, {
+          ...(sceneIndex !== undefined ? { sceneIndex } : {}),
+          ...(template ? { template } : {}),
+        });
+        if (!plan) return failText(reply, "scenePlanEmpty", 422);
+        return { plan, state: taskManager.getState() };
+      } catch (error) {
+        return fail(reply, error);
+      }
+    },
+  );
+
+  /** 全 Remotion 模式：保存某一段分镜的手动文案修改（覆盖各模板可编辑字段） */
+  app.post<{
+    Body: {
+      paragraph?: number;
+      scenes?: {
+        index?: number;
+        title?: string;
+        subtitle?: string;
+        emphasis?: string;
+        role?: string;
+        line?: string;
+        stat?: { value?: string; caption?: string; note?: string };
+        compare?: {
+          left?: { name?: string; stance?: string; note?: string };
+          right?: { name?: string; stance?: string; note?: string };
+        };
+        timeline?: { time?: string; text?: string }[];
+        beats?: { text?: string }[];
+      }[];
+    };
+  }>("/api/task/material/scene-plan", async (req, reply) => {
     try {
       const paragraph = Number(req.body?.paragraph);
       if (!Number.isFinite(paragraph) || paragraph <= 0) throw userError("badParagraph", 400);
-      const template = typeof req.body?.template === "string" ? req.body.template.trim() : "";
-      const card = await taskManager.applyInfoCard(paragraph, template || undefined);
-      if (!card) return failText(reply, "cardNotFit", 422);
-      return { card, state: taskManager.getState() };
+      const raw = Array.isArray(req.body?.scenes) ? req.body.scenes : [];
+      const edits: SceneEdit[] = [];
+      for (const entry of raw) {
+        if (!entry || !Number.isInteger(Number(entry.index))) continue;
+        const edit: SceneEdit = { index: Number(entry.index) };
+        if (typeof entry.title === "string") edit.title = entry.title;
+        if (typeof entry.subtitle === "string") edit.subtitle = entry.subtitle;
+        if (typeof entry.emphasis === "string") edit.emphasis = entry.emphasis;
+        if (typeof entry.role === "string") edit.role = entry.role;
+        if (typeof entry.line === "string") edit.line = entry.line;
+        if (entry.stat && typeof entry.stat === "object") {
+          edit.stat = {
+            ...(typeof entry.stat.value === "string" ? { value: entry.stat.value } : {}),
+            ...(typeof entry.stat.caption === "string" ? { caption: entry.stat.caption } : {}),
+            ...(typeof entry.stat.note === "string" ? { note: entry.stat.note } : {}),
+          };
+        }
+        if (entry.compare && typeof entry.compare === "object") {
+          const parseSide = (side: { name?: string; stance?: string; note?: string } | undefined) =>
+            side && typeof side === "object"
+              ? {
+                  ...(typeof side.name === "string" ? { name: side.name } : {}),
+                  ...(typeof side.stance === "string" ? { stance: side.stance } : {}),
+                  ...(typeof side.note === "string" ? { note: side.note } : {}),
+                }
+              : undefined;
+          const left: SceneCompareSideEdit | undefined = parseSide(entry.compare.left);
+          const right: SceneCompareSideEdit | undefined = parseSide(entry.compare.right);
+          edit.compare = {
+            ...(left ? { left } : {}),
+            ...(right ? { right } : {}),
+          };
+        }
+        if (Array.isArray(entry.timeline)) {
+          edit.timeline = entry.timeline
+            .filter((item): item is { time?: string; text?: string } => Boolean(item) && typeof item === "object")
+            .map((item) => ({
+              ...(typeof item.time === "string" ? { time: item.time } : {}),
+              ...(typeof item.text === "string" ? { text: item.text } : {}),
+            }));
+        }
+        if (Array.isArray(entry.beats)) {
+          edit.beats = entry.beats
+            .filter((item): item is { text?: string } => Boolean(item) && typeof item === "object")
+            .map((item) => ({ ...(typeof item.text === "string" ? { text: item.text } : {}) }));
+        }
+        edits.push(edit);
+      }
+      const plan = taskManager.updateScenePlan(paragraph, edits);
+      return { plan, state: taskManager.getState() };
+    } catch (error) {
+      return fail(reply, error);
+    }
+  });
+
+  /** 全 Remotion 模式：拆分 / 合并 / 删除场景 */
+  app.post<{
+    Body: { paragraph?: number; action?: string; index?: number; atSentence?: number };
+  }>("/api/task/material/scene-plan/structure", async (req, reply) => {
+    try {
+      const paragraph = Number(req.body?.paragraph);
+      if (!Number.isFinite(paragraph) || paragraph <= 0) throw userError("badParagraph", 400);
+      const index = Number(req.body?.index);
+      const action = req.body?.action;
+      if (!Number.isInteger(index) || index < 0) throw userError("sceneStructureInvalid", 400);
+      let op: SceneStructureOp;
+      if (action === "split") {
+        op = { action: "split", index, atSentence: Number(req.body?.atSentence) };
+      } else if (action === "merge") {
+        op = { action: "merge", index };
+      } else if (action === "delete") {
+        op = { action: "delete", index };
+      } else {
+        throw userError("sceneStructureInvalid", 400);
+      }
+      const plan = taskManager.updateSceneStructure(paragraph, op);
+      return { plan, state: taskManager.getState() };
     } catch (error) {
       return fail(reply, error);
     }
@@ -364,12 +502,14 @@ export async function registerTaskRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
-  /** 撤掉某段的信息卡，回到实拍素材 */
-  app.post<{ Body: { paragraph?: number } }>("/api/task/material/info-card/clear", async (req, reply) => {
+  /** 撤掉信息卡回到实拍素材：不带 id 整段撤掉，带 id 只删那一张 */
+  app.post<{ Body: { paragraph?: number; id?: string } }>("/api/task/material/info-card/clear", async (req, reply) => {
     try {
       const paragraph = Number(req.body?.paragraph);
       if (!Number.isFinite(paragraph) || paragraph <= 0) throw userError("badParagraph", 400);
-      taskManager.clearInfoCard(paragraph);
+      const rawId = req.body?.id;
+      const id = rawId !== undefined && rawId !== null && rawId !== "" ? requireCardId(rawId) : undefined;
+      taskManager.clearInfoCard(paragraph, id);
       return { state: taskManager.getState() };
     } catch (error) {
       return fail(reply, error);

@@ -4,14 +4,20 @@ import {
   cardStillUrl,
   clearInfoCard,
   materialPreviewUrl,
+  regenerateScenePlan,
   replaceMaterial,
   rewriteCard,
+  saveScenePlan,
+  saveSceneStructure,
+  type SceneEditPayload,
+  type SceneStructurePayload,
   searchMaterial,
 } from "../api";
 import { useT } from "../i18n";
 import { MATERIAL_STAGE_IDS } from "../phases";
 import type { CardPrefs, CardSpec, MaterialInfo, MaterialItem, MaterialManifest, Meta, TaskState } from "../types";
 import { Dropdown } from "./Dropdown";
+import { ScenePlanTile } from "./ScenePlanTile";
 import { ConfigSection, Panel } from "./Panel";
 import { LogPanel, StageList } from "./StageList";
 import { stepLayout, type StepStage } from "./stepLayout";
@@ -119,19 +125,28 @@ function InfoCardTile({
   paragraph,
   locked,
   cardBusy,
+  count,
   onToInfoCard,
   onDropInfoCard,
 }: {
   spec: CardSpec;
   paragraph: number;
   locked: boolean;
-  /** 正在忙的段号与动作：只有被点的那一个按钮显示进度，另一个保持原文案 */
-  cardBusy: { paragraph: number; action: "apply" | "clear" } | null;
-  onToInfoCard: (paragraph: number, template?: string) => Promise<void>;
-  onDropInfoCard: (paragraph: number) => Promise<void>;
+  /** 正在忙的段号、动作与目标卡：只有被点的那一个按钮显示进度，别的保持原文案 */
+  cardBusy: { paragraph: number; action: "apply" | "clear"; id?: string } | null;
+  /** 这一段一共几张卡（超过 1 张时角标标出第几张） */
+  count: number;
+  onToInfoCard: (paragraph: number, template?: string, id?: string) => Promise<void>;
+  onDropInfoCard: (paragraph: number, id?: string) => Promise<void>;
 }) {
   const t = useT();
-  const here = cardBusy?.paragraph === paragraph ? cardBusy.action : null;
+  // 同一段可能有好几张卡：只有点中的那张显示进度。整段清空（不带 id）时每张都算在处理中
+  const mine = cardBusy?.paragraph === paragraph && (!cardBusy.id || cardBusy.id === spec.id);
+  const here = mine ? cardBusy!.action : null;
+  const range =
+    spec.fromSentence !== undefined && spec.toSentence !== undefined
+      ? t("material.cardRange", { from: spec.fromSentence + 1, to: spec.toSentence + 1 })
+      : "";
 
   return (
     <div className="timeline-tile is-infocard">
@@ -140,17 +155,20 @@ function InfoCardTile({
         <div className="material-title">
           <span className="material-title-text">{t("material.cardLabel")}</span>
           <span className="pill info">{spec.compositionId}</span>
+          {count > 1 && range ? <span className="pill">{range}</span> : null}
         </div>
         <div className="material-tags">{spec.title}</div>
         <div className="material-meta">
-          {t("material.overlayMeta", { n: paragraph, sec: Math.round(spec.durationSec) })}
+          {count > 1 && range
+            ? t("material.cardMetaRange", { n: paragraph, range, sec: Math.round(spec.durationSec) })
+            : t("material.overlayMeta", { n: paragraph, sec: Math.round(spec.durationSec) })}
         </div>
         <div className="material-actions">
           <button
             className="secondary"
             type="button"
             disabled={locked || here !== null}
-            onClick={() => void onToInfoCard(paragraph)}
+            onClick={() => void onToInfoCard(paragraph, undefined, spec.id)}
             title={t("material.rejudgeCard")}
           >
             {here === "apply" ? t("common.generating") : t("material.changeCard")}
@@ -159,7 +177,7 @@ function InfoCardTile({
             className="secondary"
             type="button"
             disabled={locked || here !== null}
-            onClick={() => void onDropInfoCard(paragraph)}
+            onClick={() => void onDropInfoCard(paragraph, spec.id)}
           >
             {here === "clear" ? t("common.processing") : t("material.clearCard")}
           </button>
@@ -233,11 +251,11 @@ interface MaterialTileProps {
   /** 正在检索 / 正在替换的段号，0 表示空闲 */
   searching: number;
   replacing: number;
-  cardBusy: { paragraph: number; action: "apply" | "clear" } | null;
+  cardBusy: { paragraph: number; action: "apply" | "clear"; id?: string } | null;
   panel: { paragraph: number; list: MaterialInfo[] } | null;
   onFindMore: (item: MaterialItem) => Promise<void>;
-  onToInfoCard: (paragraph: number, template?: string) => Promise<void>;
-  onDropInfoCard: (paragraph: number) => Promise<void>;
+  onToInfoCard: (paragraph: number, template?: string, id?: string) => Promise<void>;
+  onDropInfoCard: (paragraph: number, id?: string) => Promise<void>;
   onUndo: (paragraph: number) => void;
   onPick: (item: MaterialItem, entry: MaterialInfo) => Promise<void>;
 }
@@ -253,13 +271,17 @@ function MaterialTile(props: MaterialTileProps) {
   const { item, candidate, manifest, editable, locked, searching, replacing, cardBusy, panel } = props;
   const preview = candidate ? candidate.url : materialPreviewUrl(item.paragraph, item.url);
   const info = candidate ?? item;
+  const infoCards = item.infoCards ?? [];
+  const hasCards = infoCards.length > 0;
+  // 底部「加信息卡 / 再加一张」只在没有针对单张卡的操作时显示进度
+  const adding = cardBusy?.paragraph === item.paragraph && cardBusy.action === "apply" && !cardBusy.id;
   // 按素材自身画幅决定框型：竖屏素材用 9:16，横屏用 16:9，不裁画面
   const landscape = info.width > info.height;
 
   return (
     <>
       <div className={`timeline-tile is-material${landscape ? " is-landscape" : ""}`}>
-        {item.infoCard ? (
+        {hasCards ? (
           <video
             className="material-video"
             src={materialPreviewUrl(item.paragraph, item.url)}
@@ -279,7 +301,7 @@ function MaterialTile(props: MaterialTileProps) {
           <div className="material-meta">
             {info.duration}s · {info.width}×{info.height} · {manifest.source}
           </div>
-          {/* 换的是底下的实拍，有信息卡时同样需要，所以不看 item.infoCard */}
+          {/* 换的是底下的实拍，有信息卡时同样需要，所以不看 infoCards */}
           {editable && (
             <div className="material-actions">
               <button
@@ -287,7 +309,7 @@ function MaterialTile(props: MaterialTileProps) {
                 type="button"
                 disabled={locked || searching === item.paragraph || replacing === item.paragraph}
                 onClick={() => void props.onFindMore(item)}
-                title={item.infoCard ? t("material.changeClipTitle") : t("material.changeClip")}
+                title={hasCards ? t("material.changeClipTitle") : t("material.changeClip")}
               >
                 {searching === item.paragraph
                   ? t("common.searching")
@@ -295,17 +317,15 @@ function MaterialTile(props: MaterialTileProps) {
                     ? t("common.processing")
                     : t("material.changeOne")}
               </button>
-              {!item.infoCard && (
+              {infoCards.length < 3 && (
                 <button
                   className="secondary"
                   type="button"
                   disabled={locked || cardBusy?.paragraph === item.paragraph}
                   onClick={() => void props.onToInfoCard(item.paragraph)}
-                  title={t("material.cardHint")}
+                  title={hasCards ? t("material.addCardMoreHint") : t("material.cardHint")}
                 >
-                  {cardBusy?.paragraph === item.paragraph && cardBusy.action === "apply"
-                    ? t("common.generating")
-                    : t("material.addCard")}
+                  {adding ? t("common.generating") : hasCards ? t("material.addCardMore") : t("material.addCard")}
                 </button>
               )}
               {candidate && (
@@ -348,16 +368,18 @@ function MaterialTile(props: MaterialTileProps) {
       </div>
 
       {/* 信息卡单独一格，紧跟在段落后面 */}
-      {item.infoCard && (
+      {infoCards.map((spec) => (
         <InfoCardTile
-          spec={item.infoCard}
+          key={spec.id}
+          spec={spec}
           paragraph={item.paragraph}
           locked={locked}
           cardBusy={cardBusy}
+          count={infoCards.length}
           onToInfoCard={props.onToInfoCard}
           onDropInfoCard={props.onDropInfoCard}
         />
-      )}
+      ))}
     </>
   );
 }
@@ -425,12 +447,19 @@ export function MaterialStep(props: MaterialStepProps) {
   /** 正在就地替换的段号 */
   const [replacing, setReplacing] = useState(0);
   const [note, setNote] = useState<{ text: string; bad?: boolean } | null>(null);
-  /** 正在生成或撤销信息卡的段号与动作，null 表示空闲 */
-  const [cardBusy, setCardBusy] = useState<{ paragraph: number; action: "apply" | "clear" } | null>(null);
+  /** 正在生成或撤销信息卡的段号、动作与目标卡（不传 id 表示整段 / 再加一张），null 表示空闲 */
+  const [cardBusy, setCardBusy] = useState<{ paragraph: number; action: "apply" | "clear"; id?: string } | null>(null);
+  /** 正在重生成 / 保存分镜的段号与动作 */
+  const [sceneBusy, setSceneBusy] = useState<{
+    paragraph: number;
+    action: "regen" | "save" | "scene" | "structure";
+    scene?: number;
+  } | null>(null);
   /** 正在换文案的版式卡 id，空串表示空闲 */
   const [swapping, setSwapping] = useState("");
 
-  const locked = busy || searching !== 0 || replacing !== 0 || cardBusy !== null || swapping !== "";
+  const locked =
+    busy || searching !== 0 || replacing !== 0 || cardBusy !== null || sceneBusy !== null || swapping !== "";
 
   const actionsLocked = locked || pending;
 
@@ -463,14 +492,77 @@ export function MaterialStep(props: MaterialStepProps) {
     }
   }
 
-  /** 把这一段换成信息卡：不传模板时由模型判断该段适合哪种 */
-  async function toInfoCard(paragraph: number, template?: string) {
-    setCardBusy({ paragraph, action: "apply" });
+  async function regenerateScenes(paragraph: number, options?: { sceneIndex?: number; template?: string }) {
+    const single = typeof options?.sceneIndex === "number";
+    setSceneBusy({ paragraph, action: single ? "scene" : "regen", ...(single ? { scene: options?.sceneIndex } : {}) });
     setNote(null);
     try {
-      const next = await applyInfoCard(paragraph, template);
+      onStateChange(await regenerateScenePlan(paragraph, options));
+      if (mountedRef.current) {
+        setNote({
+          text: single ? t("material.sceneSceneRegenerated") : t("material.sceneRegenerated", { n: paragraph }),
+        });
+      }
+    } catch (error) {
+      if (mountedRef.current) {
+        setNote({ text: error instanceof Error ? error.message : String(error), bad: true });
+      }
+    } finally {
+      if (mountedRef.current) setSceneBusy(null);
+    }
+  }
+
+  async function saveScenes(paragraph: number, edits: SceneEditPayload[]) {
+    setSceneBusy({ paragraph, action: "save" });
+    setNote(null);
+    try {
+      onStateChange(await saveScenePlan(paragraph, edits));
+      if (mountedRef.current) setNote({ text: t("material.sceneSaved") });
+    } catch (error) {
+      if (mountedRef.current) {
+        setNote({ text: error instanceof Error ? error.message : String(error), bad: true });
+      }
+    } finally {
+      if (mountedRef.current) setSceneBusy(null);
+    }
+  }
+
+  async function structureScenes(paragraph: number, op: SceneStructurePayload) {
+    setSceneBusy({ paragraph, action: "structure" });
+    setNote(null);
+    try {
+      onStateChange(await saveSceneStructure(paragraph, op));
+      if (mountedRef.current) setNote({ text: t("material.sceneStructureDone") });
+    } catch (error) {
+      if (mountedRef.current) {
+        setNote({ text: error instanceof Error ? error.message : String(error), bad: true });
+      }
+    } finally {
+      if (mountedRef.current) setSceneBusy(null);
+    }
+  }
+
+  /** 本段台词分句（配音清单），分镜格子与信息卡都用它 */
+  function paragraphSentences(paragraph: number): string[] {
+    const audio = task.audio?.paragraphs.find((entry) => entry.index === paragraph);
+    return (audio?.dialogues ?? []).flatMap((dialogue) => dialogue.files.map((file) => file.text));
+  }
+
+  /**
+   * 配信息卡：不传模板时由模型判断该段适合哪种。
+   * 不传 id：这段没有卡时出 0–3 张，已有卡时再加一张（只从没被覆盖的句子里挑）；传 id：换掉那一张。
+   */
+  async function toInfoCard(paragraph: number, template?: string, id?: string) {
+    setCardBusy({ paragraph, action: "apply", ...(id ? { id } : {}) });
+    setNote(null);
+    try {
+      const next = await applyInfoCard(paragraph, template, id);
       onStateChange(next);
-      if (mountedRef.current) setNote({ text: t("material.cardApplied", { n: paragraph }) });
+      if (mountedRef.current) {
+        setNote({
+          text: t(id ? "material.cardReplaced" : "material.cardApplied", { n: paragraph }),
+        });
+      }
     } catch (error) {
       if (mountedRef.current) setNote({ text: error instanceof Error ? error.message : String(error), bad: true });
     } finally {
@@ -478,13 +570,15 @@ export function MaterialStep(props: MaterialStepProps) {
     }
   }
 
-  /** 撤掉信息卡，回到实拍 */
-  async function dropInfoCard(paragraph: number) {
-    setCardBusy({ paragraph, action: "clear" });
+  /** 撤掉信息卡回到实拍：不传 id 整段撤掉，传 id 只删那一张（同段其他卡保留） */
+  async function dropInfoCard(paragraph: number, id?: string) {
+    setCardBusy({ paragraph, action: "clear", ...(id ? { id } : {}) });
     try {
-      const next = await clearInfoCard(paragraph);
+      const next = await clearInfoCard(paragraph, id);
       onStateChange(next);
-      if (mountedRef.current) setNote({ text: t("material.cardCleared", { n: paragraph }) });
+      if (mountedRef.current) {
+        setNote({ text: t(id ? "material.cardRemoved" : "material.cardCleared", { n: paragraph }) });
+      }
     } catch (error) {
       if (mountedRef.current) setNote({ text: error instanceof Error ? error.message : String(error), bad: true });
     } finally {
@@ -742,7 +836,9 @@ export function MaterialStep(props: MaterialStepProps) {
                       <span>{t("material.paragraph", { n: item.paragraph })}</span>
                       <span className="para-hint">
                         {chapter ? t("material.chapterCard", { title: chapter.title }) : t("material.noChapter")} ·{" "}
-                        {t("material.clipLabel")} {Math.round((picked[item.paragraph] ?? item).duration)}s
+                        {item.scenePlan
+                          ? t("material.sceneCount", { n: item.scenePlan.scenes.length })
+                          : `${t("material.clipLabel")} ${Math.round((picked[item.paragraph] ?? item).duration)}s`}
                       </span>
                     </div>
                     {chapter && (
@@ -754,22 +850,39 @@ export function MaterialStep(props: MaterialStepProps) {
                         onSwap={swapCard}
                       />
                     )}
-                    <MaterialTile
-                      item={item}
-                      candidate={picked[item.paragraph]}
-                      manifest={manifest}
-                      editable={editable}
-                      locked={actionsLocked}
-                      searching={searching}
-                      replacing={replacing}
-                      cardBusy={cardBusy}
-                      panel={panel}
-                      onFindMore={findMore}
-                      onToInfoCard={toInfoCard}
-                      onDropInfoCard={dropInfoCard}
-                      onUndo={undo}
-                      onPick={pick}
-                    />
+                    {item.scenePlan?.scenes?.length ? (
+                      <ScenePlanTile
+                        key={`${item.paragraph}-${JSON.stringify(
+                          item.scenePlan.scenes.map((scene) => [scene.fromSentence, scene.toSentence, scene.spec]),
+                        )}`}
+                        item={item}
+                        sentences={paragraphSentences(item.paragraph)}
+                        editable={editable}
+                        locked={actionsLocked}
+                        busy={sceneBusy?.paragraph === item.paragraph ? sceneBusy.action : null}
+                        busyScene={sceneBusy?.paragraph === item.paragraph ? (sceneBusy.scene ?? null) : null}
+                        onRegenerate={regenerateScenes}
+                        onSave={saveScenes}
+                        onStructure={structureScenes}
+                      />
+                    ) : (
+                      <MaterialTile
+                        item={item}
+                        candidate={picked[item.paragraph]}
+                        manifest={manifest}
+                        editable={editable}
+                        locked={actionsLocked}
+                        searching={searching}
+                        replacing={replacing}
+                        cardBusy={cardBusy}
+                        panel={panel}
+                        onFindMore={findMore}
+                        onToInfoCard={toInfoCard}
+                        onDropInfoCard={dropInfoCard}
+                        onUndo={undo}
+                        onPick={pick}
+                      />
+                    )}
                   </Fragment>
                 );
               })}

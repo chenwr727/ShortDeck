@@ -35,6 +35,8 @@ export interface AppConfig {
    * 只在需要 ASS 表达不了的逐字动效时才值得开；remotion/ 缺席或失败会自动回退 ass。
    */
   SUBTITLE_RENDER: string;
+  /** 字幕动效预设：off = 静态整句出现（默认），pop = 逐词弹入（无词时间时整句弹入） */
+  SUBTITLE_MOTION: string;
   BGM_ENABLED: string;
   BGM_VOLUME: string;
   /** 秒数，0 = 关闭 */
@@ -58,6 +60,13 @@ export interface AppConfig {
   VISION_SELECT: string;
   /** 每段镜头数 1-3，1 = 整段只用一条素材 */
   SHOTS_PER_PARAGRAPH: string;
+  /**
+   * 画面来源：
+   *   hybrid（默认）—— 素材优先，缺素材/素材失败时用 Remotion 全屏场景兜底；
+   *   remotion —— 跳过素材检索与下载，每段都用 Remotion 卡片全屏渲染成场景；
+   *   material —— 素材优先，设计卡兜底。
+   */
+  VISUAL_MODE: string;
   /** 1 = 没检索到素材时改用设计卡，0 = 直接报错中断 */
   QUOTE_FALLBACK: string;
   /** 1 = 转场与片头加音效 */
@@ -104,18 +113,21 @@ export const DEFAULTS: AppConfig = {
   SUBTITLE_INTERVAL: "0.2",
   SUBTITLE_FONT_SIZE: "0",
   SUBTITLE_RENDER: "ass",
+  SUBTITLE_MOTION: "off",
   BGM_ENABLED: "1",
   BGM_VOLUME: "0.1",
   AUDIO_FADE_IN: "0.8",
   AUDIO_FADE_OUT: "1.2",
   VIDEO_FADE_IN: "0.5",
-  VIDEO_FADE_OUT: "0.5",
+  // 默认不做结尾画面淡出：淡出会把最后一帧拉到近黑，常被当成尾帧黑屏
+  VIDEO_FADE_OUT: "0",
   CAMERA_MOTION: "6",
   COLOR_GRADE: "5",
   TRANSITION_STYLE: "mixed",
   VARIATION_SEED: "",
   VISION_SELECT: "1",
   SHOTS_PER_PARAGRAPH: "2",
+  VISUAL_MODE: "hybrid",
   QUOTE_FALLBACK: "1",
   SFX_ENABLED: "1",
   SFX_VOLUME: "0.2",
@@ -194,8 +206,8 @@ export function num(value: string, fallback: number): number {
 
 /** 字幕区占画宽比例 */
 export const SUBTITLE_WIDTH_RATIO = 0.8;
-/** 自动字号 = 字幕区宽度 ÷ 该系数 */
-export const SUBTITLE_FONT_SIZE_RATIO = 12;
+/** 自动字号 = 字幕区宽度 ÷ 该系数（1080 宽约 64px，720 宽约 43px） */
+export const SUBTITLE_FONT_SIZE_RATIO = 13.5;
 /** 标题字号相对字幕的倍数 */
 export const TITLE_SIZE_RATIO = 1.4;
 
@@ -226,6 +238,21 @@ export function bool(value: string, fallback: boolean): boolean {
   if (!v) return fallback;
   if (["0", "false", "off", "no"].includes(v)) return false;
   return ["1", "true", "on", "yes"].includes(v) || Boolean(Number(v));
+}
+
+export type VisualMode = "material" | "hybrid" | "remotion";
+
+/** 解析画面模式；未知值按 hybrid 处理，避免旧配置或手填错值导致出片异常 */
+export function visualMode(cfg: AppConfig): VisualMode {
+  const raw = (cfg.VISUAL_MODE ?? "").trim().toLowerCase();
+  return raw === "remotion" || raw === "material" || raw === "hybrid" ? raw : "hybrid";
+}
+
+export type SubtitleMotion = "off" | "pop";
+
+/** 解析字幕动效预设；未知值按 off（静态字幕）处理 */
+export function subtitleMotion(cfg: AppConfig): SubtitleMotion {
+  return (cfg.SUBTITLE_MOTION ?? "").trim().toLowerCase() === "pop" ? "pop" : "off";
 }
 
 export function joinApiPath(baseUrl: string, apiPath: string): string {

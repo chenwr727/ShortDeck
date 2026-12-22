@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { dataDir } from "../paths.js";
-import { runFfmpeg } from "./ffmpeg.js";
+import { runFfmpeg, TV_BT709_FILTER, TV_BT709_TAGS } from "./ffmpeg.js";
 
 /** 找 remotion 子工程：开发态在仓库根，打包态可被 SHORTDECK_REMOTION_DIR 覆盖 */
 export function remotionDir(): string | null {
@@ -320,8 +320,12 @@ async function renderClip(options: ClipOptions): Promise<boolean> {
         "veryfast",
         "-crf",
         "18",
+        // Remotion 原始输出是全范围 yuvj420p：在这里就转成 tv/bt709，卡片片段不再带 pc 标记
+        "-vf",
+        TV_BT709_FILTER,
         "-pix_fmt",
         "yuv420p",
+        ...TV_BT709_TAGS,
         "-r",
         String(options.fps),
         "-c:a",
@@ -389,14 +393,116 @@ export function renderChapter(
 }
 
 /** 兜底设计卡：没有合适素材时用一句观点撑住画面 */
-export function renderQuote(options: Omit<CardOptions, "title"> & { quote: string }): Promise<boolean> {
+export function renderQuote(
+  options: Omit<CardOptions, "title"> & { quote: string; accent?: string },
+): Promise<boolean> {
   return renderClip({
     ...options,
     compositionId: "QuoteCard",
     title: options.quote,
     quote: options.quote,
     label: "观点",
+    accent: options.accent,
   });
+}
+
+/** 段落分镜里的一个场景：时间相对段首，props 是该场景卡片的渲染参数 */
+export interface ParagraphSceneSpec {
+  compositionId: string;
+  startSec: number;
+  durationSec: number;
+  props: Record<string, unknown>;
+}
+
+export interface ParagraphSceneRenderOptions {
+  scenes: ParagraphSceneSpec[];
+  accent?: string;
+  /** 背景构图变体：aurora / grid / rings / beam */
+  backdropVariant?: string;
+  width: number;
+  height: number;
+  fps: number;
+  durationSec: number;
+  output: string;
+  signal?: AbortSignal;
+}
+
+/** 把一段的多个分镜场景整体渲染成一段全屏视频（ParagraphScene composition） */
+export async function renderParagraphScene(options: ParagraphSceneRenderOptions): Promise<boolean> {
+  const dir = remotionDir();
+  if (!dir) {
+    lastRenderError = "没找到 remotion 运行环境：resources/remotion 下缺 render.mjs 或 node_modules";
+    return false;
+  }
+
+  const raw = `${options.output}.raw.mp4`;
+  const propsFile = `${options.output}.props.json`;
+  const durationInFrames = Math.max(1, Math.round(options.durationSec * options.fps));
+
+  fs.writeFileSync(
+    propsFile,
+    JSON.stringify({
+      compositionId: "ParagraphScene",
+      scenes: options.scenes,
+      accent: options.accent ?? "#ff5a3c",
+      backdropVariant: options.backdropVariant ?? "aurora",
+      width: options.width,
+      height: options.height,
+      fps: options.fps,
+      durationInFrames,
+      output: raw,
+    }),
+    "utf8",
+  );
+
+  try {
+    if (!(await spawnRender(dir, propsFile, options.signal))) return false;
+
+    // 重编码成与段落片段相同的参数，并补静音轨
+    await runFfmpeg(
+      [
+        "-y",
+        "-i",
+        raw,
+        "-f",
+        "lavfi",
+        "-i",
+        "anullsrc=r=44100:cl=stereo",
+        "-shortest",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "18",
+        // Remotion 原始输出是全范围 yuvj420p：在这里就转成 tv/bt709，卡片片段不再带 pc 标记
+        "-vf",
+        TV_BT709_FILTER,
+        "-pix_fmt",
+        "yuv420p",
+        ...TV_BT709_TAGS,
+        "-r",
+        String(options.fps),
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+        "-ar",
+        "44100",
+        "-ac",
+        "2",
+        options.output,
+      ],
+      { signal: options.signal },
+    );
+
+    return fs.existsSync(options.output) && fs.statSync(options.output).size > 0;
+  } catch {
+    return false;
+  } finally {
+    fs.rmSync(raw, { force: true });
+    fs.rmSync(propsFile, { force: true });
+  }
 }
 
 /** 版式清单里的一张卡：模板、文案、配色全部由 spec 决定 */
@@ -499,6 +605,8 @@ export interface SubtitleLayerOptions extends SubtitleLayerStyle {
   cues: SubtitleLayerCue[];
   /** 卡片联动高亮主色（#rrggbb）；缺省不高亮 */
   accent?: string;
+  /** 字幕动效：off / pop */
+  motion?: string;
   width: number;
   height: number;
   fps: number;
@@ -525,6 +633,7 @@ export async function renderSubtitleLayer(options: SubtitleLayerOptions): Promis
       codec: "vp9",
       cues: options.cues,
       accent: options.accent,
+      motion: options.motion ?? "off",
       width: options.width,
       height: options.height,
       fps: options.fps,

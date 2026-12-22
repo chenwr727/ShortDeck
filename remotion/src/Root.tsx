@@ -2,12 +2,15 @@ import { Composition } from "remotion";
 import { ChapterCard, type ChapterCardProps } from "./ChapterCard";
 import { ChapterSplit } from "./ChapterSplit";
 import { CompareCard, type CompareCardProps } from "./CompareCard";
+import { FlowCard, type FlowCardProps } from "./FlowCard";
 import { ListCard, type ListCardProps } from "./ListCard";
 import { OutroCard, type OutroCardProps } from "./OutroCard";
 import { OutroMinimal } from "./OutroMinimal";
+import { ParagraphScene, type ParagraphSceneProps } from "./ParagraphScene";
 import { PersonCard, type PersonCardProps } from "./PersonCard";
 import { QuoteCard, type QuoteCardProps } from "./QuoteCard";
 import { StatCard, type StatCardProps } from "./StatCard";
+import { StatementCard, type StatementCardProps } from "./StatementCard";
 import { SubtitleLayer, type SubtitleLayerProps } from "./SubtitleLayer";
 import { TimelineCard, type TimelineCardProps } from "./TimelineCard";
 import { TitleCard, type TitleCardProps } from "./TitleCard";
@@ -15,7 +18,7 @@ import { TitleHero } from "./TitleHero";
 
 /**
  * 所有卡片的画幅/帧率/时长都由 props 决定，Studio 只做预览。
- * 17 个 Composition 共用同一段计算，不必各写一遍。
+ * 20 个 Composition 共用同一段计算，不必各写一遍。
  */
 const calculateMetadata = ({ props }: { props: Record<string, unknown> }) => ({
   width: props.width as number,
@@ -127,6 +130,56 @@ const listDefaults: ListCardProps = {
   height: 1920,
   fps: 24,
   durationInFrames: 72,
+};
+
+const statementDefaults: StatementCardProps = {
+  title: "核心判断",
+  subtitle: "",
+  emphasis: "",
+  label: "观点",
+  accent: "#ff5a3c",
+  width: 1080,
+  height: 1920,
+  fps: 24,
+  durationInFrames: 72,
+};
+
+const flowDefaults: FlowCardProps = {
+  title: "为什么会这样",
+  beats: [
+    { text: "第一步：原因", at: 0.3 },
+    { text: "第二步：结果", at: 1.2 },
+  ],
+  label: "",
+  accent: "#ff5a3c",
+  width: 1080,
+  height: 1920,
+  fps: 24,
+  durationInFrames: 84,
+};
+
+const paragraphDefaults: ParagraphSceneProps = {
+  scenes: [
+    {
+      compositionId: "StatementCard",
+      startSec: 0,
+      durationSec: 4,
+      props: {
+        title: "段落场景示例",
+        emphasis: "场景",
+        subtitle: "多场景分镜",
+        label: "观点",
+        accent: "#ff5a3c",
+        bare: true,
+      },
+    },
+  ],
+  accent: "#ff5a3c",
+  backdropVariant: "aurora",
+  width: 1080,
+  height: 1920,
+  fps: 24,
+  durationInFrames: 96,
 };
 
 /** 字幕层的参数全部来自后端，这里只给一份能让 Studio 打开的最小样例 */
@@ -304,6 +357,36 @@ export const RemotionRoot: React.FC = () => (
       fps={listDefaults.fps}
       durationInFrames={listDefaults.durationInFrames}
       defaultProps={listDefaults}
+      calculateMetadata={calculateMetadata}
+    />
+    <Composition
+      id="StatementCard"
+      component={StatementCard}
+      width={statementDefaults.width}
+      height={statementDefaults.height}
+      fps={statementDefaults.fps}
+      durationInFrames={statementDefaults.durationInFrames}
+      defaultProps={statementDefaults}
+      calculateMetadata={calculateMetadata}
+    />
+    <Composition
+      id="FlowCard"
+      component={FlowCard}
+      width={flowDefaults.width}
+      height={flowDefaults.height}
+      fps={flowDefaults.fps}
+      durationInFrames={flowDefaults.durationInFrames}
+      defaultProps={flowDefaults}
+      calculateMetadata={calculateMetadata}
+    />
+    <Composition
+      id="ParagraphScene"
+      component={ParagraphScene}
+      width={paragraphDefaults.width}
+      height={paragraphDefaults.height}
+      fps={paragraphDefaults.fps}
+      durationInFrames={paragraphDefaults.durationInFrames}
+      defaultProps={paragraphDefaults}
       calculateMetadata={calculateMetadata}
     />
     <Composition

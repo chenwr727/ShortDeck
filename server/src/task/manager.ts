@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { autoSubtitleFontSize, cardAccentPalette, loadConfig, type AppConfig } from "../config.js";
+import { autoSubtitleFontSize, cardAccentPalette, loadConfig, visualMode, type AppConfig } from "../config.js";
 import { newWorkspace } from "../paths.js";
 import { persistConfirmed, runScriptStages, sentenceCount } from "../pipeline/script.js";
 import { runTtsStage, transcriptFingerprint } from "../pipeline/tts.js";
@@ -11,6 +11,8 @@ import {
   cardTopicKey,
   cardTitleKey,
   ensureCardStill,
+  MAX_INFO_CARDS,
+  MIN_INFO_CARD_SENTENCES,
   nextAccent,
   attachIntroBackdrop,
   buildCards,
@@ -19,8 +21,18 @@ import {
   runCardsStage,
   generateInfoCardForParagraph,
   materialFrameDataUri,
+  type InfoCardGenOptions,
 } from "../pipeline/cards.js";
 import { runComposeStage } from "../pipeline/compose.js";
+import {
+  applySceneEdits,
+  applySceneStructure,
+  generateScenePlanForParagraph,
+  generateSceneSpecForRange,
+  SCENE_TEMPLATES,
+  type SceneEdit,
+  type SceneStructureOp,
+} from "../pipeline/scenes.js";
 import {
   ERRORS,
   errorMessage,
@@ -47,6 +59,7 @@ import type {
   LogLine,
   MaterialInfo,
   MaterialItem,
+  ParagraphScenePlan,
   MaterialManifest,
   RawTranscript,
   PromptSource,
@@ -81,29 +94,6 @@ export function cardsMissingForRender(state: TaskState): boolean {
 const MAX_LOGS = 300;
 
 const STAGE_ORDER = STAGE_DEFS.map((def) => def.id);
-
-/** 自动配信息卡的段落最短时长（秒）：更短的段落还没讲清楚，压一张卡只会盖住画面 */
-export const AUTO_INFO_CARD_MIN_SEC = 12;
-/** 一条成片自动配信息卡的上限：每段都配，实拍就只剩背景板、整片偏暗 */
-export const AUTO_INFO_CARD_MAX = 2;
-
-/**
- * 自动配信息卡要不要跳过这一段：返回跳过原因，null 表示可以配。
- *
- * 只约束「自动/一键配置」；用户在素材页手动点「换成信息卡」不受此限。
- */
-export function autoInfoCardSkipReason(paragraphSec: number | undefined, autoCount: number): "short" | "limit" | null {
-  if (typeof paragraphSec === "number" && Number.isFinite(paragraphSec) && paragraphSec < AUTO_INFO_CARD_MIN_SEC) {
-    return "short";
-  }
-  if (autoCount >= AUTO_INFO_CARD_MAX) return "limit";
-  return null;
-}
-
-function paragraphSecondsOf(audio: AudioManifest | null | undefined, paragraph: number): number | undefined {
-  const sec = audio?.paragraphs.find((entry) => entry.index === paragraph)?.duration;
-  return typeof sec === "number" && Number.isFinite(sec) ? sec : undefined;
-}
 
 /**
  * 信息卡和片头 / 章节卡共用同一个主色。
@@ -634,14 +624,14 @@ class TaskManager {
     const state = this.requireState();
     /*
      * 卡片有两个来源：
-     *   state.material.items[].infoCard —— 素材页逐段指定的信息卡（以它为准）
+     *   state.material.items[].infoCards —— 素材页逐段指定的信息卡（以它为准；一段可有多张）
      *   state.cards.items              —— 版式阶段产出的片头/章节/片尾
      *
      * 素材卡必须优先：版式阶段可能残留同一个 id 的旧规格（比如早先那次
      * 自动生成的信息卡），旧规格没有 bgImage，取到它就会渲染成没有底图的版本。
      */
     const spec =
-      state.material?.items.find((item) => item.infoCard?.id === id)?.infoCard ??
+      state.material?.items.flatMap((item) => item.infoCards ?? []).find((card) => card.id === id) ??
       state.cards?.items.find((item) => item.id === id);
     if (!spec) throw userError("noSuchCard", 400, { id });
 
@@ -756,31 +746,20 @@ class TaskManager {
     /*
      * overwrite 时从空表开始：旧卡正是要被覆盖的对象，留着它们会让自己判成重复。
      */
-    const usedTopics: string[] = options.overwrite
-      ? []
-      : state.material.items
-          .map((item) => (item.infoCard ? cardTopicKey(item.infoCard) : null))
-          .filter((topic): topic is string => Boolean(topic));
-
-    const usedTitles: string[] = options.overwrite
-      ? []
-      : state.material.items
-          .map((item) => (item.infoCard ? cardTitleKey(item.infoCard) : null))
-          .filter((title): title is string => Boolean(title));
+    const existingCards = options.overwrite ? [] : state.material.items.flatMap((item) => item.infoCards ?? []);
+    const usedTopics: string[] = existingCards.map((card) => cardTopicKey(card)).filter((topic) => Boolean(topic));
+    const usedTitles: string[] = existingCards.map((card) => cardTitleKey(card)).filter((title) => Boolean(title));
 
     const pending = options.overwrite
       ? paragraphs.length
       : paragraphs.filter(
-          (paragraph) => !state.material?.items.find((entry) => entry.paragraph === paragraph)?.infoCard,
+          (paragraph) =>
+            !(state.material?.items.find((entry) => entry.paragraph === paragraph)?.infoCards?.length ?? 0),
         ).length;
     if (pending > 0) {
       this.log(logText("infoCardBatch", { n: pending }), "info", "material");
       this.emit();
     }
-
-    // 已有卡也占自动配额；overwrite 全部重配，从 0 开始算
-    let autoCount = options.overwrite ? 0 : state.material.items.filter((entry) => entry.infoCard).length;
-    let limitLogged = false;
 
     for (const [index, paragraph] of paragraphs.entries()) {
       const item = state.material.items.find((entry) => entry.paragraph === paragraph);
@@ -788,53 +767,36 @@ class TaskManager {
         skipped.push(paragraph);
         continue;
       }
-      if (item.infoCard && !options.overwrite) {
+      if (item.infoCards?.length && !options.overwrite) {
         skipped.push(paragraph);
-        options.onProgress?.(index + 1, paragraphs.length, paragraph);
-        continue;
-      }
-      const paragraphSec = paragraphSecondsOf(state.audio, paragraph);
-      const skip = autoInfoCardSkipReason(paragraphSec, autoCount);
-      if (skip) {
-        // overwrite 时把被跳过的旧卡一并撤掉，重配后的总数才不会超配额
-        if (options.overwrite && item.infoCard) {
-          item.infoCard = undefined;
-          this.invalidateResult(state);
-        }
-        skipped.push(paragraph);
-        if (skip === "short") {
-          this.log(
-            logText("infoCardTooShort", {
-              n: paragraph,
-              sec: (paragraphSec ?? 0).toFixed(1),
-              min: AUTO_INFO_CARD_MIN_SEC,
-            }),
-            "info",
-            "material",
-          );
-        } else if (!limitLogged) {
-          limitLogged = true;
-          this.log(logText("infoCardLimit", { max: AUTO_INFO_CARD_MAX }), "info", "material");
-        }
         options.onProgress?.(index + 1, paragraphs.length, paragraph);
         continue;
       }
       try {
-        const card = await this.applyInfoCard(paragraph, undefined, usedTopics, usedTitles);
-        if (card) {
+        // overwrite：按「还没配过卡」重新判定（fresh），新卡整体替换旧卡；没生成出来时旧卡原样保留
+        const cards = await this.applyInfoCard(
+          paragraph,
+          undefined,
+          usedTopics,
+          usedTitles,
+          undefined,
+          options.overwrite === true,
+        );
+        if (cards.length > 0) {
           applied.push(paragraph);
-          autoCount++;
-          // 空主题不入表：它会把后面每一段都判成重复（见 cardTopicKey 的注释）
-          const topic = cardTopicKey(card);
-          if (topic) usedTopics.push(topic);
-          const title = cardTitleKey(card);
-          if (title) usedTitles.push(title);
-          // 逐段留痕：配卡要串行调好几次模型，只报总数用户会以为卡住了
-          this.log(
-            logText("infoCardAdded", { n: paragraph, kind: card.compositionId, title: card.title }),
-            "info",
-            "material",
-          );
+          for (const card of cards) {
+            // 空主题不入表：它会把后面每一段都判成重复（见 cardTopicKey 的注释）
+            const topic = cardTopicKey(card);
+            if (topic) usedTopics.push(topic);
+            const title = cardTitleKey(card);
+            if (title) usedTitles.push(title);
+            // 逐段留痕：配卡要串行调好几次模型，只报总数用户会以为卡住了
+            this.log(
+              logText("infoCardAdded", { n: paragraph, kind: card.compositionId, title: card.title }),
+              "info",
+              "material",
+            );
+          }
         } else {
           skipped.push(paragraph);
         }
@@ -847,6 +809,34 @@ class TaskManager {
 
     this.scheduleSave();
     return { applied, skipped, failed };
+  }
+
+  /** 全 Remotion 模式：为一段生成 2~4 个连续场景的分镜计划 */
+  private paragraphSceneSentences(paragraph: number): { text: string; duration: number }[] {
+    const audioParagraph = this.state?.audio?.paragraphs.find((entry) => entry.index === paragraph);
+    return (audioParagraph?.dialogues ?? []).flatMap((dialogue) =>
+      dialogue.files.map((file) => ({ text: file.text, duration: file.duration })),
+    );
+  }
+
+  private paragraphDescription(paragraph: number): string {
+    return this.state?.transcript?.paragraphs[paragraph - 1]?.description ?? "";
+  }
+
+  private async generateScenePlanFor(
+    item: MaterialItem,
+    paragraph: number,
+    accent: string,
+  ): Promise<ParagraphScenePlan | null> {
+    const ctx = this.makeCtx(this.controller ?? new AbortController(), "material");
+    if (!ctx) return null;
+
+    const sentences = this.paragraphSceneSentences(paragraph);
+    if (sentences.length === 0) return null;
+
+    const description = this.paragraphDescription(paragraph);
+    const palette = cardAccentPalette(loadConfig());
+    return generateScenePlanForParagraph(ctx, paragraph, description, sentences, accent, palette);
   }
 
   /**
@@ -866,14 +856,15 @@ class TaskManager {
     usedTopics?: string[],
     template?: string,
     usedTitles?: string[],
-  ): Promise<CardSpec | null> {
+    options: InfoCardGenOptions = {},
+  ): Promise<CardSpec[]> {
     const ctx = this.makeCtx(this.controller ?? new AbortController(), "material");
-    if (!ctx) return null;
+    if (!ctx) return [];
 
     const audio = this.state?.audio?.paragraphs.find((entry) => entry.index === paragraph);
     const durationSec = Math.max(3, audio?.duration ?? item.duration ?? 5);
 
-    const spec = await generateInfoCardForParagraph(
+    const specs = await generateInfoCardForParagraph(
       ctx,
       paragraph,
       total,
@@ -882,14 +873,15 @@ class TaskManager {
       template,
       usedTopics,
       usedTitles,
+      options,
     );
-    if (!spec) return null;
+    if (specs.length === 0) return [];
 
     // 有实拍就抽一帧当底图：素材自带运镜，信息层压在上面画面才是活的。
     // 抽不到（素材丢失等）就退化成纯设计卡，不影响成片。
+    let frame: string | undefined;
     if (item.videoPath && fs.existsSync(item.videoPath)) {
-      const frame = await materialFrameDataUri(item.videoPath, ctx.options.width, ctx.options.height);
-      if (frame) spec.bgImage = frame;
+      frame = (await materialFrameDataUri(item.videoPath, ctx.options.width, ctx.options.height)) ?? undefined;
     }
 
     item.fallback = false;
@@ -898,22 +890,52 @@ class TaskManager {
      * 一张要 6 秒上下；不提前做，用户看到的就是一排「卡片预览生成中」。
      * 这一步失败不影响卡片本身，页面仍可按需重渲，所以只记日志。
      */
-    try {
-      await ensureCardStill(ctx, spec, total);
-    } catch (error) {
-      if (error instanceof Error && error.name === "AbortError") throw error;
-      this.log(logText("cardPreviewFailed", { n: paragraph }), "warn", "material");
+    for (const spec of specs) {
+      if (frame) spec.bgImage = frame;
+      try {
+        await ensureCardStill(ctx, spec, total);
+      } catch (error) {
+        if (error instanceof Error && error.name === "AbortError") throw error;
+        this.log(logText("cardPreviewFailed", { n: paragraph }), "warn", "material");
+      }
     }
-    return spec;
+    return specs;
   }
 
-  /** 把某一段的画面换成信息卡；template 不传则让模型读完这段台词自己挑 */
+  /**
+   * 本段台词分句（与配音清单 / 合成阶段同一套顺序），用来判断哪些句子还没被信息卡覆盖。
+   * 配音清单优先；还没有配音时退回剧本分句。
+   */
+  private infoCardSentenceTexts(paragraph: number): string[] {
+    const audio = this.state?.audio?.paragraphs.find((entry) => entry.index === paragraph);
+    const fromAudio = (audio?.dialogues ?? []).flatMap((d) => d.files.map((file) => file.text.trim())).filter(Boolean);
+    if (fromAudio.length > 0) return fromAudio;
+    const para = this.state?.transcript?.paragraphs[paragraph - 1];
+    return (para?.dialogues ?? [])
+      .flatMap((dialogue) => (Array.isArray(dialogue.contents) ? dialogue.contents : []))
+      .map((text) => text.trim())
+      .filter(Boolean);
+  }
+
+  /**
+   * 给某一段配信息卡；template 不传则让模型读完这段台词自己挑（0–3 张）。
+   *
+   * - 不传 id、这段还没有卡：让模型按台词判定，出 0–3 张；
+   * - 不传 id、这段已经有卡：再加一张，只从还没被覆盖的句子里挑（每段最多 MAX_INFO_CARDS 张）；
+   * - 传 id：换掉那一张，沿用它的句区间（有的话）重新挑；
+   * - fresh=true：一键配置的覆盖模式——当这段还没配过卡，重新判 0–3 张并整体替换旧卡；
+   *   没生成出可用卡时旧卡原样保留。
+   *
+   * 返回本次新生成的卡（换卡时是新换上的那张，id 沿用旧 id）。
+   */
   async applyInfoCard(
     paragraph: number,
     template?: string,
     usedTopics?: string[],
     usedTitles?: string[],
-  ): Promise<CardSpec | null> {
+    id?: string,
+    fresh = false,
+  ): Promise<CardSpec[]> {
     const state = this.requireState();
     /*
      * 允许完成态也能改：卡片和实拍一样是「素材」，用户看到成片后想换一张卡
@@ -926,6 +948,62 @@ class TaskManager {
 
     const item = state.material.items.find((entry) => entry.paragraph === paragraph);
     if (!item) throw userError("noMaterialForParagraph", 400, { n: paragraph });
+
+    const current = item.infoCards ?? [];
+    // fresh：旧卡正是要被覆盖的对象，对生成来说当这段还没有卡；没生成出来时 current 仍然留在 item 上
+    const existing = fresh ? [] : current;
+    let target: CardSpec | undefined;
+    if (id !== undefined) {
+      target = existing.find((card) => card.id === id);
+      if (!target) throw userError("noSuchCard", 400, { id });
+    } else if (existing.length >= MAX_INFO_CARDS) {
+      throw userError("infoCardsFull", 422);
+    }
+    /** 换某张卡 / 再加一张时的生成约束 */
+    const options: InfoCardGenOptions = {};
+    if (target) {
+      if (target.fromSentence !== undefined && target.toSentence !== undefined) {
+        options.within = { from: target.fromSentence, to: target.toSentence };
+      }
+      options.maxCards = 1;
+      options.existingIds = existing.map((card) => card.id);
+      // 换卡保留旧 id：新卡直接沿用，前端格子 key 与静帧地址都不用挪
+      options.keepId = target.id;
+    } else if (existing.length > 0) {
+      /*
+       * 再加一张：只从还没被覆盖的句子里挑。旧数据 / 手动加的卡可能没有句区间，
+       * 那种卡保守地视为覆盖整段（不知道它讲了哪几句，就不要硬塞第二张撞上去）。
+       */
+      const count = this.infoCardSentenceTexts(paragraph).length;
+      const covered = new Array<boolean>(count).fill(false);
+      for (const card of existing) {
+        if (card.fromSentence !== undefined && card.toSentence !== undefined) {
+          for (let i = Math.max(0, card.fromSentence); i <= Math.min(count - 1, card.toSentence); i++)
+            covered[i] = true;
+        } else {
+          covered.fill(true);
+        }
+      }
+      // 至少要剩下一段连续 MIN_INFO_CARD_SENTENCES 句没被覆盖，才值得再配一张
+      let run = 0;
+      let hasRoom = false;
+      for (let i = 0; i < count; i++) {
+        if (!covered[i]) {
+          run++;
+          if (run >= MIN_INFO_CARD_SENTENCES) {
+            hasRoom = true;
+            break;
+          }
+        } else {
+          run = 0;
+        }
+      }
+      if (count > 0 && !hasRoom) throw userError("noFreeSentences", 422);
+      options.forbidden = covered.map((flag, i) => (flag ? i : -1)).filter((i) => i >= 0);
+      // 一次只再加一张：由模型从空档里挑出最合适的那一段
+      options.maxCards = 1;
+      options.existingIds = existing.map((card) => card.id);
+    }
 
     const controller = new AbortController();
     this.controller = controller;
@@ -941,39 +1019,185 @@ class TaskManager {
 
       /*
        * 手动加卡不带使用列表：从其他段落兜底，避免新卡和已在屏上的主题/标题撞车。
-       * 排除当前段 —— 重新生成自己那张卡不算重复。
+       * 当前段里同批的卡互相也要避重：换某张卡时排除它自己，但不排除同段的兄弟卡。
        */
       const others = state.material.items
         .filter((entry) => entry.paragraph !== paragraph)
-        .map((entry) => entry.infoCard)
-        .filter((card): card is CardSpec => Boolean(card));
-      const topics = usedTopics ?? others.map((card) => cardTopicKey(card)).filter(Boolean);
-      const titles = usedTitles ?? others.map((card) => cardTitleKey(card)).filter(Boolean);
+        .flatMap((entry) => entry.infoCards ?? []);
+      const siblings = existing.filter((card) => card.id !== id);
+      const topics = usedTopics ?? [...others, ...siblings].map((card) => cardTopicKey(card)).filter(Boolean);
+      const titles = usedTitles ?? [...others, ...siblings].map((card) => cardTitleKey(card)).filter(Boolean);
 
-      const spec = await this.generateInfoCardFor(item, paragraph, total, accent, topics, template, titles);
-      if (!spec) return null;
+      const generated = await this.generateInfoCardFor(
+        item,
+        paragraph,
+        total,
+        accent,
+        topics,
+        template,
+        titles,
+        options,
+      );
+      if (generated.length === 0) return [];
 
-      item.infoCard = spec;
+      if (target) {
+        // 换：id 沿用旧卡（前端格子 key、静帧地址都凭它对应），其余字段用新卡的
+        const replacement: CardSpec = { ...generated[0]!, id: target.id };
+        item.infoCards = existing.map((card) => (card.id === target.id ? replacement : card));
+        this.invalidateResult(state);
+        this.scheduleSave();
+        return [replacement];
+      }
+      item.infoCards = [...existing, ...generated];
       this.invalidateResult(state);
       this.scheduleSave();
-      return spec;
+      return generated;
     } catch (error) {
       if (error instanceof Error && error.name === "AbortError") throw userError("cancelled", 400);
+      if (error instanceof TaskError) throw error;
       throw userError("infoCardFailed", 500, { reason: reasonOf(error) });
     } finally {
       if (this.controller === controller) this.controller = null;
     }
   }
 
-  /** 撤掉某段的信息卡，回到实拍 */
-  clearInfoCard(paragraph: number): void {
+  /** 全 Remotion 模式：重新生成某一段的分镜计划（手动“换一批”） */
+  async regenerateScenePlan(
+    paragraph: number,
+    options: { sceneIndex?: number; template?: string } = {},
+  ): Promise<ParagraphScenePlan | null> {
+    const state = this.requireState();
+    if (state.status !== "awaiting_material" && state.status !== "material_ready" && state.status !== "completed") {
+      throw userError("notEditableState", 400);
+    }
+    if (!state.material) throw userError("noMaterialForParagraph", 400, { n: paragraph });
+    const item = state.material.items.find((entry) => entry.paragraph === paragraph);
+    if (!item) throw userError("noMaterialForParagraph", 400, { n: paragraph });
+
+    const template = typeof options.template === "string" ? options.template.trim() : "";
+    if (template && !(SCENE_TEMPLATES as readonly string[]).includes(template)) {
+      throw userError("sceneTemplateInvalid", 400, { template });
+    }
+    const single = options.sceneIndex !== undefined && options.sceneIndex !== null;
+    const sceneIndex = single ? Number(options.sceneIndex) : undefined;
+    if (single) {
+      if (!sceneIndex || !Number.isInteger(sceneIndex) || sceneIndex < 0) {
+        throw userError("scenePlanSceneMissing", 400);
+      }
+      const existing = item.scenePlan;
+      if (!existing || !existing.scenes[sceneIndex]) throw userError("scenePlanSceneMissing", 400);
+    }
+
+    const controller = new AbortController();
+    this.controller = controller;
+    try {
+      if (single && sceneIndex !== undefined) {
+        const existing = item.scenePlan as ParagraphScenePlan;
+        const scene = existing.scenes[sceneIndex] as ParagraphScenePlan["scenes"][number];
+        const sentences = this.paragraphSceneSentences(paragraph);
+        const slice = sentences
+          .slice(scene.fromSentence, scene.toSentence + 1)
+          .map((sentence) => ({ text: sentence.text, duration: sentence.duration }));
+        const ctx = this.makeCtx(controller, "material");
+        if (!ctx) throw userError("badState", 500);
+        const accent = cardsAccentOf(state);
+        const palette = cardAccentPalette(loadConfig());
+        const spec = await generateSceneSpecForRange(
+          ctx,
+          paragraph,
+          this.paragraphDescription(paragraph),
+          slice,
+          accent,
+          palette,
+          template || undefined,
+        );
+        if (!spec) return null;
+        const nextScenes = existing.scenes.map((entry, index) =>
+          index === sceneIndex
+            ? {
+                ...entry,
+                spec: {
+                  ...spec,
+                  id: entry.spec.id,
+                  paragraph: entry.spec.paragraph ?? paragraph,
+                  durationSec: 0,
+                },
+              }
+            : entry,
+        );
+        item.scenePlan = { ...existing, scenes: nextScenes };
+        this.invalidateResult(state);
+        this.scheduleSave();
+        return item.scenePlan;
+      }
+
+      const plan = await this.generateScenePlanFor(item, paragraph, cardsAccentOf(state));
+      if (!plan) return null;
+      item.scenePlan = plan;
+      item.infoCards = undefined;
+      this.invalidateResult(state);
+      this.scheduleSave();
+      return plan;
+    } catch (error) {
+      if (error instanceof TaskError) throw error;
+      if (error instanceof Error && error.name === "AbortError") throw userError("cancelled", 400);
+      throw userError("scenePlanFailed", 500, { reason: reasonOf(error) });
+    } finally {
+      if (this.controller === controller) this.controller = null;
+    }
+  }
+
+  /** 全 Remotion 模式：手动改分镜里的展示文案（按模板支持标题 / 数据 / 对比栏 / 节点 / 步骤） */
+  updateScenePlan(paragraph: number, edits: SceneEdit[]): ParagraphScenePlan {
     const state = this.requireState();
     if (state.status !== "awaiting_material" && state.status !== "material_ready" && state.status !== "completed") {
       throw userError("notEditableState", 400);
     }
     const item = state.material?.items.find((entry) => entry.paragraph === paragraph);
     if (!item) throw userError("noMaterialForParagraph", 400, { n: paragraph });
-    item.infoCard = undefined;
+    if (!item.scenePlan) throw userError("scenePlanEmpty", 422);
+    item.scenePlan = applySceneEdits(item.scenePlan, edits);
+    this.invalidateResult(state);
+    this.scheduleSave();
+    return item.scenePlan;
+  }
+
+  /** 全 Remotion 模式：拆分 / 合并 / 删除场景，句子区间保持连续覆盖 */
+  updateSceneStructure(paragraph: number, op: SceneStructureOp): ParagraphScenePlan {
+    const state = this.requireState();
+    if (state.status !== "awaiting_material" && state.status !== "material_ready" && state.status !== "completed") {
+      throw userError("notEditableState", 400);
+    }
+    const item = state.material?.items.find((entry) => entry.paragraph === paragraph);
+    if (!item) throw userError("noMaterialForParagraph", 400, { n: paragraph });
+    if (!item.scenePlan) throw userError("scenePlanEmpty", 422);
+    const next = applySceneStructure(item.scenePlan, op);
+    if (next === item.scenePlan) throw userError("sceneStructureInvalid", 400);
+    item.scenePlan = next;
+    this.invalidateResult(state);
+    this.scheduleSave();
+    return item.scenePlan;
+  }
+
+  /**
+   * 撤掉信息卡，回到实拍。
+   * 不传 id：这一段整组撤掉（恢复纯实拍）；传 id：只删那一张，同段其他卡保留。
+   */
+  clearInfoCard(paragraph: number, id?: string): void {
+    const state = this.requireState();
+    if (state.status !== "awaiting_material" && state.status !== "material_ready" && state.status !== "completed") {
+      throw userError("notEditableState", 400);
+    }
+    const item = state.material?.items.find((entry) => entry.paragraph === paragraph);
+    if (!item) throw userError("noMaterialForParagraph", 400, { n: paragraph });
+    if (id !== undefined) {
+      const existing = item.infoCards ?? [];
+      if (!existing.some((card) => card.id === id)) throw userError("noSuchCard", 400, { id });
+      const left = existing.filter((card) => card.id !== id);
+      item.infoCards = left.length > 0 ? left : undefined;
+    } else {
+      item.infoCards = undefined;
+    }
     this.invalidateResult(state);
     this.scheduleSave();
   }
@@ -1165,7 +1389,7 @@ class TaskManager {
     // 逐句音频同名复用，需一并清掉
     try {
       for (const name of fs.readdirSync(ws)) {
-        if (/^\d+_\d+_\d+\.(wav|mp3)$/i.test(name)) fs.rmSync(path.join(ws, name), { force: true });
+        if (/^\d+_\d+_\d+\.(wav|mp3|words\.json)$/i.test(name)) fs.rmSync(path.join(ws, name), { force: true });
       }
     } catch {
       // 工作目录不存在，跳过
@@ -1271,7 +1495,11 @@ class TaskManager {
       if (state.status === "completed") state.status = "material_ready";
     }
 
-    if (state.material && state.material.items.some((item) => !fs.existsSync(item.videoPath))) {
+    // 全 Remotion / 兜底项本来就没有实拍 videoPath，不能因此把整份素材清单（和分镜）作废
+    const footageMissing = state.material?.items.some(
+      (item) => Boolean(item.videoPath) && !fs.existsSync(item.videoPath),
+    );
+    if (footageMissing) {
       state.material = null;
       state.result = null;
       state.status = state.audio ? "awaiting_material" : "failed";
@@ -1404,11 +1632,12 @@ class TaskManager {
     try {
       // 逐段推进：每段素材连信息卡、版式卡一起推给前端
       const autoCards = this.state?.options.autoInfoCards !== false;
+      // 全 Remotion 模式里卡片就是画面本体：每段都出分镜，不出单张信息卡
+      const remotionOnly = visualMode(loadConfig()) === "remotion";
       const usedTopics: string[] = [];
       const usedTitles: string[] = [];
       let carded = 0;
       let cardFailed = 0;
-      let cardLimitLogged = false;
 
       // 版式并行规划，清单到手后按段号逐张挂入
       const cardCtx = this.makeCtx(controller, "cards");
@@ -1487,25 +1716,46 @@ class TaskManager {
             planned?.items.find((item) => item.kind === "intro")?.accent ??
             planned?.items[0]?.accent ??
             cardsAccentOf(state);
-          const paragraphSec = paragraphSecondsOf(audio, item.paragraph);
-          const skip = autoInfoCardSkipReason(paragraphSec, carded);
-          if (skip === "short") {
-            this.log(
-              logText("infoCardTooShort", {
-                n: item.paragraph,
-                sec: (paragraphSec ?? 0).toFixed(1),
-                min: AUTO_INFO_CARD_MIN_SEC,
-              }),
-              "info",
-              "material",
-            );
-          } else if (skip === "limit" && !cardLimitLogged) {
-            cardLimitLogged = true;
-            this.log(logText("infoCardLimit", { max: AUTO_INFO_CARD_MAX }), "info", "material");
-          }
-          if (!skip) {
-            try {
-              const spec = await this.generateInfoCardFor(
+          try {
+            let sceneDone = false;
+            if (remotionOnly) {
+              try {
+                const plan = await this.generateScenePlanFor(item, item.paragraph, accent);
+                if (plan) {
+                  item.scenePlan = plan;
+                  item.infoCards = undefined;
+                  carded++;
+                  sceneDone = true;
+                  this.log(
+                    logText("scenePlan", {
+                      n: item.paragraph,
+                      count: plan.scenes.length,
+                      kinds: plan.scenes.map((scene) => scene.spec.compositionId).join("/"),
+                    }),
+                    "info",
+                    "material",
+                  );
+                } else {
+                  this.log(
+                    logText("scenePlanFailed", { n: item.paragraph, reason: "no valid scenes" }),
+                    "warn",
+                    "material",
+                  );
+                }
+              } catch (error) {
+                if (error instanceof Error && error.name === "AbortError") throw error;
+                this.log(
+                  logText("scenePlanFailed", {
+                    n: item.paragraph,
+                    reason: error instanceof Error ? error.message : String(error),
+                  }),
+                  "warn",
+                  "material",
+                );
+              }
+            }
+            if (!sceneDone) {
+              const specs = await this.generateInfoCardFor(
                 item,
                 item.paragraph,
                 total,
@@ -1514,32 +1764,35 @@ class TaskManager {
                 undefined,
                 usedTitles,
               );
-              if (spec) {
-                item.infoCard = spec;
-                // 同上：空主题不入表，否则后面每段都会被判成重复
-                const topic = cardTopicKey(spec);
-                if (topic) usedTopics.push(topic);
-                const title = cardTitleKey(spec);
-                if (title) usedTitles.push(title);
+              if (specs.length > 0) {
+                item.infoCards = specs;
+                for (const spec of specs) {
+                  // 同上：空主题不入表，否则后面每段都会被判成重复
+                  const topic = cardTopicKey(spec);
+                  if (topic) usedTopics.push(topic);
+                  const title = cardTitleKey(spec);
+                  if (title) usedTitles.push(title);
+                  this.log(
+                    logText("infoCardAdded", { n: item.paragraph, kind: spec.compositionId, title: spec.title }),
+                    "info",
+                    "material",
+                  );
+                }
+                // 按段计数：一段配了多张也只算一段，摘要里的「已为 N 段生成信息卡」才对
                 carded++;
-                this.log(
-                  logText("infoCardAdded", { n: item.paragraph, kind: spec.compositionId, title: spec.title }),
-                  "info",
-                  "material",
-                );
               }
-            } catch (error) {
-              if (error instanceof Error && error.name === "AbortError") throw error;
-              cardFailed++;
-              this.log(
-                logText("infoCardFailed", {
-                  n: item.paragraph,
-                  reason: error instanceof Error ? error.message : String(error),
-                }),
-                "warn",
-                "material",
-              );
             }
+          } catch (error) {
+            if (error instanceof Error && error.name === "AbortError") throw error;
+            cardFailed++;
+            this.log(
+              logText("infoCardFailed", {
+                n: item.paragraph,
+                reason: error instanceof Error ? error.message : String(error),
+              }),
+              "warn",
+              "material",
+            );
           }
         }
 
@@ -1577,13 +1830,15 @@ class TaskManager {
       this.markStage("material", "done", undefined, { sections: material.items.length });
       this.log(logText("materialReady", { n: material.items.length }), "info", "material");
       if (autoCards) {
+        const failed = cardFailed > 0 ? { zh: `，${cardFailed} 段失败`, en: `, ${cardFailed} failed` } : "";
         this.log(
-          carded > 0
-            ? logText("infoCardSummary", {
-                n: carded,
-                failed: cardFailed > 0 ? { zh: `，${cardFailed} 段失败`, en: `, ${cardFailed} failed` } : "",
-              })
-            : logText("infoCardNone"),
+          remotionOnly
+            ? carded > 0
+              ? logText("scenePlanSummary", { n: carded, failed })
+              : logText("scenePlanNone")
+            : carded > 0
+              ? logText("infoCardSummary", { n: carded, failed })
+              : logText("infoCardNone"),
           "info",
           "material",
         );

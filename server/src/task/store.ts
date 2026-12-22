@@ -1,7 +1,17 @@
 import fs from "node:fs";
 import path from "node:path";
 import { workspacesDir } from "../paths.js";
-import type { CardPrefs, GenerateOptions, LogLine, StageState, TaskState, TaskStatus } from "../types.js";
+import type {
+  CardPrefs,
+  CardSpec,
+  GenerateOptions,
+  LogLine,
+  MaterialItem,
+  MaterialManifest,
+  StageState,
+  TaskState,
+  TaskStatus,
+} from "../types.js";
 
 /** 快照写在工作目录下，重启后取最新的一个 */
 const TASK_FILE = "_task.json";
@@ -46,6 +56,25 @@ function normalizePrefs(raw: unknown): CardPrefs | null {
   return filled ? next : null;
 }
 
+/**
+ * 素材清单归一：旧版每段只挂一张 `infoCard`，现在一段可以按台词换多张 `infoCards`。
+ * 读盘时把旧字段折成单元素数组并丢掉旧字段，后续代码只认数组。
+ * 返回新对象，不改入参；没有旧字段时原样返回同一清单。
+ */
+export function normalizeMaterialCards(manifest: MaterialManifest): MaterialManifest {
+  if (!manifest || !Array.isArray(manifest.items)) return manifest;
+  let changed = false;
+  const items = manifest.items.map((item) => {
+    const legacy = item as MaterialItem & { infoCard?: CardSpec };
+    if (!legacy.infoCard && !("infoCard" in legacy)) return item;
+    changed = true;
+    const { infoCard, infoCards, ...rest } = legacy;
+    const cards = Array.isArray(infoCards) && infoCards.length > 0 ? infoCards : infoCard ? [infoCard] : undefined;
+    return cards ? { ...rest, infoCards: cards } : rest;
+  });
+  return changed ? { ...manifest, items } : manifest;
+}
+
 function normalize(raw: unknown, name: string): TaskState | null {
   const obj = raw as Partial<TaskState> | null;
   if (!obj || typeof obj !== "object") return null;
@@ -64,7 +93,7 @@ function normalize(raw: unknown, name: string): TaskState | null {
     logs: Array.isArray(obj.logs) ? (obj.logs as LogLine[]) : [],
     transcript: obj.transcript ?? null,
     audio: obj.audio ?? null,
-    material: obj.material ?? null,
+    material: obj.material ? normalizeMaterialCards(obj.material) : null,
     cards: obj.cards ?? null,
     cardPrefs: normalizePrefs(obj.cardPrefs),
     result: typeof obj.result === "string" ? obj.result : null,

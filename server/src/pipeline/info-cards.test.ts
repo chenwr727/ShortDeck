@@ -8,6 +8,7 @@ import {
   cardStartSec,
   cardTopicKey,
   cardTitleKey,
+  clampStatBeats,
   cleanCardText,
   compareTimes,
   draftInfoToSpec,
@@ -1589,6 +1590,82 @@ test("信息卡在最后一条内容之后退场，不再整段常驻", () => {
   assert.equal(infoCardExitSec({ startSec: 0, durationSec: 5 }), undefined);
   // 无效时长不计算退场
   assert.equal(infoCardExitSec({ startSec: 0, durationSec: 0 }), undefined);
+});
+
+/**
+ * 数据卡等大数字被念到才上屏，此前说过的要点不能在上屏那一刻「补课」式地一起弹出来
+ * （P1 里 1.87s / 3.07s 说的两条被夹到 7.65s 上屏时同时出现，一屏扎堆的旧话）。
+ */
+test("数据卡要点：上屏前早已讲过的丢掉，刚说完的宽限内夹到上屏时刻，晚于上屏的原样保留", () => {
+  const resolved = [
+    { text: "12年烧了40个亿", at: 1.87 },
+    { text: "突然说不造了", at: 3.07 },
+    { text: "平均一年不到两台", at: 12.56 },
+  ];
+  // 上屏 7.65s：前两条早已讲完 → 丢；只留 12.56s 那条，不早于上屏时刻
+  assert.deepEqual(clampStatBeats(resolved, 7.65), [{ text: "平均一年不到两台", at: 12.56 }]);
+
+  // 宽限 0.8s：上屏前 0.5s 刚说完的那条保留，并夹到上屏时刻；1.2s 之前的丢
+  const near = [
+    { text: "刚说完的", at: 6.85 },
+    { text: "晚一点的", at: 9.2 },
+    { text: "太早的", at: 6.45 },
+  ];
+  assert.deepEqual(clampStatBeats(near, 7.65), [
+    { text: "刚说完的", at: 7.65 },
+    { text: "晚一点的", at: 9.2 },
+  ]);
+
+  // 恰好落在宽限边界的光滑处理：等于 start - 0.8 保留，再早 0.01 丢
+  assert.deepEqual(clampStatBeats([{ text: "边界", at: 6.85 }], 7.65), [{ text: "边界", at: 7.65 }]);
+  assert.equal(clampStatBeats([{ text: "过界", at: 6.84 }], 7.65), undefined);
+
+  // 段首上屏（start=0）不可能有更早的要点 → 全部保留
+  assert.deepEqual(
+    clampStatBeats(
+      [
+        { text: "A", at: 0 },
+        { text: "B", at: 4.2 },
+      ],
+      0,
+    ),
+    [
+      { text: "A", at: 0 },
+      { text: "B", at: 4.2 },
+    ],
+  );
+
+  // 全部是旧话 → 整组不要（不要为了凑数留一条）
+  assert.equal(
+    clampStatBeats(
+      [
+        { text: "旧1", at: 0.4 },
+        { text: "旧2", at: 1.2 },
+      ],
+      7.65,
+    ),
+    undefined,
+  );
+  assert.equal(clampStatBeats(undefined, 7.65), undefined);
+  assert.equal(clampStatBeats([], 7.65), undefined);
+});
+
+test("数据卡：三条要点里两条是旧话时，过滤放在 resolveBeats 之后才不会整组丢失", () => {
+  // 对应 P1：resolveBeats 看到 3 条（≥2）会保留；先过滤成 1 条再交回 resolveBeats 就会整组丢
+  const sentences = [
+    { text: "贾跃亭造车12年，烧了40个亿，突然说不造了。", start: 0.5, duration: 3.672 },
+    { text: "突然？FF 91定价30.9万美元，到现在才交付20台左右。", start: 4.372, duration: 5.856 },
+    { text: "对，平均一年不到两台。", start: 12.332, duration: 2.064 },
+  ];
+  const beats = [
+    { text: "12年烧了40个亿", quote: "烧了40个亿" },
+    { text: "突然说不造了", quote: "突然说不造了" },
+    { text: "平均一年不到两台", quote: "平均一年不到两台" },
+  ];
+  const resolved = resolveBeats(beats, sentences, 14.896);
+  assert.equal(resolved?.length, 3);
+  const kept = clampStatBeats(resolved, 7.65);
+  assert.deepEqual(kept, [{ text: "平均一年不到两台", at: 12.56 }]);
 });
 
 test("清单卡：标题 + 至少两条要点才成立", () => {

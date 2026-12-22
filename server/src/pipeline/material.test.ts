@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { test } from "node:test";
-import { fitOrientation, isVisionUnsupported, materialSourcesFor, pickForSegment } from "./material.js";
-import type { MaterialInfo } from "../types.js";
+import {
+  fitOrientation,
+  isVisionUnsupported,
+  materialSourcesFor,
+  pickForSegment,
+  runMaterialStage,
+} from "./material.js";
+import type { AudioManifest, MaterialInfo, TaskContext, Transcript } from "../types.js";
 
 /**
  * 画幅词兜底。
@@ -167,4 +176,58 @@ test("Pexels 没有 hits 时不会被 Pixabay 的命中分挤掉", () => {
 
 test("空候选返回 null，不会因为 Math.max 取到 -Infinity", () => {
   assert.equal(pickForSegment([], 15, new Set()), null);
+});
+
+test("全 Remotion 模式：跳过素材检索与下载，每段出一个占位项并落盘", async () => {
+  const previous = process.env.VISUAL_MODE;
+  process.env.VISUAL_MODE = "remotion";
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "shortdeck-visual-"));
+  const logs: string[] = [];
+  const ctx = {
+    workspace,
+    options: { materialSource: "both", width: 1080, height: 1920 },
+    markStage: () => {},
+    log: (message: unknown) => {
+      logs.push(typeof message === "string" ? message : JSON.stringify(message));
+    },
+  } as unknown as TaskContext;
+
+  const transcript = {
+    title: "标题",
+    paragraphs: [
+      { description: "第一段", dialogues: [{ speaker: "小简", contents: ["甲"], contentsTts: ["甲"] }] },
+      { description: "第二段", dialogues: [{ speaker: "小简", contents: ["乙"], contentsTts: ["乙"] }] },
+    ],
+  } as unknown as Transcript;
+  const audio = {
+    engine: "edge",
+    model: "test",
+    totalDuration: 10,
+    paragraphs: [
+      { index: 1, duration: 5, dialogues: [] },
+      { index: 2, duration: 5, dialogues: [] },
+    ],
+  } as unknown as AudioManifest;
+
+  try {
+    const reported: number[] = [];
+    const manifest = await runMaterialStage(ctx, transcript, audio, (item) => {
+      reported.push(item.paragraph);
+    });
+    assert.equal(manifest.items.length, 2);
+    assert.deepEqual(
+      manifest.items.map((item) => [item.paragraph, item.fallback]),
+      [
+        [1, true],
+        [2, true],
+      ],
+    );
+    assert.deepEqual(reported, [1, 2]);
+    assert.ok(fs.existsSync(path.join(workspace, "_videos.json")));
+    assert.ok(logs.some((line) => line.includes("Remotion")));
+  } finally {
+    if (previous === undefined) delete process.env.VISUAL_MODE;
+    else process.env.VISUAL_MODE = previous;
+    fs.rmSync(workspace, { recursive: true, force: true });
+  }
 });

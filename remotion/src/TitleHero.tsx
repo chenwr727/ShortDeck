@@ -1,4 +1,4 @@
-import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { wrapTitle } from "./text";
 import type { TitleCardProps } from "./TitleCard";
 
@@ -7,7 +7,7 @@ const FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-
 /** 片头：居中大字 */
 export const TitleHero: React.FC<TitleCardProps> = ({ title, subtitle, label, accent = "#ff5a3c", bgImage }) => {
   const frame = useCurrentFrame();
-  const { fps, width, height, durationInFrames } = useVideoConfig();
+  const { fps, width, height } = useVideoConfig();
 
   const fontSize = Math.round(width * 0.108);
   // 两侧各留 12%：居中大字不能伸进平台的右侧图标列
@@ -17,8 +17,7 @@ export const TitleHero: React.FC<TitleCardProps> = ({ title, subtitle, label, ac
   const lineHeight = 1.2;
 
   const labelIn = spring({ frame, fps, config: { damping: 200 }, durationInFrames: 16 });
-  const ringIn = spring({ frame: frame - 4, fps, config: { damping: 18, stiffness: 90 }, durationInFrames: 26 });
-  const pushIn = interpolate(frame, [0, durationInFrames], [1.06, 1], { extrapolateRight: "clamp" });
+  const ringIn = spring({ frame: frame - 4, fps, config: { damping: 200 }, durationInFrames: 26 });
 
   return (
     <AbsoluteFill style={{ backgroundColor: "#070a11", fontFamily: FONT }}>
@@ -29,18 +28,18 @@ export const TitleHero: React.FC<TitleCardProps> = ({ title, subtitle, label, ac
               backgroundImage: `url(${bgImage})`,
               backgroundPosition: "center",
               backgroundSize: "cover",
-              filter: "brightness(0.54) saturate(0.95)",
+              filter: "brightness(0.86) saturate(1)",
             }}
           />
           <AbsoluteFill
             style={{
-              background: `linear-gradient(180deg, rgba(4,6,10,0.62) 0%, rgba(4,6,10,0.26) 40%, rgba(4,6,10,0.9) 100%), radial-gradient(ellipse 120% 55% at 50% 0%, ${accent}33 0%, transparent 70%)`,
+              background: `linear-gradient(180deg, rgba(4,6,10,0.34) 0%, rgba(4,6,10,0.1) 40%, rgba(4,6,10,0.72) 100%), radial-gradient(ellipse 120% 55% at 50% 0%, ${accent}33 0%, transparent 70%)`,
             }}
           />
         </>
       ) : (
         <>
-          <AbsoluteFill style={{ background: "linear-gradient(200deg, #0d1421 0%, #06090f 62%, #04060a 100%)" }} />
+          <AbsoluteFill style={{ background: "linear-gradient(200deg, #1d2a44 0%, #131c30 62%, #0d1422 100%)" }} />
           <AbsoluteFill
             style={{
               background: `radial-gradient(ellipse 120% 55% at 50% -10%, ${accent}55 0%, ${accent}12 42%, transparent 72%)`,
@@ -58,7 +57,7 @@ export const TitleHero: React.FC<TitleCardProps> = ({ title, subtitle, label, ac
         />
       )}
       <AbsoluteFill
-        style={{ boxShadow: `inset 0 0 ${Math.round(width * 0.3)}px ${Math.round(width * 0.08)}px rgba(0,0,0,0.85)` }}
+        style={{ boxShadow: `inset 0 0 ${Math.round(width * 0.3)}px ${Math.round(width * 0.08)}px rgba(0,0,0,0.45)` }}
       />
 
       <AbsoluteFill
@@ -67,7 +66,6 @@ export const TitleHero: React.FC<TitleCardProps> = ({ title, subtitle, label, ac
           justifyContent: "center",
           padding: `0 ${Math.round(width * 0.12)}px`,
           textAlign: "center",
-          transform: `scale(${pushIn})`,
         }}
       >
         <div style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
@@ -120,9 +118,10 @@ export const TitleHero: React.FC<TitleCardProps> = ({ title, subtitle, label, ac
             <div
               style={{
                 marginTop: Math.round(width * 0.042),
-                color: "rgba(255,255,255,0.72)",
+                color: "rgba(255,255,255,0.84)",
                 fontSize: Math.round(width * 0.033),
                 letterSpacing: "0.06em",
+                textShadow: `0 ${Math.round(width * 0.006)}px ${Math.round(width * 0.03)}px rgba(0,0,0,0.6)`,
               }}
             >
               {subtitle}

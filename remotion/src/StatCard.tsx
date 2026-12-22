@@ -3,7 +3,7 @@ import {
   BeatList,
   CardBackdrop,
   OverlayPlate,
-  exitOpacity,
+  exitFades,
   plateStartFrame,
   riseIn,
   snapPx,
@@ -48,6 +48,8 @@ export type StatCardProps = {
   startSec?: number;
   /** 只对透明层生效：整张卡在段内第几秒前淡出退场 */
   exitSec?: number;
+  /** 不画自带背景，交给 ParagraphScene 统一铺 StageBackdrop */
+  bare?: boolean;
   width: number;
   height: number;
   fps: number;
@@ -82,6 +84,7 @@ export const StatCard: React.FC<StatCardProps> = ({
   transparent = false,
   startSec = 0,
   exitSec,
+  bare = false,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -110,6 +113,8 @@ export const StatCard: React.FC<StatCardProps> = ({
   const valueIn = springIn(frame, fps, startFrame + 4);
   const noteIn = springIn(frame, fps, startFrame + 12);
   const plateIn = springIn(frame, fps, startFrame, "float");
+  // 离场：文字 / 板子先淡，压暗罩后揭；没有 exitSec 时恒为 1
+  const fade = exitFades(frame, fps, exitSec);
 
   /* 大数字从 0 滚到目标值，与「落定」缩放同步收束 */
   const countIn = interpolate(frame, [startFrame + 4, startFrame + 28], [0, 1], {
@@ -334,8 +339,7 @@ export const StatCard: React.FC<StatCardProps> = ({
     <AbsoluteFill
       style={{
         fontFamily: FONT,
-        backgroundColor: transparent ? "transparent" : undefined,
-        opacity: overlay ? exitOpacity(frame, fps, exitSec) : 1,
+        backgroundColor: transparent || bare ? "transparent" : undefined,
       }}
     >
       {overlay ? (
@@ -350,13 +354,13 @@ export const StatCard: React.FC<StatCardProps> = ({
               }}
             />
           ) : null}
-          <OverlayPlate accent={accent} progress={plateIn} width={width} height={height} label={label}>
+          <OverlayPlate accent={accent} progress={plateIn} exit={fade} width={width} height={height} label={label}>
             {body}
           </OverlayPlate>
         </>
       ) : (
         <>
-          <CardBackdrop accent={accent} origin="30% 26%" />
+          {bare ? null : <CardBackdrop accent={accent} origin="30% 26%" watermark={title} />}
           <AbsoluteFill
             style={{
               display: "flex",

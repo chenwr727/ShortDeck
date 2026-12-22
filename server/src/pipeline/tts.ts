@@ -200,6 +200,9 @@ export async function runTtsStage(
           words = synthesized.words;
           if (words && words.length > 0) {
             fs.writeFileSync(wordsSidecar(ctx.workspace, clipBase), JSON.stringify(words), "utf-8");
+          } else {
+            // 这次没拿到词时间（引擎/音色不支持或换了引擎），别让上次残留的侧车配上新音频
+            fs.rmSync(wordsSidecar(ctx.workspace, clipBase), { force: true });
           }
         }
 

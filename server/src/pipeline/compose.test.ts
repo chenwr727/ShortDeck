@@ -250,10 +250,19 @@ test("素材页换了信息卡，成片就不该复用", () => {
   const transcript = transcriptOf([{ speaker: "小简", contents: ["第一句"] }]);
   const audio = audioOf([2]);
 
-  const materialWith = (infoCard?: CardSpec): MaterialManifest =>
+  const materialWith = (infoCard?: CardSpec, extra?: CardSpec[]): MaterialManifest =>
     ({
       source: "pexels",
-      items: [{ id: 1, paragraph: 1, url: "https://example.com/a.mp4", duration: 4, searchTerms: [], infoCard }],
+      items: [
+        {
+          id: 1,
+          paragraph: 1,
+          url: "https://example.com/a.mp4",
+          duration: 4,
+          searchTerms: [],
+          infoCards: infoCard ? [infoCard, ...(extra ?? [])] : undefined,
+        },
+      ],
     }) as unknown as MaterialManifest;
 
   const cardWith = (patch: Partial<CardSpec> = {}): CardSpec => ({
@@ -292,6 +301,27 @@ test("素材页换了信息卡，成片就不该复用", () => {
   assert.notEqual(plain, withCard);
   assert.notEqual(withCard, withOtherCard);
   assert.equal(withCard, withOtherStill);
+  // 同一段换成两张卡（或只动第二张），成片也要重做
+  const withTwoCards = composeFingerprint(
+    ctx,
+    transcript,
+    audio,
+    materialWith(cardWith(), [cardWith({ id: "info-2", title: "黄仁勋" })]),
+    null,
+    cfg,
+    24,
+  );
+  const withSecondChanged = composeFingerprint(
+    ctx,
+    transcript,
+    audio,
+    materialWith(cardWith(), [cardWith({ id: "info-2", title: "马斯克" })]),
+    null,
+    cfg,
+    24,
+  );
+  assert.notEqual(withCard, withTwoCards);
+  assert.notEqual(withTwoCards, withSecondChanged);
 });
 
 /**

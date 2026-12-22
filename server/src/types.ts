@@ -17,7 +17,6 @@ export interface GenerateOptions {
   /**
    * 素材匹配完成后是否顺带配置信息卡，缺省 true。
    * 关掉就只出实拍素材；打开则逐段判断哪几段适合做信息卡并生成。
-   * 自动配置有上限：整片最多 2 张、短于 12 秒的段落不配（素材页手动加卡不受限）。
    * 生成 / 重新生成素材都按这个配置走。
    */
   autoInfoCards?: boolean;
@@ -116,7 +115,7 @@ export type TaskStatus =
   | "failed"
   | "cancelled";
 
-/** Edge TTS 词边界：秒数相对这一条台词的音频起点（已含开头静音偏移） */
+/** TTS 词级时间戳（Edge / CosyVoice / 豆包）：秒数相对这一条台词的音频起点（已含开头静音偏移） */
 export interface AudioWordTiming {
   text: string;
   start: number;
@@ -127,7 +126,7 @@ export interface AudioFileInfo {
   file: string;
   duration: number;
   text: string;
-  /** 可选词级时间戳：只有支持词边界的引擎（Edge TTS）才会写 */
+  /** 可选词级时间戳：引擎返回了词/字级时间才会写（Edge / CosyVoice / 豆包均支持，个别音色或模型不支持时不写） */
   words?: AudioWordTiming[];
 }
 
@@ -192,11 +191,30 @@ export interface MaterialItem extends MaterialInfo {
   /** 没检索到可用素材，合成时改用设计卡，不再中断流程 */
   fallback?: boolean;
   /**
-   * 这一段配了信息卡。
+   * 这一段配的信息卡，0–3 张，按台词顺序排好。
    * 卡片和实拍一样是「素材」，由用户在素材页逐段指定，不是版式阶段的附属产物。
-   * 有素材时渲染成透明层叠在实拍上（画面照旧带运镜）；没素材时才整段替代 videoPath。
+   * 有素材时每张渲成一条透明层叠在同一段实拍上（各自有上屏 / 退场窗口，中间可以只留实拍）；
+   * 没素材时才用第一张整段替代 videoPath。
+   * 旧数据里的单张字段 `infoCard` 在读取时归一成单元素数组，落盘只写这个字段。
    */
-  infoCard?: CardSpec;
+  infoCards?: CardSpec[];
+  /**
+   * 全 Remotion 模式下的段落分镜：2~4 个连续场景，每个场景覆盖几句台词，
+   * 由 ParagraphScene 组合成整段全屏视频；缺省退回单张信息卡或 QuoteCard。
+   */
+  scenePlan?: ParagraphScenePlan;
+}
+
+/** 分镜里的一个场景：覆盖段落内连续的第 fromSentence..toSentence 句（0 起） */
+export interface ScenePlanScene {
+  fromSentence: number;
+  toSentence: number;
+  /** 校验后的场景卡片参数（文案与结构，时间在合成阶段按台词重算） */
+  spec: CardSpec;
+}
+
+export interface ParagraphScenePlan {
+  scenes: ScenePlanScene[];
 }
 
 export interface MaterialManifest {
@@ -225,7 +243,10 @@ export type CardComposition =
   | "TimelineCard"
   | "ListCard"
   | "StatCard"
-  | "StatCardSplit";
+  | "StatCardSplit"
+  /** 全 Remotion 分镜场景专用模板（不参与单张信息卡白名单） */
+  | "StatementCard"
+  | "FlowCard";
 
 /** 对比卡的一栏 */
 export interface CompareSide {
@@ -279,6 +300,8 @@ export interface CardSpec {
   title: string;
   /** 片头副标题：补足标题没说完的钩子，留空不显示 */
   subtitle?: string;
+  /** StatementCard：标题里想强调的一段文字（主色显示），必须是标题的子串 */
+  emphasis?: string;
   /** 角标文案，如 PART 02 */
   label: string;
   /** 片尾账号，留空不显示 */
@@ -319,6 +342,12 @@ export interface CardSpec {
    * 存 base64 而不是文件路径：Remotion 渲染进程读不到本地绝对路径。
    */
   bgImage?: string;
+  /**
+   * 信息卡覆盖的台词句区间：段落内第 fromSentence..toSentence 句（0 起，含两端）。
+   * 同一段多张卡时各占不重叠的区间；缺省表示旧数据 / 手动加卡，由卡片内容的 quote 定位时序。
+   */
+  fromSentence?: number;
+  toSentence?: number;
 }
 
 export interface CardManifest {

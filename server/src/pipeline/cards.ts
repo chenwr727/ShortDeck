@@ -492,7 +492,7 @@ export interface BeatSentence {
   start: number;
   /** 这一句 TTS 的时长；老调用方不传时退回句子起点 */
   duration?: number;
-  /** Edge TTS 词边界（相对音频起点）；有就用真实词时间，不再按字数估算 */
+  /** TTS 词级时间戳（相对音频起点）；有就用真实词时间，不再按字数估算 */
   words?: AudioWordTiming[];
 }
 
@@ -543,7 +543,7 @@ function quoteTimeByWords(needle: string, sentence: BeatSentence, fallbackIndex:
 /**
  * 台词片段对齐到秒数；对不上返回 null，宁可不出现也不挂错时间。
  *
- * 有词级时间戳（Edge TTS 元数据）时用真实词时间；没有时退回到句内按字位比例
+ * 有词级时间戳（Edge / CosyVoice / 豆包）时用真实词时间；没有时退回到句内按字位比例
  * 插值 —— 分句时间只有整句起点，像「2029 年前…2030 年起…」这种一句里两个节点，
  * 按字位估算也能错开，但不如词级对齐准。
  */
@@ -623,15 +623,44 @@ export const CARD_HOLD_AFTER_LAST_SEC = 2.8;
 /** 没有分时内容（只有大数字 / 一句判断）的静态卡展示秒数 */
 export const CARD_STATIC_HOLD_SEC = 7;
 
-/** 离场淡出时长（秒），与 remotion/src/card-kit.tsx 的 EXIT_FADE_SEC 保持一致 */
-export const CARD_EXIT_FADE_SEC = 0.4;
+/**
+ * 离场收场总时长（秒），与 remotion/src/card-kit.tsx 的 EXIT_FADE_SEC 保持一致。
+ * 不是整层一起淡：前 0.25 秒文字与玻璃板淡出，板子走后剩下的时间把压暗罩缓缓揭开，
+ * 中间不会出现「半透明灰字叠在正在变亮的实拍上」的脏帧。
+ */
+export const CARD_EXIT_FADE_SEC = 0.55;
+
+/**
+ * 数据卡：早于上屏多久之前的要点不再「补课」（秒）。
+ * 晚于上屏、或刚说完不到这个宽限的要点保留（夹到上屏时刻一起出）；更早的已经被旁白讲完，
+ * 这时再随板子弹出来只会变成一屏扎堆的旧话。其他卡片从段首上屏，不存在这个问题。
+ */
+export const BEAT_LATE_GRACE_SEC = 0.8;
+
+/**
+ * 数据卡的要点出场时刻：上屏前早就讲过的丢掉，剩下的夹到不早于上屏时刻。
+ *
+ * 必须放在 resolveBeats 之后调用 —— resolveBeats 有「少于两条整组丢弃」的规则，
+ * 先过滤会让「本来两条、其中一条是旧话」的卡整组消失，连该留的那条也没了。
+ */
+export function clampStatBeats(
+  beats: { text: string; at: number }[] | undefined,
+  startSec: number,
+): { text: string; at: number }[] | undefined {
+  if (!beats || beats.length === 0) return undefined;
+  // 秒数保留两位小数，减法是浮点：7.65 - 0.8 = 6.8500000000000005，正好落在边界的要点要给一点容差
+  const kept = beats.filter((beat) => beat.at >= startSec - BEAT_LATE_GRACE_SEC - 1e-6);
+  if (kept.length === 0) return undefined;
+  return kept.map((beat) => ({ ...beat, at: Math.max(beat.at, startSec) }));
+}
 
 /**
  * 信息卡退场时刻（段内绝对秒数）；undefined 表示一直留到段尾。
  *
  * 以前卡片从 startSec 一直挂到段落结束：旁白早讲到下一件事，面板还压着画面。
  * 现在按最后一条内容（要点 / 对比栏 / 时间线节点）出现后再留 2.8 秒，
- * 随后在 0.4 秒内淡出，把画面还给实拍；没有分时内容的静态卡展示 7 秒后收。
+ * 随后用 CARD_EXIT_FADE_SEC 收场（板子先淡、暗罩后揭），把画面还给实拍；
+ * 没有分时内容的静态卡展示 7 秒后收。
  * 离段尾太近（不足 0.8 秒）就不做淡出，直接留到段尾，免得淡到一半被硬切。
  */
 export function infoCardExitSec(input: {
@@ -653,6 +682,92 @@ export function infoCardExitSec(input: {
   return Math.round(exit * 100) / 100;
 }
 
+/** 一段最多配几张信息卡 */
+export const MAX_INFO_CARDS = 3;
+/** 一张信息卡至少要讲到几句台词（给了句区间时）：一句就换卡等于跟着字幕闪 */
+export const MIN_INFO_CARD_SENTENCES = 2;
+/** 同一段里相邻两张卡之间至少留出的纯实拍间隔（秒） */
+export const CARD_WINDOW_GAP_SEC = 0.25;
+/** 一张卡在窗口里最少要占的时长（秒）：够板子入场 + 0.55 秒两段退场走完 */
+export const CARD_MIN_WINDOW_SEC = 1.2;
+
+function roundTwo(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+/** 信息卡在段落里的出场窗口（段内绝对秒数） */
+export interface InfoCardWindow {
+  /** 上屏时刻：板子 / 文字从这时起入场 */
+  startSec: number;
+  /** 必须收场的上限：非末卡是下一张卡上屏前 CARD_WINDOW_GAP_SEC，末卡是段尾 */
+  limitSec: number;
+}
+
+/** 单张卡自然想上屏的时刻：句区间首句起点与内容时机取晚者 */
+function cardDesiredStart(spec: CardSpec, sentences: BeatSentence[], durationSec: number): number {
+  const from = spec.fromSentence;
+  const first =
+    typeof from === "number" && Number.isInteger(from) && from >= 0 && from < sentences.length
+      ? (sentences[from]?.start ?? 0)
+      : 0;
+  return Math.max(0, first, cardStartSec(spec, sentences, durationSec));
+}
+
+/**
+ * 同一段多张信息卡的出场窗口：按卡片顺序排好，互不重叠，中间允许只留实拍。
+ *
+ * 每张卡的「想起」时刻 = max(句区间首句的起点, 卡面内容的自然时机)：
+ *   - 内容时机：StatCard 等旁白念到大数字（statQuote）、CompareCard 等左栏主角第一次被提到；
+ *   - 句区间：给了 fromSentence 时，卡只在讲这几句时才上屏，不提前剧透。
+ * 后一张不早于前一张上屏后 CARD_MIN_WINDOW_SEC + CARD_WINDOW_GAP_SEC，保证前一张有完整的
+ * 入场、停留、退场时间；段尾放不下最后一张时，从末卡往前整体挪。
+ * 极短段落（连 n 个最短窗口都排不下）退回均分：每张占 total/n，张与张之间仍留 GAP。
+ * 返回的 limitSec 是硬上限：非末卡必须在下一张上屏前 CARD_WINDOW_GAP_SEC 收完。
+ * 段长无效（≤ 0）时不排窗口，返回空数组，由调用方回退到画到段尾。
+ */
+export function planInfoCardWindows(
+  specs: CardSpec[],
+  sentences: BeatSentence[],
+  durationSec: number,
+): InfoCardWindow[] {
+  const n = specs.length;
+  if (n === 0 || !(durationSec > 0)) return [];
+  const total = durationSec;
+  // 单张且没有句区间（旧数据 / 手动单卡）：完全沿用旧算法——想上屏的时刻只由内容决定，
+  // 不设最短窗口，段尾放不放得下都照旧（不提前、不裁剪）
+  if (n === 1 && specs[0]!.fromSentence === undefined) {
+    return [{ startSec: roundTwo(Math.max(0, cardStartSec(specs[0]!, sentences, total))), limitSec: roundTwo(total) }];
+  }
+  const spacing = CARD_MIN_WINDOW_SEC + CARD_WINDOW_GAP_SEC;
+  const latestLast = Math.max(0, total - CARD_MIN_WINDOW_SEC);
+  if (total < n * spacing - CARD_WINDOW_GAP_SEC) {
+    // 放不下：均分，张间仍留出 GAP
+    const share = total / n;
+    return specs.map((_, i) => ({
+      startSec: roundTwo(i * share),
+      limitSec:
+        i < n - 1 ? roundTwo(Math.max(roundTwo(i * share), (i + 1) * share - CARD_WINDOW_GAP_SEC)) : roundTwo(total),
+    }));
+  }
+  const desired = specs.map((spec) =>
+    roundTwo(Math.max(0, Math.min(latestLast, cardDesiredStart(spec, sentences, total)))),
+  );
+  const starts = desired.slice();
+  // 正向排：后一张给前一张留够最短窗口与间隔
+  for (let i = 1; i < n; i++) {
+    starts[i] = roundTwo(Math.max(starts[i]!, roundTwo(starts[i - 1]! + spacing)));
+  }
+  // 末卡顶到段尾：从后往前压
+  if (starts[n - 1]! > latestLast) starts[n - 1] = latestLast;
+  for (let i = n - 2; i >= 0; i--) {
+    starts[i] = roundTwo(Math.max(0, Math.min(starts[i]!, roundTwo(starts[i + 1]! - spacing))));
+  }
+  return starts.map((start, i) => ({
+    startSec: start,
+    limitSec: i < n - 1 ? roundTwo(starts[i + 1]! - CARD_WINDOW_GAP_SEC) : roundTwo(total),
+  }));
+}
+
 // 渲染行为变更时 +1，让旧缓存失效
 // v3：信息板改为跟着内容出现，旧的空板产物不能复用
 // v4：对比卡两栏摊平成 left/right、玻璃板改半透明、数字按字宽收缩 ——
@@ -666,7 +781,14 @@ export function infoCardExitSec(input: {
 // v11：章节卡也改为第 0 帧完整显示；数据卡按台词提到数字再上屏
 // v12：TimelineCard 节点按台词 quote 点亮，分句内按字符位置插值
 // v13：信息卡按最后一条内容错峰退场（淡出），不再整段常驻
-const CARD_RENDER_VERSION = 13;
+// v14：全屏卡片与兜底观点卡改用 StageBackdrop 动态图文背景（全 Remotion 场景化）
+// v15：去掉满屏卡片与背景的持续推近/漂移/旋转，镜头保持静止
+// v16：清单卡全屏版垂直居中，对比卡两栏入场滑动收小
+// v17：要点行展开（card-kit BeatList）先撑开行高再淡入文字，不再裁出半截字
+// v18：信息层退场改为分两段——文字 / 玻璃板先淡，压暗罩后揭，中间不再有发灰的双重曝光
+// v19：一段实拍上可按台词先后叠多张信息卡（每张有自己的上屏 / 退场窗口），要点与时间线按窗口延后入场
+// v20：片头底图提亮（不再压到近黑），旧片头缓存必须重渲，否则封面仍是暗的
+const CARD_RENDER_VERSION = 20;
 
 /** 只算影响画面的字段：参数不变就命中缓存 */
 export function cardFingerprint(spec: CardSpec, width: number, height: number, fps: number): string {
@@ -1640,7 +1762,7 @@ export async function runCardsStage(
   }
 
   // 信息卡不在这里生成：它和实拍一样是「素材」，由用户在素材页逐段指定，
-  // 结果挂在 material.items[].infoCard 上。版式阶段只管片头/章节/片尾。
+  // 结果挂在 material.items[].infoCards 上（一段可按台词先后叠多张）。版式阶段只管片头/章节/片尾。
 
   const style = cleanCardText(draft.style, 24) || "AI 定制";
   const numbered = await withCover(numberChapters(items, width, height, fps));
@@ -1989,105 +2111,285 @@ async function renderCardStillNow(ctx: TaskContext, spec: CardSpec, total: numbe
   return still;
 }
 
-/** 为单段生成信息卡：只读这一段，由素材页手动触发 */
+/** 生成信息卡时的附加约束：换某一张卡、或已有卡时再加一张 */
+export interface InfoCardGenOptions {
+  /** 只能在这些句子里出卡（0 起、含两端）：换某张卡时沿用它的句区间 */
+  within?: { from: number; to: number };
+  /** 已被本段别的卡占用的句下标（0 起）：新卡不得覆盖这些句子 */
+  forbidden?: number[];
+  /** 最多生成几张；不传默认 MAX_INFO_CARDS，固定模板时只出一张 */
+  maxCards?: number;
+  /** 本段已有的卡片 id，新卡避开它们 */
+  existingIds?: string[];
+  /**
+   * 换卡时要保留的旧 id：校验仍按旧区间来，
+   * 但 id 不换——前端格子 key、静帧文件名都凭它对应，换了 id 旧静帧就成孤儿文件、格子 key 也会变。
+   */
+  keepId?: string;
+}
+
+/** 模型草稿的校验结果：通过校验的卡 + 被丢弃的原因计数（只用于日志） */
+export interface InfoCardDraftValidation {
+  cards: CardSpec[];
+  /** 区间合格，但字段不全或台词里找不到出处而被丢掉的模板名 */
+  dropped: string[];
+  /** 时间线卡被剔掉的节点数合计 */
+  trimmed: number;
+}
+
+/**
+ * 校验模型给的 cards 数组，转成 CardSpec 列表。
+ *
+ * 每张卡必须带 from / to（句号从 1 起、含两端、整数），至少连续覆盖 2 句、不能越界；
+ * 不得覆盖 forbidden 里的句子（本段别的卡已经用掉的），也不得和已接受的卡重叠——
+ * 重叠直接丢后一张；中间留空档是允许的（那几句只放实拍）。
+ * 每张卡的出处只从它自己那几句里找：quote 落在别的句子上就算没出处。
+ * 通过区间校验但字段不全 / 摘不出出处的卡记进 dropped，不猜不补。
+ */
+export function validateInfoCardsDraft(
+  rawCards: unknown,
+  sentences: { text: string }[],
+  accent: string,
+  durationSec: number,
+  paragraph: number,
+  palette: string[] = [],
+  options: {
+    fixedTemplate?: string;
+    /** 已被占用的句下标（0 起） */
+    forbidden?: Iterable<number>;
+    /** 最多接受几张；固定模板时最多 1 张 */
+    maxCards?: number;
+    /** 已被占用的卡片 id */
+    existingIds?: Iterable<string>;
+    /** 换卡时要保留的旧 id（只给第一张成立的卡用） */
+    keepId?: string;
+  } = {},
+): InfoCardDraftValidation {
+  const result: InfoCardDraftValidation = { cards: [], dropped: [], trimmed: 0 };
+  if (!Array.isArray(rawCards) || sentences.length === 0) return result;
+  // 整段只有一句时退让：「至少两句」是为了不在一段里跟着字幕闪，不是要禁掉单句段落的卡
+  const minLines = Math.min(MIN_INFO_CARD_SENTENCES, sentences.length);
+  const forbidden = new Set<number>(options.forbidden ?? []);
+  const taken = new Set<string>(options.existingIds ?? []);
+  const cap = Math.max(0, Math.min(options.fixedTemplate ? 1 : MAX_INFO_CARDS, options.maxCards ?? MAX_INFO_CARDS));
+  const ranges: { from: number; to: number }[] = [];
+
+  for (const raw of rawCards) {
+    if (result.cards.length >= cap) break;
+    if (!raw || typeof raw !== "object") continue;
+    const draft = raw as DraftInfoCard & { from?: unknown; to?: unknown };
+    const from = typeof draft.from === "number" ? draft.from : Number.NaN;
+    const to = typeof draft.to === "number" ? draft.to : Number.NaN;
+    if (!Number.isInteger(from) || !Number.isInteger(to)) continue;
+    if (from < 1 || to > sentences.length || from > to) continue;
+    if (to - from + 1 < minLines) continue;
+    if (ranges.some((range) => from <= range.to && to >= range.from)) continue;
+    let blocked = false;
+    for (let n = from; n <= to; n++) {
+      if (forbidden.has(n - 1)) {
+        blocked = true;
+        break;
+      }
+    }
+    if (blocked) continue;
+    const template = options.fixedTemplate ?? (typeof draft.template === "string" ? draft.template : "");
+    if (!isTemplateFor("info", template)) continue;
+    const ground = sentences
+      .slice(from - 1, to)
+      .map((sentence) => sentence.text)
+      .join("");
+    const spec = draftInfoToSpec({ ...draft, template }, accent, durationSec, paragraph, palette, ground);
+    if (!spec) {
+      result.dropped.push(template);
+      continue;
+    }
+    if (spec.timeline && Array.isArray(draft.timeline) && draft.timeline.length > spec.timeline.length) {
+      result.trimmed += draft.timeline.length - spec.timeline.length;
+    }
+    /*
+     * id 带上句区间：同一段里两张卡用同一个模板也不会撞文件名。
+     * 换卡（keepId）：沿用旧 id，但只允许第一张用——同一批里出了第二张就不能再占这个 id 了。
+     */
+    const keep =
+      options.keepId && !result.cards.some((card) => card.id === options.keepId) ? options.keepId : undefined;
+    let id = keep ?? `info-${paragraph}-${from}-${to}-${template}`;
+    if (!keep) for (let n = 2; taken.has(id); n++) id = `info-${paragraph}-${from}-${to}-${template}-${n}`;
+    taken.add(id);
+    ranges.push({ from, to });
+    result.cards.push({ ...spec, id, fromSentence: from - 1, toSentence: to - 1 });
+  }
+  return result;
+}
+
+/** 一段的台词分句文本：以配音清单（与合成阶段同源）为准，没有就退回剧本分句 */
+function paragraphSentences(
+  ctx: TaskContext,
+  para: { dialogues: { contents?: string[]; content?: string }[] },
+  paragraph: number,
+): string[] {
+  let sentences: string[] = [];
+  try {
+    const audio = JSON.parse(fs.readFileSync(path.join(ctx.workspace, "_durations.json"), "utf-8")) as AudioManifest;
+    sentences = (audio.paragraphs.find((entry) => entry.index === paragraph)?.dialogues ?? []).flatMap((entry) =>
+      entry.files.map((file) => file.text),
+    );
+  } catch {
+    // 还没有配音清单：退回剧本里的分句
+  }
+  if (sentences.length === 0) {
+    sentences = para.dialogues.flatMap((dialogue) =>
+      Array.isArray(dialogue.contents)
+        ? dialogue.contents
+        : typeof dialogue.content === "string"
+          ? [dialogue.content]
+          : [],
+    );
+  }
+  return sentences.map((text) => text.trim()).filter(Boolean);
+}
+
+/**
+ * 为单段生成信息卡（0–3 张）：只读这一段，由素材页手动触发或自动配卡调用。
+ *
+ * 模型按句区间给每张卡选一段连续台词（至少 2 句），同一段可以先后换多张卡、中间留空档。
+ * 返回空数组表示这段不适合做卡 / 模型没给出可用字段。
+ */
 export async function generateInfoCardForParagraph(
   ctx: TaskContext,
   paragraph: number,
   total: number,
   durationSec: number,
   accent: string,
-  /** 指定模板时跳过模型判断，直接按该模板生成 */
+  /** 指定模板时跳过模型判断，直接按该模板生成（只出一张） */
   forceTemplate?: string,
   /** 一键配置时已用过的主题，传给后面的段避免重复主角 */
   usedTopics?: string[],
   /** 已上屏的标题，重复时把后一张的标题摘掉 */
   usedTitles?: string[],
-): Promise<CardSpec | null> {
+  /** 换单张卡 / 再加一张时的约束 */
+  options: InfoCardGenOptions = {},
+): Promise<CardSpec[]> {
   // 从工作区读剧本：TaskContext 不带 state，这条路径由素材页按需调用
   let para: { description?: string; dialogues: { contents?: string[]; content?: string }[] } | undefined;
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(ctx.workspace, "_transcript.json"), "utf-8")) as Transcript;
     para = raw.paragraphs[paragraph - 1];
   } catch {
-    return null;
+    return [];
   }
-  if (!para) return null;
+  if (!para) return [];
 
-  const body = para.dialogues.map(dialogueText).filter(Boolean).join(" ");
+  const sentences = paragraphSentences(ctx, para, paragraph);
+  if (sentences.length === 0) return [];
+  const body = sentences.join(" ");
   const cfg = loadConfig();
 
   // 指定模板时把它固定下来，其余交给模型判断
   const fixed = forceTemplate && isTemplateFor("info", forceTemplate) ? forceTemplate : undefined;
-  const spec = await askInfoCard(
+  const specs = await askInfoCards(
     ctx,
     paragraph,
     para.description ?? "",
     body,
+    sentences,
     fixed,
     accent,
     durationSec,
     cardAccentPalette(cfg),
     usedTopics,
+    {
+      within: options.within,
+      forbidden: options.forbidden,
+      maxCards: options.maxCards,
+      existingIds: options.existingIds,
+      keepId: options.keepId,
+    },
   );
 
-  if (!spec) {
+  if (specs.length === 0) {
     ctx.log(logText("notFitCard", { n: paragraph }), "warn");
-    return null;
+    return [];
   }
 
   /*
-   * 一键配置时，同一主题已经出现在别的段落就别再出一张 —— 两张同名卡比没有更难看。
+   * 一键配置时，同一主题已经出现在别的段落（或本段已出的卡）就别再出一张 —— 两张同名卡比没有更难看。
    *
    * topic 为空表示这张卡自己说不出主题（模型只给了 stat 字段）。
    * 空串不能参与去重：`includes("")` 恒为真，一张没有标题的卡会把后面全挡掉。
    * 说不清主题的卡按「不重复」处理，宁可多出一张，也不整片断卡。
    */
-  const topic = cardTopicKey(spec);
-  if (topic && usedTopics && usedTopics.length > 0 && usedTopics.includes(topic)) {
-    ctx.log(logText("titleUsed", { n: paragraph, title: topic }), "warn");
-    return null;
+  const topics = [...(usedTopics ?? [])];
+  const titles = [...(usedTitles ?? [])];
+  const out: CardSpec[] = [];
+  for (const spec of specs) {
+    const topic = cardTopicKey(spec);
+    if (topic && topics.includes(topic)) {
+      ctx.log(logText("titleUsed", { n: paragraph, title: topic }), "warn");
+      continue;
+    }
+
+    // 先按上屏尺寸规整，再用规整后的标题去重：截断后的标题才是观众看到的
+    const normalized = normalizeSpec(spec, cfg, ctx.options.width, ctx.options.height, ctx.options.fps);
+    // 模型把「增长 62.4%」写成翻番时按原文降级，卡面标题才不和旁白打架
+    const softened = softenGrowthClaim(normalized.title, body);
+    if (softened !== normalized.title) {
+      normalized.title = softened;
+      normalized.fingerprint = cardFingerprint(normalized, ctx.options.width, ctx.options.height, ctx.options.fps);
+    }
+    const titleKey = cardTitleKey(normalized);
+    if (titleKey && titles.includes(titleKey)) {
+      ctx.log(logText("titleRepeated", { n: paragraph, title: normalized.title ?? "" }), "warn");
+      normalized.title = "";
+      normalized.fingerprint = cardFingerprint(normalized, ctx.options.width, ctx.options.height, ctx.options.fps);
+    }
+    if (topic) topics.push(topic);
+    if (titleKey) titles.push(titleKey);
+    out.push(normalized);
   }
 
-  // 先按上屏尺寸规整，再用规整后的标题去重：截断后的标题才是观众看到的
-  const normalized = normalizeSpec(spec, cfg, ctx.options.width, ctx.options.height, ctx.options.fps);
-  // 模型把「增长 62.4%」写成翻番时按原文降级，卡面标题才不和旁白打架
-  const softened = softenGrowthClaim(normalized.title, body);
-  if (softened !== normalized.title) {
-    normalized.title = softened;
-    normalized.fingerprint = cardFingerprint(normalized, ctx.options.width, ctx.options.height, ctx.options.fps);
-  }
-  const titleKey = cardTitleKey(normalized);
-  if (titleKey && usedTitles?.includes(titleKey)) {
-    ctx.log(logText("titleRepeated", { n: paragraph, title: normalized.title ?? "" }), "warn");
-    normalized.title = "";
-    normalized.fingerprint = cardFingerprint(normalized, ctx.options.width, ctx.options.height, ctx.options.fps);
-  }
-
-  return normalized;
+  return out;
 }
 
-/** 让模型为一段内容挑卡并填字段，失败返回 null */
-async function askInfoCard(
+/** 让模型为一段内容挑 0–3 张卡并填字段；模型没给可用内容时返回空数组 */
+async function askInfoCards(
   ctx: TaskContext,
   paragraph: number,
   description: string,
   body: string,
+  /** 本段的台词分句（与合成阶段同源，顺序一致），模型按 1 起的句号引用 */
+  sentences: string[],
   fixedTemplate: string | undefined,
   accent: string,
   durationSec: number,
   palette: string[],
-  /** 别的段落已经用过的主题，提示模型避开 */
-  usedTopics?: string[],
-): Promise<CardSpec | null> {
+  /** 已经用过的主题（别的段落、或本段已有的卡），提示模型避开 */
+  usedTopics: string[] | undefined,
+  options: InfoCardGenOptions,
+): Promise<CardSpec[]> {
   const prompts = loadCardPrompts();
+  const within = options.within;
+  const cap = fixedTemplate ? 1 : Math.max(1, Math.min(MAX_INFO_CARDS, options.maxCards ?? MAX_INFO_CARDS));
   const prompt = applyPromptVars(prompts.infoCardUser, {
     CONTENT: description || body,
     BODY: body,
+    SENTENCES: sentences.map((text, i) => `${i + 1}. ${text}`).join("\n"),
+    SENTENCE_COUNT: String(sentences.length),
+    MAX_CARDS: String(cap),
+    SCOPE: within
+      ? `\n这次只换第 ${within.from + 1}–${within.to + 1} 句上的那一张卡：新卡的 from / to 必须落在 ${within.from + 1}~${within.to + 1} 之间（覆盖整段或其中连续几句都行，仍至少 2 句），只出一张（cards 只有 1 个元素）。`
+      : options.forbidden && options.forbidden.length > 0
+        ? `\n注意：这一段已经有信息卡了。第 ${[...new Set(options.forbidden)]
+            .sort((a, b) => a - b)
+            .map((i) => i + 1)
+            .join(
+              "、",
+            )} 句已经被别的卡用掉：新卡的 from / to 不能包含这些句号，只能从剩下的、连续至少两句的台词里挑一段，只出这一张新卡（cards 只有 1 个元素），已有的卡不要重复输出。`
+        : "",
     STAT_MAX_BARS: String(STAT_MAX_BARS),
-    FIXED_TEMPLATE: fixedTemplate ? `本次固定用 ${fixedTemplate}。` : "",
+    FIXED_TEMPLATE: fixedTemplate ? `本次固定用 ${fixedTemplate}：每张卡都用这个模板，只出一张。` : "",
     USED_TOPICS:
       usedTopics && usedTopics.length > 0
-        ? `注意：别的段落已经用过这些主题：${usedTopics.join("、")}。不要再做介绍同一个人/同一对立面的卡，换这一段里别的角度；实在没有别的角度就输出空对象 {}。`
+        ? `注意：这些主题已经用过：${usedTopics.join("、")}。不要再做介绍同一个人/同一对立面的卡，换这一段里别的角度；实在没有别的角度就不出卡（cards 输出空数组）。`
         : "",
   });
 
@@ -2097,23 +2399,58 @@ async function askInfoCard(
     signal: ctx.signal,
   });
   const json = extractJsonObject(text);
-  if (!json) return null;
-
-  const parsed = JSON.parse(json) as DraftInfoCard;
-  if (!parsed || typeof parsed !== "object" || !parsed.template) return null;
-  if (fixedTemplate) parsed.template = fixedTemplate;
-
-  const spec = draftInfoToSpec(parsed, accent, durationSec, paragraph, palette, body);
-
-  if (!spec && isTemplateFor("info", parsed.template)) {
-    ctx.log(logText("infoCardUngrounded", { n: paragraph, what: parsed.template }), "warn");
+  if (!json) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return [];
   }
 
-  if (spec?.timeline && parsed.timeline && parsed.timeline.length > spec.timeline.length) {
-    ctx.log(logText("infoCardTrimmed", { n: paragraph, k: parsed.timeline.length - spec.timeline.length }), "warn");
+  /*
+   * 新格式：{"cards":[{from,to,template,…}]}；也容忍直接给数组。
+   * 旧格式（顶层一张卡、没有 from/to）按「覆盖整段 / 旧卡的句区间」折算成一张，模型偶尔会退回老习惯。
+   */
+  let rawCards: unknown[] = [];
+  if (Array.isArray(parsed)) {
+    rawCards = parsed;
+  } else if (parsed && typeof parsed === "object") {
+    const obj = parsed as { cards?: unknown; template?: unknown };
+    if (Array.isArray(obj.cards)) {
+      rawCards = obj.cards;
+    } else if (typeof obj.template === "string") {
+      rawCards = [
+        {
+          ...obj,
+          from: within ? within.from + 1 : 1,
+          to: within ? within.to + 1 : sentences.length,
+        },
+      ];
+    }
   }
 
-  return spec;
+  const forbidden = new Set<number>(options.forbidden ?? []);
+  if (within) {
+    for (let i = 0; i < sentences.length; i++) if (i < within.from || i > within.to) forbidden.add(i);
+  }
+  const { cards, dropped, trimmed } = validateInfoCardsDraft(
+    rawCards,
+    sentences.map((line) => ({ text: line })),
+    accent,
+    durationSec,
+    paragraph,
+    palette,
+    { fixedTemplate, forbidden, maxCards: cap, existingIds: options.existingIds, keepId: options.keepId },
+  );
+
+  if (dropped.length > 0) {
+    ctx.log(logText("infoCardUngrounded", { n: paragraph, what: dropped.join("、") }), "warn");
+  }
+  if (trimmed > 0) {
+    ctx.log(logText("infoCardTrimmed", { n: paragraph, k: trimmed }), "warn");
+  }
+
+  return cards;
 }
 
 /** 抽一帧素材当底图并转 data URI：bundle 的 publicDir 为 null，读不到本地路径 */
@@ -2194,19 +2531,29 @@ export async function ensureCardLayer(
   total: number,
   durationSec?: number,
   sentences?: BeatSentence[],
+  /** 同一段多张卡时由 planInfoCardWindows 排好的窗口；不传则按旧规则自己算 */
+  window?: InfoCardWindow,
 ): Promise<string | null> {
   const finalSec = durationSec && durationSec > 0 ? durationSec : spec.durationSec;
-  const startSec = cardStartSec(spec, sentences ?? [], finalSec);
+  const startSec = window ? window.startSec : cardStartSec(spec, sentences ?? [], finalSec);
+  // 这张卡最晚要在什么时候收完：单张是段尾，多张的非末卡是下一张上屏前
+  const limitSec = window ? window.limitSec : finalSec;
+  const mustExit = Boolean(window) && window!.limitSec < finalSec;
   /*
    * StatCard 的图层内部时间是段内绝对时间：板子自己按 startSec 延后，
    * BeatList 也按绝对秒数触发。这里再减 startSec 会让要点在板子出现前
    * 就播完。其他卡片是「整层从 startSec 开始」，要改成相对时间。
    */
   const statCard = spec.compositionId.startsWith("StatCard");
-  const beats = resolveBeats(spec.beats, sentences ?? [], finalSec)?.map((beat) => ({
-    ...beat,
-    at: statCard ? Math.max(beat.at, startSec) : Math.max(0, beat.at - startSec),
-  }));
+  /*
+   * StatCard：图层内部时间是段内绝对时间，BeatList 按绝对秒数触发。
+   * 早于上屏很久的要点已经在旁白里讲完，不再随板子「补课」，直接丢掉（见 clampStatBeats）。
+   * 其他卡片从段首上屏，把秒数换算成相对 startSec 即可。
+   */
+  const resolvedBeats = resolveBeats(spec.beats, sentences ?? [], finalSec);
+  const beats = statCard
+    ? clampStatBeats(resolvedBeats, startSec)
+    : resolvedBeats?.map((beat) => ({ ...beat, at: Math.max(0, beat.at - startSec) }));
   const rawCompareAt = compareTimes(spec.compare, sentences ?? [], finalSec);
   const compareAt = rawCompareAt
     ? { left: Math.max(0, rawCompareAt.left - startSec), right: Math.max(0, rawCompareAt.right - startSec) }
@@ -2231,14 +2578,24 @@ export async function ensureCardLayer(
       lastTimes.push(finalSec * 0.45);
     }
   }
-  const exitSec =
+  const naturalExit =
     spec.kind === "info"
       ? infoCardExitSec({
           startSec,
-          durationSec: finalSec,
+          durationSec: limitSec,
           ...(lastTimes.length > 0 ? { lastContentSec: Math.max(...lastTimes) } : {}),
         })
       : undefined;
+  /*
+   * 非末卡必须在前一张退场、下一张上屏之前收完（窗口已保证 limitSec - startSec ≥ 1.2 秒）：
+   * 分时内容自然收场早于上限就用自然时刻，否则（内容拖到上限、或静态展示 7 秒撑出窗口）
+   * 就在上限强制收。末卡沿用旧规则：undefined = 留到段尾。
+   */
+  const exitSec = mustExit
+    ? naturalExit !== undefined && naturalExit <= limitSec
+      ? naturalExit
+      : roundTwo(limitSec)
+    : naturalExit;
 
   /*
    * 时长进指纹：换段落时长就要重渲图层。
@@ -2250,13 +2607,15 @@ export async function ensureCardLayer(
    *   v5 把 CompareCard 延到左栏主角第一次被提到再上屏；
    *   v6 TimelineCard 节点按 quote 点亮，句内按字符位置插值；
    *   v7 要点未到时间不再占位，数据卡等板子不再留一大块空窗；
-   *   v8 信息层按最后一条内容退场淡出，不再整段常驻。
+   *   v8 信息层按最后一条内容退场淡出，不再整段常驻；
+   *   v9 数据卡不再把上屏前早已讲过的要点夹到上屏时刻「补课」；退场改为分两段（板子先淡、压暗罩后揭）。
+   *   v10 同一段可按台词换多张信息卡：每张按自己的窗口上屏、到上限强制收场，后一张接着上。
    * 不升版本就会一直命中那批旧图层。
    */
   const layerSpec: CardSpec = {
     ...spec,
     durationSec: finalSec,
-    fingerprint: `${spec.fingerprint ?? "raw"}-Lv8-${Math.round(finalSec * 10)}${timingSuffix(beats, compareAt, timelineAt)}-s${Math.round(startSec * 10)}-x${exitSec ? Math.round(exitSec * 10) : 0}`,
+    fingerprint: `${spec.fingerprint ?? "raw"}-Lv10-${Math.round(finalSec * 10)}${timingSuffix(beats, compareAt, timelineAt)}-s${Math.round(startSec * 10)}-x${exitSec ? Math.round(exitSec * 10) : 0}`,
   };
   const dir = path.join(ctx.workspace, "cards");
   const file = path.join(dir, `${layerSpec.id}-${layerSpec.fingerprint}.webm`);

@@ -3148,3 +3148,183 @@ body.prompt-window #root {
   color: var(--aisv-bad);
   background: var(--aisv-bad-soft);
 }
+
+/* 全 Remotion 段落分镜：通栏一行，逐场景编辑标题 / 眉题 / 强调词 */
+.timeline-tile.is-sceneplan {
+  grid-column: 1 / -1;
+  height: auto;
+  background: var(--aisv-bg-layer-2);
+  box-shadow:
+    var(--aisv-elevation-panel),
+    inset 3px 0 0 var(--aisv-accent);
+}
+
+.sceneplan-head {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px 8px;
+}
+
+.sceneplan-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sceneplan-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 14px 12px;
+}
+
+.scene-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 14px;
+  padding: 8px 10px;
+  border-radius: var(--aisv-radius-sm, 8px);
+  background: var(--aisv-bg-layer-1);
+}
+
+.scene-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 190px;
+  padding-bottom: 3px;
+}
+
+.scene-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid var(--aisv-accent);
+  color: var(--aisv-accent);
+  font-size: var(--aisv-font-size-xs, 12px);
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.scene-range {
+  color: var(--aisv-text-secondary, rgba(245, 247, 255, 0.62));
+  font-size: var(--aisv-font-size-xs, 12px);
+  white-space: nowrap;
+}
+
+.scene-row-fields {
+  display: flex;
+  flex: 1;
+  min-width: 240px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+
+.scene-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1 1 160px;
+  min-width: 120px;
+}
+
+.scene-field > span {
+  color: var(--aisv-text-secondary, rgba(245, 247, 255, 0.62));
+  font-size: var(--aisv-font-size-xs, 12px);
+}
+
+.scene-field .text-input {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  font-size: var(--aisv-font-size-sm, 13px);
+}
+
+/* 扩展后的分镜编辑器：每场独立卡片，头部放结构与模板操作，下方台词回显 + 字段网格 */
+.scene-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.scene-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.scene-row-head .scene-row-meta {
+  min-width: 0;
+  padding-bottom: 0;
+  flex-wrap: wrap;
+}
+
+.scene-row-ops {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.scene-row-ops .secondary {
+  padding: 4px 8px;
+  font-size: var(--aisv-font-size-xs, 12px);
+}
+
+.scene-op-select {
+  max-width: 190px;
+  padding: 4px 6px;
+  border-radius: var(--aisv-radius-sm, 6px);
+  border: 1px solid var(--aisv-border-subtle, rgba(255, 255, 255, 0.14));
+  background: var(--aisv-bg-layer-2);
+  color: var(--aisv-text-primary, #f5f7ff);
+  font: inherit;
+  font-size: var(--aisv-font-size-xs, 12px);
+}
+
+.scene-sentences {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 8px;
+  border-left: 2px solid var(--aisv-accent);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--aisv-text-secondary, rgba(245, 247, 255, 0.62));
+  font-size: var(--aisv-font-size-xs, 12px);
+  line-height: 1.45;
+}
+
+.scene-sentence {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.scene-sentence b {
+  margin-right: 6px;
+  color: var(--aisv-text-primary, #f5f7ff);
+  font-weight: 600;
+  opacity: 0.72;
+}
+
+.scene-fields-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px 10px;
+}
+
+.scene-fields-grid .scene-field {
+  flex: none;
+  min-width: 0;
+}

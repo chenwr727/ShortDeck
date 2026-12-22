@@ -39,6 +39,38 @@ export const LOG_TEXT = {
   },
   resolution: { zh: "成片分辨率：{w}×{h}", en: "Output resolution: {w}×{h}" },
   materialStart: { zh: "开始按台词匹配素材…", en: "Matching footage to the lines…" },
+  visualRemotionSkipMaterial: {
+    zh: "画面模式：全 Remotion 场景，跳过素材检索与下载",
+    en: "Visual mode: full Remotion scenes — skipping footage search and downloads",
+  },
+  scenePlan: {
+    zh: "第 {n} 段分镜：{count} 个场景（{kinds}）",
+    en: "Section {n} storyboard: {count} scenes ({kinds})",
+  },
+  scenePlanSummary: {
+    zh: "已为 {n} 段生成 Remotion 分镜{failed}",
+    en: "Generated Remotion storyboards for {n} sections{failed}",
+  },
+  scenePlanNone: {
+    zh: "没有段落生成 Remotion 分镜，合成时改用单张信息卡或兜底画面",
+    en: "No Remotion storyboards were generated; sections fall back to a single info card or default scene",
+  },
+  scenePlanFailed: {
+    zh: "第 {n} 段分镜生成失败，退回单张信息卡：{reason}",
+    en: "Storyboard failed for section {n}; falling back to a single info card: {reason}",
+  },
+  sceneRenderFailed: {
+    zh: "第 {n} 段分镜视频渲染失败：{reason}",
+    en: "Failed to render storyboard video for section {n}: {reason}",
+  },
+  sceneVideoUsed: {
+    zh: "第 {n} 段用 Remotion 分镜场景铺满（{count} 个镜头）",
+    en: "Section {n} filled with {count} Remotion storyboard scenes",
+  },
+  sceneVideoMissing: {
+    zh: "第 {n} 段分镜渲染失败，改用兜底画面",
+    en: "Storyboard render failed for section {n}; using the fallback scene",
+  },
   materialReady: { zh: "素材已就绪：{n} 段", en: "Footage ready: {n} sections" },
   materialMatched: {
     zh: "素材已匹配，确认后开始合成视频",
@@ -103,14 +135,6 @@ export const LOG_TEXT = {
     en: "Info cards added to {n} sections{failed}",
   },
   infoCardNone: { zh: "本次没有段落配信息卡", en: "No info cards this time" },
-  infoCardTooShort: {
-    zh: "第 {n} 段只有 {sec} 秒（不足 {min} 秒），跳过信息卡",
-    en: "Section {n} is only {sec}s (under {min}s); skipping the info card",
-  },
-  infoCardLimit: {
-    zh: "自动信息卡已达上限（{max} 张），后续段落不再自动配卡",
-    en: "Auto info cards reached the limit ({max}); later sections skip auto cards",
-  },
   subtitleResize: {
     zh: "字幕字号变了，分段片段会重新渲染",
     en: "Subtitle size changed, so segments will be re-rendered",

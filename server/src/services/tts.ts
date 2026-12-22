@@ -9,7 +9,7 @@ export interface TtsRequest {
   text: string;
   voice: string;
   signal: AbortSignal;
-  /** 引擎支持词边界时回调（Edge TTS）；不支持或没读到时不调用 */
+  /** 引擎拿到词/字级时间戳时回调（Edge / CosyVoice / 豆包）；不支持、音色/模型不返回或没读到时不调用 */
   onWords?: (words: AudioWordTiming[]) => void;
 }
 

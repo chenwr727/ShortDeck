@@ -1,4 +1,4 @@
-import { AbsoluteFill, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, useVideoConfig } from "remotion";
 import { wrapTitle } from "./text";
 
 export type ChapterCardProps = {
@@ -23,8 +23,7 @@ export const ChapterCard: React.FC<ChapterCardProps> = ({
   label = "PART",
   accent = "#ff5a3c",
 }) => {
-  const frame = useCurrentFrame();
-  const { width, height, durationInFrames } = useVideoConfig();
+  const { width, height } = useVideoConfig();
 
   const number = String(index).padStart(2, "0");
   const titleSize = Math.round(width * 0.056);
@@ -34,9 +33,8 @@ export const ChapterCard: React.FC<ChapterCardProps> = ({
   /*
    * 章节卡本身已经由 fadeblack 转场带入场，卡内不再做逐个元素的入场动画：
    * 1.5 秒的短卡再叠 0.5 秒淡入淡出，标题要 1.3 秒才完全出现，
-   * 观众基本读不到。首帧就上全，短卡才成立。
+   * 观众基本读不到。首帧就上全，短卡才成立；整卡保持静止不推近。
    */
-  const scale = interpolate(frame, [0, durationInFrames], [1, 1.03], { extrapolateRight: "clamp" });
 
   return (
     <AbsoluteFill style={{ backgroundColor: "#080b12", fontFamily: FONT }}>
@@ -83,7 +81,6 @@ export const ChapterCard: React.FC<ChapterCardProps> = ({
           alignItems: "flex-start",
           justifyContent: "center",
           padding: `0 ${Math.round(width * 0.1)}px`,
-          transform: `scale(${scale})`,
         }}
       >
         <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", width: "100%" }}>

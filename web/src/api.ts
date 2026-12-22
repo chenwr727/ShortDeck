@@ -260,16 +260,18 @@ export function materialPreviewUrl(paragraph: number, version?: string): string 
 }
 
 /**
- * 把某段画面换成信息卡。
+ * 给某段配信息卡，返回最新任务状态。
  * template 留空由模型判断该段适合哪种卡；指定时按该模板生成。
+ * 不传 id：没有卡时由模型出 0–3 张，已有卡时再加一张（只从还没被覆盖的句子里挑）；
+ * 传 id：换掉那一张，沿用它的句区间。
  */
-export async function applyInfoCard(paragraph: number, template?: string): Promise<TaskState> {
-  const data = await request<{ card: CardSpec; state: TaskState }>(
+export async function applyInfoCard(paragraph: number, template?: string, id?: string): Promise<TaskState> {
+  const data = await request<{ card: CardSpec; cards: CardSpec[]; state: TaskState }>(
     "/task/material/info-card",
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ paragraph, template }),
+      body: JSON.stringify({ paragraph, template, ...(id ? { id } : {}) }),
     },
     "error.infoCard",
     LONG_TIMEOUT,
@@ -277,14 +279,81 @@ export async function applyInfoCard(paragraph: number, template?: string): Promi
   return data.state;
 }
 
-/** 撤掉信息卡，回到实拍素材 */
-export async function clearInfoCard(paragraph: number): Promise<TaskState> {
+/** 全 Remotion 模式：重新生成某一段的段落分镜；传 sceneIndex 时只重生成单个场景 */
+export async function regenerateScenePlan(
+  paragraph: number,
+  options: { sceneIndex?: number; template?: string } = {},
+): Promise<TaskState> {
+  const data = await request<{ plan: unknown; state: TaskState }>(
+    "/task/material/scene-plan/regenerate",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paragraph, ...options }),
+    },
+    "error.infoCard",
+    LONG_TIMEOUT,
+  );
+  return data.state;
+}
+
+export interface SceneEditPayload {
+  index: number;
+  title?: string;
+  subtitle?: string;
+  emphasis?: string;
+  role?: string;
+  line?: string;
+  stat?: { value?: string; caption?: string; note?: string };
+  compare?: {
+    left?: { name?: string; stance?: string; note?: string };
+    right?: { name?: string; stance?: string; note?: string };
+  };
+  timeline?: { time?: string; text?: string }[];
+  beats?: { text?: string }[];
+}
+
+/** 全 Remotion 模式：保存某一段分镜的手动文案修改 */
+export async function saveScenePlan(paragraph: number, scenes: SceneEditPayload[]): Promise<TaskState> {
+  const data = await request<{ plan: unknown; state: TaskState }>(
+    "/task/material/scene-plan",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paragraph, scenes }),
+    },
+    "error.infoCard",
+  );
+  return data.state;
+}
+
+export type SceneStructurePayload =
+  | { action: "split"; index: number; atSentence: number }
+  | { action: "merge"; index: number }
+  | { action: "delete"; index: number };
+
+/** 全 Remotion 模式：拆分 / 合并 / 删除场景 */
+export async function saveSceneStructure(paragraph: number, op: SceneStructurePayload): Promise<TaskState> {
+  const data = await request<{ plan: unknown; state: TaskState }>(
+    "/task/material/scene-plan/structure",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paragraph, ...op }),
+    },
+    "error.infoCard",
+  );
+  return data.state;
+}
+
+/** 撤掉信息卡回到实拍素材：不传 id 整段撤掉，传 id 只删那一张，同段其他卡保留 */
+export async function clearInfoCard(paragraph: number, id?: string): Promise<TaskState> {
   const data = await request<{ state: TaskState }>(
     "/task/material/info-card/clear",
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ paragraph }),
+      body: JSON.stringify({ paragraph, ...(id ? { id } : {}) }),
     },
     "error.infoCardClear",
   );

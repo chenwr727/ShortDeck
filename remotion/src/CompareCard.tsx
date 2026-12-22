@@ -3,7 +3,7 @@ import {
   CardBackdrop,
   OverlayPlate,
   PLATE_LATEST,
-  exitOpacity,
+  exitFades,
   plateStartFrame,
   riseIn,
   snapPx,
@@ -52,6 +52,8 @@ export type CompareCardProps = {
   exitSec?: number;
   /** 只输出透明的信息层，不含背景，给 ffmpeg overlay 用 */
   transparent?: boolean;
+  /** 不画自带背景，交给 ParagraphScene 统一铺 StageBackdrop */
+  bare?: boolean;
   width: number;
   height: number;
   fps: number;
@@ -99,9 +101,9 @@ const Column: React.FC<{
         flexDirection: "column",
         alignItems: align === "left" ? "flex-start" : "flex-end",
         textAlign: align,
-        // 左右两栏各从自己一侧滑入，强化「一边 vs 另一边」的对照感
+        // 左右两栏各从自己一侧轻微滑入，强化「一边 vs 另一边」的对照感；全屏场景滑动幅度收小
         opacity: appear,
-        transform: `translate(${snapPx((1 - appear) * (align === "left" ? -44 : 44))}px, ${snapPx((1 - appear) * 14)}px)`,
+        transform: `translate(${snapPx((1 - appear) * (overlay ? 44 : 18) * (align === "left" ? -1 : 1))}px, ${snapPx((1 - appear) * (overlay ? 14 : 6))}px)`,
       }}
     >
       <div style={{ color, fontSize: nameSize, fontWeight: 600, letterSpacing: "0.04em", whiteSpace: "nowrap" }}>
@@ -191,6 +193,7 @@ export const CompareCard: React.FC<CompareCardProps> = ({
   startSec = 0,
   transparent = false,
   exitSec,
+  bare = false,
 }) => {
   const rawFrame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -244,6 +247,8 @@ export const CompareCard: React.FC<CompareCardProps> = ({
   const rightIn = springIn(frame, fps, rightDelay);
   const divider = springIn(frame, fps, Math.max(leftDelay, rightDelay), "linear");
   const plateIn = springIn(frame, fps, startFrame, "float");
+  // 离场按段内原始帧算：frame 已扣过 startAt；文字 / 板子先淡，压暗罩后揭
+  const fade = exitFades(rawFrame, fps, exitSec);
 
   const body = (
     <>
@@ -358,9 +363,7 @@ export const CompareCard: React.FC<CompareCardProps> = ({
     <AbsoluteFill
       style={{
         fontFamily: FONT,
-        backgroundColor: transparent ? "transparent" : undefined,
-        // 退场按段内原始帧算：frame 已扣过 startAt，直接用会晚/早一个偏移
-        opacity: overlay ? exitOpacity(rawFrame, fps, exitSec) : 1,
+        backgroundColor: transparent || bare ? "transparent" : undefined,
       }}
     >
       {overlay ? (
@@ -375,13 +378,13 @@ export const CompareCard: React.FC<CompareCardProps> = ({
               }}
             />
           ) : null}
-          <OverlayPlate accent={accent} progress={plateIn} width={width} height={height} label={label}>
+          <OverlayPlate accent={accent} progress={plateIn} exit={fade} width={width} height={height} label={label}>
             {body}
           </OverlayPlate>
         </>
       ) : (
         <>
-          <CardBackdrop accent={accent} origin="50% 30%" />
+          {bare ? null : <CardBackdrop accent={accent} origin="50% 30%" watermark={title} />}
           <AbsoluteFill
             style={{
               display: "flex",

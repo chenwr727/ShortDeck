@@ -205,6 +205,34 @@ export const ERRORS = {
     zh: "生成信息卡失败：{reason}",
     en: "Failed to generate the info card: {reason}",
   },
+  infoCardsFull: {
+    zh: "这一段最多配 3 张信息卡，删掉一张再加",
+    en: "Up to 3 info cards per section. Remove one before adding another.",
+  },
+  noFreeSentences: {
+    zh: "剩下的台词不够再配一张卡了，至少要有连续两句没被用过的台词",
+    en: "Not enough uncovered lines are left for another card; at least two consecutive lines are needed.",
+  },
+  scenePlanFailed: {
+    zh: "生成段落分镜失败：{reason}",
+    en: "Failed to generate the storyboard: {reason}",
+  },
+  scenePlanEmpty: {
+    zh: "这一段没有生成可用的分镜，请重试",
+    en: "No usable storyboard scenes were generated for this section; try again",
+  },
+  scenePlanSceneMissing: {
+    zh: "找不到要编辑的那个分镜场景",
+    en: "That storyboard scene doesn't exist",
+  },
+  sceneTemplateInvalid: {
+    zh: "不支持的分镜模板：{template}",
+    en: "Unsupported storyboard template: {template}",
+  },
+  sceneStructureInvalid: {
+    zh: "无法执行这个分镜结构调整（场景或句子范围不合法）",
+    en: "This storyboard structure change isn't valid (bad scene or sentence range)",
+  },
   badAccent: { zh: "配色不在允许的色板里", en: "This color isn't in the allowed palette" },
   durationRange: {
     zh: "{label}时长要在 0–15 秒之间",

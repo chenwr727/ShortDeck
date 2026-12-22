@@ -8,13 +8,14 @@ import {
   num,
   numberOrZero,
   SUBTITLE_WIDTH_RATIO,
+  subtitleMotion,
   TITLE_SIZE_RATIO,
   type AppConfig,
 } from "../config.js";
 import { ensureDir } from "../paths.js";
 import { seedFrom, shuffledIndex } from "./variation.js";
 import { prepareBgm } from "../services/bgm.js";
-import { runFfmpeg } from "../services/ffmpeg.js";
+import { FINAL_COLOR_RULE, runFfmpeg, TV_BT709_FILTER, TV_BT709_TAGS } from "../services/ffmpeg.js";
 import { ensurePoster } from "../services/poster.js";
 import { ensureSfx } from "../services/sfx.js";
 import {
@@ -35,15 +36,18 @@ import {
   introDurationFor,
   introSubtitle,
   normalizeCard,
+  planInfoCardWindows,
   softenGrowthClaim,
   transcriptText,
 } from "./cards.js";
+import { ensureParagraphSceneVideo, SCENE_RENDER_VERSION } from "./scenes.js";
 import { transcriptFingerprint } from "./tts.js";
 import { probeVideo } from "../services/probe.js";
 import {
   buildAss,
   buildCueMarks,
   charsPerLine,
+  fitCueHighlights,
   layoutCueText,
   splitLongCue,
   type SubtitleCue,
@@ -68,9 +72,11 @@ const SUBTITLE_FONT = "Microsoft YaHei";
  * 配合卡片板底 0.62H，双行字幕顶边 0.66H，与角标仍有 24px 间隔。
  */
 const SUBTITLE_POSITION_RATIO = 0.75;
-const SUBTITLE_STROKE_RATIO = 1 / 24;
+const SUBTITLE_STROKE_RATIO = 1 / 32;
 const TITLE_STROKE_RATIO = 1 / 20;
 const MIN_STROKE = 1;
+/** 阴影相对描边的比例：64px 字号下描边 2px、阴影 1.5px */
+const SUBTITLE_SHADOW_RATIO = 0.75;
 /** AABBGGRR */
 const SHADOW_COLOUR = "&H80000000";
 const BGM_VOLUME = 0.1;
@@ -289,7 +295,7 @@ interface Sentence {
   start: number;
   /** TTS 这一句的时长；信息卡按 quote 做句内插值用 */
   duration: number;
-  /** Edge TTS 词边界：字幕切分与卡片上屏时刻优先按真实词时间定位 */
+  /** TTS 词级时间戳：字幕切分与卡片上屏时刻优先按真实词时间定位 */
   words?: AudioWordTiming[];
 }
 
@@ -524,14 +530,17 @@ async function renderFallbackCard(
   plan: ParagraphPlan,
   clipsDir: string,
   fps: number,
+  accent: string,
 ): Promise<string> {
   const quoteText = pickQuoteText(plan);
-  const quoteFile = path.join(clipsDir, `${plan.index}.quote.mp4`);
+  // v2 换用 StageBackdrop 背景；换文件名让旧工作区的缓存静帧/片段作废
+  const quoteFile = path.join(clipsDir, `${plan.index}.quote-v2.mp4`);
 
   if (fs.existsSync(quoteFile) && fs.statSync(quoteFile).size > 0) return quoteFile;
 
   const ok = await renderQuote({
     quote: quoteText,
+    accent,
     width: ctx.options.width,
     height: ctx.options.height,
     fps,
@@ -569,7 +578,7 @@ function assOptions(width: number, height: number, fontSize: number) {
     marginR: sideMargin,
     subtitleOutline: stroke,
     titleOutline: titleStroke,
-    subtitleShadow: Math.round(stroke * 0.66 * 10) / 10,
+    subtitleShadow: Math.round(stroke * SUBTITLE_SHADOW_RATIO * 10) / 10,
     titleShadow: Math.round(titleStroke * 0.66 * 10) / 10,
     shadowColour: SHADOW_COLOUR,
     maxChars: charsPerLine(subtitleWidth, subtitleSize),
@@ -619,8 +628,11 @@ async function renderParagraph(
   onProgress: (ratio: number) => void,
   /** 整段就是一张信息卡（没有素材）：它已是最终画面，不该再被运镜推拉 */
   isCard = false,
-  /** 透明信息层（VP9 alpha）：叠在素材上，素材的运镜保持不变 */
-  overlayLayer?: string,
+  /**
+   * 透明信息层（VP9 alpha）：按上屏顺序叠在素材上，素材的运镜保持不变。
+   * 同一段可以有多层（按台词换多张信息卡）；每层自带不可见的窗口外帧，直接链式 overlay 即可。
+   */
+  overlayLayers: string[] = [],
   /** 外观种子：决定运镜方向，不同视频洗牌结果不同 */
   seed = 0,
 ): Promise<string> {
@@ -637,8 +649,8 @@ async function renderParagraph(
   const signature = clipSignature(plan, materialPaths, width, height, fps, lookKey(effective, seed));
   // 叠了信息层的片段，签名还要带上图层：换了卡片内容必须重渲
   // liftv2：带 lift 的初版因返回值被丢弃实际没提亮，旧缓存要作废重渲一次
-  const fullSignature = overlayLayer
-    ? `${signature}|layer:${path.basename(overlayLayer)}|liftv2:${DARK_CLIP_LIFT}`
+  const fullSignature = overlayLayers.length
+    ? `${signature}|layer:${overlayLayers.map((layer) => path.basename(layer)).join("+")}|liftv2:${DARK_CLIP_LIFT}`
     : signature;
 
   if (fs.existsSync(clipFile) && fs.statSync(clipFile).size > 0) {
@@ -666,7 +678,7 @@ async function renderParagraph(
     args.push("-i", path.join(ctx.workspace, sentence.file));
   }
   // 信息层放最后：透明层必须显式用 libvpx-vp9 解码，否则 alpha 平面丢失
-  if (overlayLayer) args.push("-c:v", "libvpx-vp9", "-i", overlayLayer);
+  for (const layer of overlayLayers) args.push("-c:v", "libvpx-vp9", "-i", layer);
 
   // 运镜需要推近余量：先放大到 1.15 倍再缩回目标尺寸，避免推近时露出边缘
   const scaledWidth = effective.motion > 0 ? Math.round((width * MOTION_PAD) / 2) * 2 : width;
@@ -678,7 +690,7 @@ async function renderParagraph(
     "setsar=1",
     `fps=${fps}`,
   ];
-  if (overlayLayer) baseChain = liftDark(baseChain, DARK_CLIP_LIFT);
+  if (overlayLayers.length) baseChain = liftDark(baseChain, DARK_CLIP_LIFT);
 
   // 运镜与调色作用于整段（拼接之后），保证跨镜头连续
   const postChain: string[] = [];
@@ -711,11 +723,16 @@ async function renderParagraph(
    * 索引 = 素材数 + 句子数：overlay 放在所有输入的最后。
    */
   let videoOut = "v";
-  if (overlayLayer) {
+  if (overlayLayers.length) {
     const overlayIndex = shots.length + plan.sentences.length;
-    filters.push(`[${overlayIndex}:v]format=yuva420p[olraw]`);
-    filters.push(`[v][olraw]overlay=0:0:format=auto[vol]`);
-    videoOut = "vol";
+    let prev = "v";
+    overlayLayers.forEach((_, k) => {
+      const out = `vol${k}`;
+      filters.push(`[${overlayIndex + k}:v]format=yuva420p[olraw${k}]`);
+      filters.push(`[${prev}][olraw${k}]overlay=0:0:format=auto[${out}]`);
+      prev = out;
+    });
+    videoOut = prev;
   }
 
   const audioLabels: string[] = [];
@@ -951,6 +968,10 @@ async function mergeWithTransitions(options: MergeOptions): Promise<void> {
     videoLabel = "vout";
   }
 
+  // 最后一步统一色彩：把混在一起的 pc / tv 输入真正转成 tv 范围的 yuv420p，标签在 encode 里显式写
+  filters.push(`[${videoLabel}]${TV_BT709_FILTER}[vcolor]`);
+  videoLabel = "vcolor";
+
   const mixLabels: string[] = audioLabel ? [audioLabel] : [];
 
   if (bgm) {
@@ -1042,6 +1063,10 @@ async function mergeByConcat(options: MergeOptions): Promise<void> {
     filters.push(`[${videoLabel}]${fadeOutChain.join(",")}[vout]`);
     videoLabel = "vout";
   }
+
+  // 最后一步统一色彩，与有转场的路径一致
+  filters.push(`[${videoLabel}]${TV_BT709_FILTER}[vcolor]`);
+  videoLabel = "vcolor";
 
   // 无转场时只在片头加一个落点音效
   const audioMix: string[] = ["0:a"];
@@ -1146,7 +1171,8 @@ export function composeFingerprint(
       item.videoPath ?? "",
       item.fallback ? "fallback" : "real",
       (item.shots ?? []).map((shot) => shot.videoPath ?? "").join(","),
-      infoCardKey(item.infoCard),
+      (item.infoCards ?? []).map((card) => infoCardKey(card)).join("|"),
+      item.scenePlan ? JSON.stringify(item.scenePlan) : "",
     ]),
     // 版式：卡片清单和每张卡的指纹，换卡必然重合成
     cards: (cards?.items ?? []).map((spec) => [spec.id, spec.kind, spec.fingerprint ?? "", spec.durationSec]),
@@ -1157,17 +1183,22 @@ export function composeFingerprint(
       subtitleInterval: numberOrZero(cfg.SUBTITLE_INTERVAL, 0),
       subtitleFontSize: options.subtitleFontSize ?? numberOrZero(cfg.SUBTITLE_FONT_SIZE, 0),
       subtitleRender: (cfg.SUBTITLE_RENDER ?? "").trim().toLowerCase(),
+      subtitleMotion: subtitleMotion(cfg),
       titleDuration: numberOrZero(cfg.TITLE_DURATION, 0),
       motion: Math.min(MAX_MOTION_LEVEL, numberOrZero(cfg.CAMERA_MOTION, 0)),
       grade: Math.min(MAX_MOTION_LEVEL, numberOrZero(cfg.COLOR_GRADE, 0)),
       // 信息层上屏时机：Lv5 把 CompareCard 延到左栏主角第一次被提到
       // 3：Lv7 要点不再提前占位（数据卡不留空窗），旧成片要重合成
       // 4：Lv8 信息层按最后一条内容退场淡出，不再整段常驻
-      infoLayer: 4,
+      // 5：Lv9 数据卡不再把上屏前早已讲过的要点夹到上屏时刻；退场分两段（板子先淡、压暗罩后揭）
+      // 6：Lv10 同一段可按台词换多张信息卡，每张按句区间排窗口、各自退场
+      infoLayer: 6,
+      // 段落分镜渲染规则版本：换场景模板/转场后旧成片必须重合成
+      sceneLayer: SCENE_RENDER_VERSION,
       // 首帧封面规则：有片头时不走 fade-in、片头第 0 帧就带标题
       cover: 1,
       // 字幕断行 / 长 cue 拆分 / 卡片关键词高亮（词时间到点变色）规则版本：换规则后旧成片必须重合成
-      subtitleLayout: 4,
+      subtitleLayout: 7,
       // 片头/片尾卡与正片之间走黑场（和章节卡一致），避免文字叠在下一段画面上
       introXfade: CARD_XFADE,
       // 种子决定运镜方向与转场顺序，换了必须重合成
@@ -1186,6 +1217,8 @@ export function composeFingerprint(
       chapter: numberOrZero(cfg.CHAPTER_DURATION, 2),
       // 卡片与正片之间的转场风格：换风格要重合成，否则旧成片会一直沿用
       cardXfade: CARD_XFADE,
+      // 成片色彩：统一转 tv 范围 / bt709 并显式写标签，旧成片要按新规则重编码
+      finalColor: FINAL_COLOR_RULE,
     },
   };
   return crypto.createHash("sha1").update(JSON.stringify(payload)).digest("hex").slice(0, 16);
@@ -1234,10 +1267,18 @@ export async function runComposeStage(
   const fps = ctx.options.fps > 0 ? ctx.options.fps : num(cfg.FPS, 24);
   // 重算信息卡指纹，让渲染器修复后的旧缓存失效
   for (const item of material.items) {
-    if (item.infoCard) {
+    if (item.infoCards?.length) {
       // 旧卡标题里的翻倍表述也按原文降级，重渲时一并纠正
-      item.infoCard.title = softenGrowthClaim(item.infoCard.title, paragraphBody(transcript, item.paragraph));
-      item.infoCard = normalizeCard(item.infoCard, cfg, ctx.options.width, ctx.options.height, fps);
+      const body = paragraphBody(transcript, item.paragraph);
+      item.infoCards = item.infoCards.map((card) =>
+        normalizeCard(
+          { ...card, title: softenGrowthClaim(card.title, body) },
+          cfg,
+          ctx.options.width,
+          ctx.options.height,
+          fps,
+        ),
+      );
     }
   }
   if (cards) {
@@ -1309,7 +1350,7 @@ export async function runComposeStage(
   /** 字幕联动高亮用卡片主色：优先版式卡主色，其次信息卡主色，最后默认橙红 */
   const highlightAccent =
     cards?.items.find((item) => item.accent)?.accent ??
-    material.items.find((item) => item.infoCard?.accent)?.infoCard?.accent ??
+    material.items.flatMap((item) => item.infoCards ?? []).find((card) => card.accent)?.accent ??
     "#ff5a3c";
 
   if (cards) {
@@ -1472,11 +1513,14 @@ export async function runComposeStage(
      * 有素材时不替换画面：素材照常渲染（保留运镜），信息层做成透明 VP9 叠上去。
      * 只有素材缺失时才退化成「纯卡片整段替代」——那种情况卡片自己就是最终画面。
      */
-    const infoSpec = materialItem.infoCard;
-    let overlayLayer: string | undefined;
+    const infoSpecs = materialItem.infoCards ?? [];
+    /** 成功叠到实拍上的信息层（按上屏顺序） */
+    const overlayLayers: string[] = [];
     let cardAsWhole = false;
+    /** 用到的分镜场景 spec（给字幕关键词联动高亮用） */
+    let sceneSpecs: CardSpec[] = [];
 
-    if (infoSpec) {
+    if (infoSpecs.length > 0) {
       const hasMaterial =
         !materialItem.fallback && Boolean(materialItem.videoPath) && fs.existsSync(materialItem.videoPath ?? "");
       ctx.markStage("compose", "running", stageText("infoLayer", { i: i + 1 }));
@@ -1492,23 +1536,32 @@ export async function runComposeStage(
       }));
 
       if (hasMaterial) {
-        // 叠层：素材当底，信息层透明覆盖
-        const layerPath = await ensureCardLayer(ctx, infoSpec, cardTotal, plan.duration, sentences);
-        if (layerPath) {
-          overlayLayer = layerPath;
-          ctx.log(
-            logText("infoLayerOverlay", {
-              n: plan.index,
-              title: infoSpec.title,
-              kind: infoSpec.compositionId,
-            }),
-          );
-        } else {
-          missingCards++;
-          ctx.log(logText("infoLayerMissing", { n: plan.index }), "warn");
+        /*
+         * 叠层：素材当底，信息层透明覆盖。同一段可以有多张卡，按台词先后各占一个窗口：
+         * planInfoCardWindows 排好每张的上屏时刻与最晚收场时刻，中间允许只留实拍。
+         * 某一层渲染失败只少这一张，其余照常叠；全部失败才记 infoLayerMissing。
+         */
+        const windows = planInfoCardWindows(infoSpecs, sentences, plan.duration);
+        for (let k = 0; k < infoSpecs.length; k++) {
+          const infoSpec = infoSpecs[k]!;
+          const layerPath = await ensureCardLayer(ctx, infoSpec, cardTotal, plan.duration, sentences, windows[k]);
+          if (layerPath) {
+            overlayLayers.push(layerPath);
+            ctx.log(
+              logText("infoLayerOverlay", {
+                n: plan.index,
+                title: infoSpec.title,
+                kind: infoSpec.compositionId,
+              }),
+            );
+          } else {
+            missingCards++;
+            ctx.log(logText("infoLayerMissing", { n: plan.index }), "warn");
+          }
         }
       } else {
-        // 没有可用素材：整段用卡片顶上（卡片自带背景）
+        // 没有可用素材：整段用第一张卡顶上（卡片自带背景）；后面几张无处可叠，只能放弃
+        const infoSpec = infoSpecs[0]!;
         const file = await ensureCardVideo(ctx, infoSpec, cardTotal, plan.duration, sentences);
         if (file) {
           materialPaths.push(file);
@@ -1521,10 +1574,42 @@ export async function runComposeStage(
       }
     }
 
-    // 没有整段卡片时才挑素材：有素材就正常渲染，没素材就出设计卡兜底
+    // 全 Remotion 分镜：没有可用素材时，用本段的分镜场景整屏渲染成一段视频
+    const scenePlan = materialItem.scenePlan;
+    const hasUsableMaterial =
+      !materialItem.fallback && Boolean(materialItem.videoPath) && fs.existsSync(materialItem.videoPath ?? "");
+    if (!hasUsableMaterial && materialPaths.length === 0 && scenePlan && scenePlan.scenes.length > 0) {
+      ctx.markStage("compose", "running", stageText("infoLayer", { i: i + 1 }));
+      const built = await ensureParagraphSceneVideo(
+        ctx,
+        {
+          paragraph: plan.index,
+          duration: plan.duration,
+          sentences: plan.sentences.map((sentence) => ({
+            text: sentence.text,
+            start: sentence.start,
+            duration: sentence.duration,
+            ...(sentence.words && sentence.words.length > 0 ? { words: sentence.words } : {}),
+          })),
+        },
+        scenePlan,
+        highlightAccent,
+        { seed },
+      );
+      if (built) {
+        materialPaths.push(built.file);
+        cardAsWhole = true;
+        sceneSpecs = scenePlan.scenes.map((scene) => scene.spec);
+        ctx.log(logText("sceneVideoUsed", { n: plan.index, count: built.scenes.length }));
+      } else {
+        ctx.log(logText("sceneVideoMissing", { n: plan.index }), "warn");
+      }
+    }
+
+    // 没有整段卡片/场景时才挑素材：有素材就正常渲染，没素材就出设计卡兜底
     if (materialPaths.length === 0) {
       if (materialItem.fallback || !materialItem.videoPath || !fs.existsSync(materialItem.videoPath)) {
-        materialPaths.push(await renderFallbackCard(ctx, plan, clipsDir, fps));
+        materialPaths.push(await renderFallbackCard(ctx, plan, clipsDir, fps, highlightAccent));
       } else {
         materialPaths.push(
           materialItem.videoPath,
@@ -1609,11 +1694,12 @@ export async function runComposeStage(
         }
       },
       cardAsWhole,
-      overlayLayer,
+      overlayLayers,
       seed,
     );
-    // 本段有信息卡时，把卡片要点对应的台词关键词标在字幕上，旁白念到时与卡片联动高亮
-    const highlightPatterns = infoSpec ? cardHighlightPatterns(infoSpec) : [];
+    // 本段有信息卡 / 分镜场景时，把画面要点对应的台词关键词标在字幕上，旁白念到时联动高亮
+    const highlightSpecs = infoSpecs.length > 0 ? infoSpecs : sceneSpecs;
+    const highlightPatterns = [...new Set(highlightSpecs.flatMap((spec) => cardHighlightPatterns(spec)))];
     const cues =
       highlightPatterns.length > 0
         ? plan.cues.map((cue) => (cue.style === "Subtitle" ? { ...cue, highlight: highlightPatterns } : cue))
@@ -1642,6 +1728,7 @@ export async function runComposeStage(
   const fontSize = subtitleFontSize(cfg, ctx.options);
   const style = assOptions(ctx.options.width, ctx.options.height, fontSize);
   const wantRemotion = (cfg.SUBTITLE_RENDER ?? "").trim().toLowerCase() === "remotion";
+  const motion = subtitleMotion(cfg);
 
   const buildSubs = async (starts: number[]): Promise<SubsLayer | null> => {
     const merged: SubtitleCue[] = [];
@@ -1664,7 +1751,13 @@ export async function runComposeStage(
     if (merged.length === 0) return null;
 
     // 太长的字幕先切成多条：一条折出四五行会压住信息板
-    const cues = merged.flatMap((cue) => splitLongCue(cue, style.maxChars));
+    const split = merged.flatMap((cue) => splitLongCue(cue, style.maxChars));
+    // 关键词只在这句里实际出现时才高亮；几乎盖满整句的整句改回白色
+    const cues = split.map((cue) => {
+      if (cue.style !== "Subtitle" || !cue.highlight || cue.highlight.length === 0) return cue;
+      const fitted = fitCueHighlights(cue.text, cue.highlight);
+      return fitted.length === 0 ? { ...cue, highlight: undefined } : { ...cue, highlight: fitted };
+    });
 
     if (wantRemotion) {
       // 折行交给后端算，两条路径的断行结果才会逐字一致
@@ -1682,13 +1775,14 @@ export async function runComposeStage(
         output: layerFile,
         signal: ctx.signal,
         accent: highlightAccent,
+        motion,
         ...style,
       });
       if (ok) return { file: layerFile, kind: "webm" };
       ctx.log(logText("remotionSubtitleUnavailable", { reason: lastRenderErrorMessage() }), "warn");
     }
 
-    fs.writeFileSync(subsFile, buildAss(cues, style, highlightAccent), "utf-8");
+    fs.writeFileSync(subsFile, buildAss(cues, style, highlightAccent, motion), "utf-8");
     return { file: "subs/all.ass", kind: "ass" };
   };
 
@@ -1755,6 +1849,7 @@ export async function runComposeStage(
     "20",
     "-pix_fmt",
     "yuv420p",
+    ...TV_BT709_TAGS,
     "-c:a",
     "aac",
     "-b:a",

@@ -3,7 +3,7 @@ import {
   BeatList,
   CardBackdrop,
   OverlayPlate,
-  exitOpacity,
+  exitFades,
   plateStartFrame,
   riseIn,
   snapPx,
@@ -28,6 +28,10 @@ export type ListCardProps = {
   transparent?: boolean;
   /** 只对透明层生效：整张卡在段内第几秒前淡出退场 */
   exitSec?: number;
+  /** 只对透明层生效：整张卡在段内第几秒出现（0 表示段首）；beats 的 at 相对这一刻 */
+  startSec?: number;
+  /** 不画自带背景，交给 ParagraphScene 统一铺 StageBackdrop */
+  bare?: boolean;
   width: number;
   height: number;
   fps: number;
@@ -44,6 +48,8 @@ export const ListCard: React.FC<ListCardProps> = ({
   bgImage,
   transparent = false,
   exitSec,
+  startSec = 0,
+  bare = false,
   width,
   height,
 }) => {
@@ -57,9 +63,17 @@ export const ListCard: React.FC<ListCardProps> = ({
    * 要点到点再展开，不会出现「有标题没内容」的半空板（同 CompareCard）。
    */
   const startFrame = overlay && beats.length > 0 ? plateStartFrame(fps, ...beats.map((beat) => beat.at)) : 0;
-  const plateIn = springIn(frame, fps, startFrame, "float");
-  const titleIn = springIn(frame, fps, startFrame);
-  const ruleIn = springIn(frame, fps, startFrame, "linear");
+  /*
+   * 透明层整段播放：一段里可能先后叠几张卡，startSec 是这张卡轮到上屏的段内秒数。
+   * 入场全部延后 startAt；beats 的 at 是相对 startSec 的秒数，BeatList 整体平移。
+   * 负帧下 spring 取 0，板子与文字在轮到之前完全不可见。
+   */
+  const startAt = overlay && startSec > 0 ? Math.round(startSec * fps) : 0;
+  const plateIn = springIn(frame, fps, startAt + startFrame, "float");
+  const titleIn = springIn(frame, fps, startAt + startFrame);
+  const ruleIn = springIn(frame, fps, startAt + startFrame, "linear");
+  // 离场：文字 / 板子先淡，压暗罩后揭；没有 exitSec 时恒为 1
+  const fade = exitFades(frame, fps, exitSec);
 
   const titleSize = Math.round(width * (overlay ? 0.046 : 0.054));
   const bodyWidth = overlay ? width - pad * 3 : width - pad * 2;
@@ -96,6 +110,7 @@ export const ListCard: React.FC<ListCardProps> = ({
         size={Math.round(width * (overlay ? 0.042 : 0.048))}
         room={bodyWidth}
         gapTop={Math.round(width * (overlay ? 0.042 : 0.06))}
+        delaySec={startAt / fps}
       />
     </>
   );
@@ -104,8 +119,7 @@ export const ListCard: React.FC<ListCardProps> = ({
     <AbsoluteFill
       style={{
         fontFamily: FONT,
-        backgroundColor: transparent ? "transparent" : undefined,
-        opacity: overlay ? exitOpacity(frame, fps, exitSec) : 1,
+        backgroundColor: transparent || bare ? "transparent" : undefined,
       }}
     >
       {overlay ? (
@@ -119,19 +133,19 @@ export const ListCard: React.FC<ListCardProps> = ({
               }}
             />
           ) : null}
-          <OverlayPlate accent={accent} progress={plateIn} width={width} height={height} label={label}>
+          <OverlayPlate accent={accent} progress={plateIn} exit={fade} width={width} height={height} label={label}>
             {body}
           </OverlayPlate>
         </>
       ) : (
         <>
-          <CardBackdrop accent={accent} origin="30% 26%" />
+          {bare ? null : <CardBackdrop accent={accent} origin="30% 26%" watermark={title} />}
           <AbsoluteFill
             style={{
               display: "flex",
               flexDirection: "column",
-              justifyContent: "flex-start",
-              padding: `${Math.round(height * 0.17)}px ${pad}px ${Math.round(height * 0.24)}px`,
+              justifyContent: "center",
+              padding: `${Math.round(height * 0.14)}px ${pad}px ${Math.round(height * 0.28)}px`,
             }}
           >
             {body}

@@ -59,6 +59,12 @@ export const settings = {
   "material.shots.desc": "1 = one clip for the whole paragraph",
   "material.visionSelect": "Pick clips from thumbnails",
   "material.visionSelect.desc": "Needs a model with image input; falls back to tag-based picking",
+  "material.visualMode": "Visual mode",
+  "material.visualMode.desc":
+    "Full Remotion: skip footage search and render each section as a full-screen card scene; Hybrid: footage first, Remotion scenes as fallback; Footage only: footage first with design-card fallback",
+  "material.visualMode.hybrid": "Hybrid (footage first)",
+  "material.visualMode.remotion": "Full Remotion scenes",
+  "material.visualMode.material": "Footage + design-card fallback",
   "nav.aria": "Preference sections",
   "nav.configured": "Configured",
   "nav.unconfigured": "Not configured",
@@ -107,6 +113,11 @@ export const settings = {
   "subtitle.render.ass": "ass (burn in during merge, fast)",
   "subtitle.render.desc": "remotion is ~20x slower and needs the remotion deps; falls back to ass when unavailable",
   "subtitle.render.remotion": "remotion (transparent overlay, slow)",
+  "subtitle.motion": "Subtitle motion",
+  "subtitle.motion.desc":
+    "pop reveals subtitles word by word using word timestamps (whole line pops in without them); works for both ass and remotion rendering",
+  "subtitle.motion.off": "off (static)",
+  "subtitle.motion.pop": "pop (word-by-word pop-in)",
   "subtitle.seed": "Look seed",
   "subtitle.seed.desc":
     "Leave blank to derive from the title. Each topic gets its own look, and reruns of the same one stay identical",

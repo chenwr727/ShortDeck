@@ -15,20 +15,22 @@ Field reference (environment variables take precedence over the file, which is h
 | --- | --- | --- |
 | LLM | `LLM_API_KEY` / `LLM_API_URL` / `LLM_MODEL` | **Required**. Any OpenAI-compatible endpoint; `LLM_API_URL` may be just the domain — the API path is appended automatically |
 | TTS (default) | — | Edge online voices are free, need no key, and work out of the box |
-| TTS (DashScope) | `DASHSCOPE_API_KEY` / `DASHSCOPE_BASE_URL` / `DASHSCOPE_WS_URL` / `TTS_COSYVOICE_MODEL` | CosyVoice appears once a key is set; leave the WebSocket URL empty to derive it automatically |
-| TTS (Doubao) | `SEED_TTS_API_KEY` / `TTS_SEED_RESOURCE_ID` / `TTS_SEED_MODEL` | The Doubao engine appears once a key is set |
+| TTS (DashScope) | `DASHSCOPE_API_KEY` / `DASHSCOPE_BASE_URL` / `DASHSCOPE_WS_URL` / `TTS_COSYVOICE_MODEL` | CosyVoice appears once a key is set; leave the WebSocket URL empty to derive it automatically. Synthesis enables character-level timestamps (`word_timestamp_enabled`) automatically; if the voice does not support them the parameter is dropped on retry, so only word timings are missing and audio still works |
+| TTS (Doubao) | `SEED_TTS_API_KEY` / `TTS_SEED_RESOURCE_ID` / `TTS_SEED_MODEL` | The Doubao engine appears once a key is set. Seed-TTS 2.0 enables character-level subtitle timestamps (`enable_subtitle`) by default and drops the parameter on retry if unsupported; models below 2.0 return audio only, with no word timings |
 | Footage | `PIXABAY_API_KEY` / `PEXELS_API_KEY` | **At least one is required**, otherwise footage search is unavailable |
 | Footage | `MATERIAL_MIN_DURATION` | Minimum candidate clip length in seconds, default 10 |
 | Footage | `VISION_SELECT` | Let the model pick clips from thumbnails, default 1; falls back to text-only selection when the model cannot take images |
 | Footage | `SHOTS_PER_PARAGRAPH` | Shots per segment, 1–3, default 2; cuts land on sentence boundaries, 1 = one clip for the whole segment |
 | Footage | `QUOTE_FALLBACK` | 1 = fall back to a quote card when a segment has no usable footage (default); 0 = fail the task instead |
+| Footage | `VISUAL_MODE` | Visual source: `hybrid` (default — footage first, Remotion full-screen info cards as fallback) / `remotion` (skip footage search and downloads; every segment gets a 2–4 scene Remotion paragraph storyboard rendered full-screen, and no stock keys are needed) / `material` (footage first with design-card fallback) |
 | Video | `FPS` / `TTS_SPEED` | Defaults: 24 fps / 1.1× speed. Resolution is not configured here — pick it from the resolution dropdown on the Material page (1080×1920 / 720×1280) |
 | Video | `CAMERA_MOTION` | Camera move strength 0–10, default 6; push-in / pull-out / pan rotate per segment, 0 = static frame |
 | Video | `COLOR_GRADE` | Grade strength 0–10, default 5; unifies contrast / saturation / vignette / grain, 0 = no grading |
 | Video | `TRANSITION_DURATION` | Transition length in seconds, default 0.5; set 0 to disable |
 | Video | `TRANSITION_STYLE` | `mixed` (default) rotates styles per segment, `fade` uses crossfade everywhere |
-| Subtitles | `SUBTITLE_FONT_SIZE` | Font size in px, default 0 = computed from video width (~72px at 1080, ~48px at 720); titles are 1.4× larger |
-| Video | `VIDEO_FADE_IN` / `VIDEO_FADE_OUT` | Fade in/out at the start/end, default 0.5; set 0 to disable. With an intro card the opening fade is skipped so the first frame works as the cover; the ending fade also fades out subtitles, and without an outro card the last paragraph gets a matching tail hold so the fade starts after the final line ends |
+| Subtitles | `SUBTITLE_FONT_SIZE` | Font size in px, default 0 = computed from video width (~64px at 1080, ~43px at 720); titles are 1.4× larger |
+| Subtitles | `SUBTITLE_MOTION` | Subtitle motion: `off` (default, whole line appears statically) / `pop` (word-by-word pop-in using word timestamps; works for both ass and remotion subtitle rendering, falls back to whole-line pop without word timing) |
+| Video | `VIDEO_FADE_IN` / `VIDEO_FADE_OUT` | Fade in/out seconds at the start/end: `VIDEO_FADE_IN` defaults to 0.5, `VIDEO_FADE_OUT` defaults to 0 (no fade, so the last frame never fades to black; set seconds if you want a fade-out ending). With an intro card the opening fade is skipped so the first frame works as the cover; an enabled ending fade also fades out subtitles, and without an outro card the last paragraph gets a matching tail hold so the fade starts after the final line ends |
 | BGM | `BGM_ENABLED` | Mix in background music, default 1; set 0 to skip it (sound effects are controlled by `SFX_ENABLED`) |
 | BGM | `BGM_VOLUME` | BGM volume, default 0.1 (1 = original level) |
 | BGM | `AUDIO_FADE_IN` / `AUDIO_FADE_OUT` | BGM fade in/out in seconds, defaults 0.8 / 1.2; set 0 to disable |

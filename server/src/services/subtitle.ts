@@ -407,6 +407,28 @@ function optLines(chars: string[], width: number[], maxChars: number, levels: Ui
   return preferred ?? relaxed;
 }
 
+/**
+ * 标点不能落在行首：DP 在两行容量刚好卡满时只能把逗号甩到下一行，
+ * 这里把上一行末字带下来一起开头（行宽最多多出一个字，比行首逗号自然）。
+ */
+function avoidHeadPunct(lines: string[]): string[] {
+  const out = [...lines];
+  for (let i = 1; i < out.length; i++) {
+    let guard = 0;
+    while (guard < 4) {
+      const current = Array.from(out[i] ?? "");
+      const head = current[0] ?? "";
+      const prev = Array.from(out[i - 1] ?? "");
+      if (!TAIL_PUNCT.test(head) || prev.length <= 1) break;
+      const moved = prev.pop() as string;
+      out[i - 1] = prev.join("");
+      out[i] = moved + current.join("");
+      guard += 1;
+    }
+  }
+  return out;
+}
+
 /** 按可见宽度折行，返回每行文本 */
 export function wrapLines(text: string, maxChars: number): string[] {
   if (maxChars < 4) return [text];
@@ -429,7 +451,7 @@ export function wrapLines(text: string, maxChars: number): string[] {
     lines.push(chars.slice(at, cut).join(""));
     at = cut;
   }
-  return lines;
+  return avoidHeadPunct(lines);
 }
 
 /** 按可见宽度折行，行间用 \N */
@@ -568,6 +590,37 @@ export function findHighlightRanges(text: string, patterns: string[]): { start: 
   return merged;
 }
 
+/**
+ * 按单条 cue 的实际台词过滤关键词：只保留真正出现在这句里的词；
+ * 如果几个词合起来几乎盖满整句（例如卡片把整句出处都标成关键词），
+ * 整条字幕都会变橙、失去高亮意义，这时干脆不标色。
+ */
+export function fitCueHighlights(text: string, patterns: string[], maxCoverage = 0.8): string[] {
+  if (patterns.length === 0) return [];
+  const plain = markPlainText(text);
+  if (!plain) return [];
+  const marked = new Uint8Array(plain.length);
+  const present: string[] = [];
+  for (const pattern of patterns) {
+    const needle = markPlainText(pattern);
+    if (needle.length < 2) continue;
+    let matched = false;
+    let from = 0;
+    while (from <= plain.length - needle.length) {
+      const at = plain.indexOf(needle, from);
+      if (at < 0) break;
+      matched = true;
+      marked.fill(1, at, at + needle.length);
+      from = at + needle.length;
+    }
+    if (matched) present.push(pattern);
+  }
+  if (present.length === 0) return [];
+  let covered = 0;
+  for (const value of marked) covered += value;
+  return covered / plain.length > maxCoverage ? [] : present;
+}
+
 /** 折好行的字幕里，某个原串下标之前有多少个「去标点正文字位」 */
 function plainIndexBefore(text: string, layoutIndex: number): number {
   let count = 0;
@@ -618,8 +671,94 @@ export function applyAssHighlight(
   return out + layoutText.slice(cursor);
 }
 
+export type SubtitleMotion = "off" | "pop";
+
+/** 去标点正文字位 → 折行后 layoutText 下标（跳过 \N 与标点空白） */
+function layoutPlainMap(layoutText: string): number[] {
+  const map: number[] = [];
+  for (let i = 0; i < layoutText.length;) {
+    if (layoutText[i] === "\\" && layoutText[i + 1] === "N") {
+      i += 2;
+      continue;
+    }
+    const ch = layoutText[i] as string;
+    if (!MARK_SKIP.test(ch)) map.push(i);
+    i += 1;
+  }
+  return map;
+}
+
+/** 高亮词的颜色开关：有词时间时先白后主色，没有时直接主色 */
+function assColourOpen(layoutText: string, layoutIndex: number, colour: string, cue: CueLike): string {
+  if (!cue.marks || cue.marks.length === 0) return `\\1c${colour}`;
+  const plainStart = plainIndexBefore(layoutText, layoutIndex);
+  const absolute = markTimeAt(cue.marks, plainStart, cue.start);
+  const relMs = Math.round((absolute - cue.start) * 1000);
+  return relMs > 80 ? `\\1c&HFFFFFF&\\t(${relMs},${relMs + 140},\\1c${colour})` : `\\1c${colour}`;
+}
+
+type CueLike = { start: number; marks?: CueMark[] };
+
 /**
- * 用 Edge TTS 词边界构造字幕时间锚点。
+ * 动效字幕 pop：按词时间锚点把每个词包成独立 ASS 覆盖块，
+ * 词未念到时透明且略缩小，念到那一刻在 160ms 内放大到原尺寸并淡入。
+ * 没有词时间时整句一起弹入；关键词高亮仍按原有时间在同一词块里切主色。
+ */
+export function applyAssPop(layoutText: string, cue: CueLike, patterns: string[], accentHex?: string): string {
+  const colour = hexToAssColour(accentHex ?? "") ?? "&H3C5AFF&";
+  const map = layoutPlainMap(layoutText);
+  const wordMarks = (cue.marks ?? []).filter((mark) => mark.at < map.length);
+  const spans: { start: number; end: number; time: number }[] = [];
+  if (wordMarks.length === 0) {
+    spans.push({ start: 0, end: layoutText.length, time: cue.start });
+  } else {
+    for (let i = 0; i < wordMarks.length; i++) {
+      const mark = wordMarks[i] as CueMark;
+      const next = wordMarks[i + 1];
+      const start = i === 0 ? 0 : (map[mark.at] ?? layoutText.length);
+      const end = next ? (map[next.at] ?? layoutText.length) : layoutText.length;
+      if (end > start) spans.push({ start, end, time: mark.time });
+    }
+  }
+
+  const ranges = patterns.length > 0 ? findHighlightRanges(layoutText, patterns) : [];
+  let out = "";
+  for (const span of spans) {
+    const popRel = Math.max(0, Math.round((span.time - cue.start) * 1000));
+    const popTag = `\\alpha&HFF&\\fscx88\\fscy88\\t(${popRel},${popRel + 160},\\alpha&H00&\\fscx100\\fscy100)`;
+
+    const pieces: { start: number; end: number; hl: boolean }[] = [];
+    let cursor = span.start;
+    for (const range of ranges) {
+      if (range.end <= span.start || range.start >= span.end) continue;
+      const hlStart = Math.max(span.start, range.start);
+      const hlEnd = Math.min(span.end, range.end);
+      if (hlStart > cursor) pieces.push({ start: cursor, end: hlStart, hl: false });
+      if (hlEnd > hlStart) pieces.push({ start: hlStart, end: hlEnd, hl: true });
+      cursor = hlEnd;
+    }
+    if (cursor < span.end) pieces.push({ start: cursor, end: span.end, hl: false });
+    if (pieces.length === 0) pieces.push({ start: span.start, end: span.end, hl: false });
+
+    pieces.forEach((piece, index) => {
+      const text = layoutText.slice(piece.start, piece.end);
+      if (index === 0) {
+        out += `{${popTag}}`;
+        if (piece.hl) out += `{${assColourOpen(layoutText, piece.start, colour, cue)}}`;
+      } else if (piece.hl) {
+        out += `{${assColourOpen(layoutText, piece.start, colour, cue)}}`;
+      } else {
+        out += "{\\1c&HFFFFFF&}";
+      }
+      out += text;
+    });
+    out += "{\\r}";
+  }
+  return out;
+}
+
+/**
+ * 用 TTS 词级时间戳（Edge / CosyVoice / 豆包）构造字幕时间锚点。
  * 每个词起点记一条 `(去标点字位, 绝对秒数)`，末尾补一条锚点收住句尾。
  */
 export function buildCueMarks(
@@ -708,7 +847,12 @@ export function layoutCueText(text: string, o: AssOptions): string {
   return wrapAssText(escapeAssText(text), o.maxChars);
 }
 
-export function buildAss(cues: SubtitleCue[], o: AssOptions, highlightAccent?: string): string {
+export function buildAss(
+  cues: SubtitleCue[],
+  o: AssOptions,
+  highlightAccent?: string,
+  motion: SubtitleMotion = "off",
+): string {
   const header = [
     "[Script Info]",
     "ScriptType: v4.00+",
@@ -729,10 +873,15 @@ export function buildAss(cues: SubtitleCue[], o: AssOptions, highlightAccent?: s
 
   const events = cues.map((cue) => {
     const laid = layoutCueText(cue.text, o);
-    const decorated =
-      cue.style === "Subtitle" && highlightAccent && cue.highlight && cue.highlight.length > 0
-        ? applyAssHighlight(laid, cue.highlight, highlightAccent, cue)
-        : laid;
+    const patterns = cue.highlight ?? [];
+    let decorated = laid;
+    if (cue.style === "Subtitle") {
+      if (motion === "pop") {
+        decorated = applyAssPop(laid, cue, patterns, highlightAccent);
+      } else if (highlightAccent && patterns.length > 0) {
+        decorated = applyAssHighlight(laid, patterns, highlightAccent, cue);
+      }
+    }
     return `Dialogue: 0,${formatAssTime(cue.start)},${formatAssTime(cue.end)},${cue.style},,0,0,0,,${decorated}`;
   });
 

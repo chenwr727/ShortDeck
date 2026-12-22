@@ -4,7 +4,7 @@ import {
   CardBackdrop,
   OverlayPlate,
   PLATE_BOTTOM_RATIO,
-  exitOpacity,
+  exitFades,
   popIn,
   riseIn,
   snapPx,
@@ -40,6 +40,10 @@ export type PersonCardProps = {
   transparent?: boolean;
   /** 只对透明层生效：整张卡在段内第几秒前淡出退场 */
   exitSec?: number;
+  /** 只对透明层生效：整张卡在段内第几秒出现（0 表示段首）；beats 的 at 相对这一刻 */
+  startSec?: number;
+  /** 不画自带背景，交给 ParagraphScene 统一铺 StageBackdrop */
+  bare?: boolean;
   width: number;
   height: number;
   fps: number;
@@ -110,6 +114,8 @@ export const PersonCard: React.FC<PersonCardProps> = ({
   variant = "plate",
   transparent = false,
   exitSec,
+  startSec = 0,
+  bare = false,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -152,12 +158,19 @@ export const PersonCard: React.FC<PersonCardProps> = ({
   const lineSize = Math.round(width * (hero ? 0.058 : compact ? 0.038 : overlay ? 0.046 : 0.052));
   const lineLines = line ? wrapTitle(line, Math.max(8, Math.floor(available / (lineSize * 1.05)))) : [];
 
-  const avatarIn = springIn(frame, fps, 0);
-  const nameIn = springIn(frame, fps, 6);
-  const roleIn = springIn(frame, fps, 10);
-  const ruleGrow = springIn(frame, fps, 13, "linear");
+  /*
+   * 透明层整段播放：一段里可能先后叠几张卡，startSec 是这张卡轮到上屏的段内秒数。
+   * 入场全部延后 startAt；beats 的 at 相对 startSec，BeatList 整体平移。
+   */
+  const startAt = overlay && startSec > 0 ? Math.round(startSec * fps) : 0;
+  const avatarIn = springIn(frame, fps, startAt);
+  const nameIn = springIn(frame, fps, startAt + 6);
+  const roleIn = springIn(frame, fps, startAt + 10);
+  const ruleGrow = springIn(frame, fps, startAt + 13, "linear");
   // 整块信息层的入场：float 更软，不抢素材的戏
-  const plateIn = springIn(frame, fps, 0, "float");
+  const plateIn = springIn(frame, fps, startAt, "float");
+  // 离场：文字 / 板子先淡，压暗罩后揭；没有 exitSec 时恒为 1
+  const fade = exitFades(frame, fps, exitSec);
 
   const body = (
     <>
@@ -210,11 +223,11 @@ export const PersonCard: React.FC<PersonCardProps> = ({
 
       {/* 有要点就逐条上屏，没有才退回「一句判断」的静态版式 */}
       {beats && beats.length > 0 ? (
-        <BeatList beats={beats} accent={accent} width={width} size={lineSize} />
+        <BeatList beats={beats} accent={accent} width={width} size={lineSize} delaySec={startAt / fps} />
       ) : lineLines.length > 0 ? (
         <div style={{ marginTop: Math.round(width * 0.03) }}>
           {lineLines.map((text, i) => {
-            const enter = springIn(frame, fps, 16 + i * 3);
+            const enter = springIn(frame, fps, startAt + 16 + i * 3);
             return (
               <div
                 key={`${text}-${i}`}
@@ -240,8 +253,7 @@ export const PersonCard: React.FC<PersonCardProps> = ({
     <AbsoluteFill
       style={{
         fontFamily: FONT,
-        backgroundColor: transparent ? "transparent" : undefined,
-        opacity: overlay ? exitOpacity(frame, fps, exitSec) : 1,
+        backgroundColor: transparent || bare ? "transparent" : undefined,
       }}
     >
       {overlay ? (
@@ -269,7 +281,7 @@ export const PersonCard: React.FC<PersonCardProps> = ({
                   background: "linear-gradient(160deg, rgba(10,15,26,0.95) 0%, rgba(7,10,16,0.98) 100%)",
                   border: `${Math.max(1, Math.round(width * 0.0022))}px solid ${accent}55`,
                   boxShadow: `0 ${Math.round(width * 0.016)}px ${Math.round(width * 0.05)}px rgba(0,0,0,0.55)`,
-                  opacity: plateIn,
+                  opacity: plateIn * fade.plate,
                   transform: `translateY(${snapPx((1 - plateIn) * 40)}px)`,
                 }}
               >
@@ -277,14 +289,14 @@ export const PersonCard: React.FC<PersonCardProps> = ({
               </div>
             </AbsoluteFill>
           ) : (
-            <OverlayPlate accent={accent} progress={plateIn} width={width} height={height}>
+            <OverlayPlate accent={accent} progress={plateIn} exit={fade} width={width} height={height}>
               {body}
             </OverlayPlate>
           )}
         </>
       ) : (
         <>
-          <CardBackdrop accent={accent} />
+          {bare ? null : <CardBackdrop accent={accent} watermark={name} />}
           <AbsoluteFill
             style={{
               display: "flex",

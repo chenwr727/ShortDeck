@@ -38,9 +38,8 @@ export const OutroCard: React.FC<OutroCardProps> = ({
   const subtitleIn = spring({ frame: frame - accentDelay - 9, fps, config: { damping: 200 }, durationInFrames: 16 });
 
   // 缓慢放大，结尾停住而不是突然切黑
-  const scale = interpolate(frame, [0, durationInFrames], [1, 1.03], { extrapolateRight: "clamp" });
   const halo = interpolate(frame, [0, durationInFrames], [0.5, 1], { extrapolateRight: "clamp" });
-  const arrow = interpolate(frame, [0, durationInFrames], [0, 24], { extrapolateRight: "clamp" });
+  const arrow = 12;
 
   return (
     <AbsoluteFill style={{ backgroundColor: "#080b12", fontFamily: FONT }}>
@@ -67,7 +66,6 @@ export const OutroCard: React.FC<OutroCardProps> = ({
           alignItems: "center",
           justifyContent: "center",
           padding: `0 ${Math.round(width * 0.09)}px`,
-          transform: `scale(${scale})`,
         }}
       >
         <div style={{ width: "100%", display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
@@ -209,7 +207,6 @@ export const OutroCard: React.FC<OutroCardProps> = ({
           borderRadius: 999,
           backgroundColor: accent,
           opacity: 0.55,
-          transform: `scale(${1 + Math.sin(frame / 8) * 0.25})`,
         }}
       />
     </AbsoluteFill>

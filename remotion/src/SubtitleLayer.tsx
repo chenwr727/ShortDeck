@@ -1,4 +1,4 @@
-import { AbsoluteFill, Sequence, useVideoConfig } from "remotion";
+import { AbsoluteFill, Easing, Sequence, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
 
 /**
  * 一条已折好的字幕。
@@ -18,6 +18,8 @@ export type SubtitleLayerProps = {
   cues: SubtitleLayerCue[];
   /** 卡片联动高亮主色（#rrggbb） */
   accent?: string;
+  /** 字幕动效：off / pop（整条 cue 弹入） */
+  motion?: string;
   width: number;
   height: number;
   fps: number;
@@ -171,10 +173,20 @@ function highlightRangesByLine(lines: string[], patterns: string[]): { start: nu
 }
 
 const Cue: React.FC<{ cue: SubtitleLayerCue; props: SubtitleLayerProps }> = ({ cue, props: p }) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
   const s = styleOf(cue, p);
   const title = cue.style === "Title";
   const highlightAccent = !title && cue.highlight && cue.highlight.length > 0 ? p.accent : undefined;
   const rangesByLine = highlightAccent ? highlightRangesByLine(cue.lines, cue.highlight ?? []) : null;
+  const pop = p.motion === "pop";
+  const popIn = pop
+    ? interpolate(frame, [0, Math.max(1, Math.round(0.16 * fps))], [0, 1], {
+        extrapolateLeft: "clamp",
+        extrapolateRight: "clamp",
+        easing: Easing.out(Easing.cubic),
+      })
+    : 1;
 
   // Alignment 2 = 底边居中，MarginV 是文字块底边到画面底边的距离
   // Alignment 5 = 顶边居中，MarginV 换成到顶边的距离
@@ -194,6 +206,13 @@ const Cue: React.FC<{ cue: SubtitleLayerCue; props: SubtitleLayerProps }> = ({ c
         justifyContent: "center",
         alignItems: title ? "flex-start" : "flex-end",
         ...position,
+        ...(pop
+          ? {
+              opacity: popIn,
+              transform: `scale(${(0.92 + 0.08 * popIn).toFixed(4)})`,
+              transformOrigin: title ? "center top" : "center bottom",
+            }
+          : {}),
       }}
     >
       <div style={{ width: available, textAlign: "center", ...textStyle(s, p.fontName) }}>

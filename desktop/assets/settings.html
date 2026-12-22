@@ -1168,6 +1168,17 @@
           icon: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
           descKey: "sec.material.desc",
           rows: [
+            {
+              key: "VISUAL_MODE",
+              titleKey: "material.visualMode",
+              descKey: "material.visualMode.desc",
+              kind: "select",
+              options: [
+                { value: "hybrid", labelKey: "material.visualMode.hybrid" },
+                { value: "remotion", labelKey: "material.visualMode.remotion" },
+                { value: "material", labelKey: "material.visualMode.material" },
+              ],
+            },
             { key: "PIXABAY_API_KEY", titleKey: "material.pixabay", kind: "password" },
             { key: "PEXELS_API_KEY", titleKey: "material.pexels", kind: "password" },
             {
@@ -1291,6 +1302,16 @@
               options: [
                 { value: "ass", labelKey: "subtitle.render.ass" },
                 { value: "remotion", labelKey: "subtitle.render.remotion" },
+              ],
+            },
+            {
+              key: "SUBTITLE_MOTION",
+              titleKey: "subtitle.motion",
+              descKey: "subtitle.motion.desc",
+              kind: "select",
+              options: [
+                { value: "off", labelKey: "subtitle.motion.off" },
+                { value: "pop", labelKey: "subtitle.motion.pop" },
               ],
             },
             {

@@ -1,4 +1,5 @@
-import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, spring, useCurrentFrame, useVideoConfig } from "remotion";
+import { StageBackdrop } from "./card-kit";
 import { wrapTitle } from "./text";
 
 export type QuoteCardProps = {
@@ -16,7 +17,7 @@ const FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-
 /** 没有合适实拍素材时的兜底画面：一句核心观点 + 排版，不用错配的空镜 */
 export const QuoteCard: React.FC<QuoteCardProps> = ({ quote, label = "观点", accent = "#ff5a3c" }) => {
   const frame = useCurrentFrame();
-  const { fps, width, height, durationInFrames } = useVideoConfig();
+  const { fps, width } = useVideoConfig();
 
   const fontSize = Math.round(width * 0.078);
   const available = width * 0.78;
@@ -29,35 +30,15 @@ export const QuoteCard: React.FC<QuoteCardProps> = ({ quote, label = "观点", a
   const labelIn = spring({ frame: frame - 8, fps, config: { damping: 200 }, durationInFrames: 16 });
   const lineGrow = spring({ frame: frame - 8 - lines.length * 4, fps, config: { damping: 200 }, durationInFrames: 18 });
 
-  const scale = interpolate(frame, [0, durationInFrames], [1, 1.02], { extrapolateRight: "clamp" });
-  const glow = interpolate(frame, [0, durationInFrames], [0.35, 0.85], { extrapolateRight: "clamp" });
-
   return (
     <AbsoluteFill style={{ backgroundColor: "#080b12", fontFamily: FONT }}>
-      <AbsoluteFill style={{ background: "linear-gradient(150deg, #0a0f1a 0%, #141c2e 50%, #080b12 100%)" }} />
-      <AbsoluteFill
-        style={{
-          background: `radial-gradient(circle at 28% 26%, ${accent}2e 0%, transparent 52%)`,
-          opacity: glow,
-        }}
-      />
-      <AbsoluteFill
-        style={{
-          opacity: 0.05,
-          backgroundImage: "linear-gradient(rgba(255,255,255,0.55) 1px, transparent 1px)",
-          backgroundSize: `100% ${Math.round(height * 0.06)}px`,
-        }}
-      />
-      <AbsoluteFill
-        style={{ boxShadow: `inset 0 0 ${Math.round(width * 0.3)}px ${Math.round(width * 0.12)}px rgba(0,0,0,0.82)` }}
-      />
+      <StageBackdrop accent={accent} origin="26% 24%" watermark={quote} />
 
       <AbsoluteFill
         style={{
           alignItems: "center",
           justifyContent: "center",
           padding: `0 ${Math.round(width * 0.11)}px`,
-          transform: `scale(${scale})`,
         }}
       >
         <div style={{ width: "100%", display: "flex", flexDirection: "column", alignItems: "flex-start" }}>

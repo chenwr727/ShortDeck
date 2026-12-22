@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { bool, loadConfig, num, numberOrZero } from "../config.js";
+import { bool, loadConfig, num, numberOrZero, visualMode } from "../config.js";
 import { chat, extractJsonArray, extractJsonObject } from "../services/llm.js";
 import {
   contentWordsOf,
@@ -24,6 +24,7 @@ import type {
 import { userError } from "../errors.js";
 import { stageText } from "../errors.js";
 import { logText } from "../logs.js";
+import { normalizeMaterialCards } from "../task/store.js";
 
 const TERMS_FILE = "_terms.json";
 const VIDEOS_FILE = "_videos.json";
@@ -517,6 +518,7 @@ function materialSignature(
   vision: boolean,
   shots: number,
   termsStamp: string,
+  visual: string,
 ): string {
   return JSON.stringify([
     options.materialSource,
@@ -527,6 +529,7 @@ function materialSignature(
     RELEVANCE_RULE_VERSION,
     shots,
     termsStamp,
+    visual,
   ]);
 }
 
@@ -708,6 +711,7 @@ export async function runMaterialStage(
 ): Promise<MaterialManifest> {
   const source = ctx.options.materialSource;
   const cfg = loadConfig();
+  const mode = visualMode(cfg);
   /** 每段画面数，0/1 都按单镜头处理 */
   const shotsPerParagraph = Math.min(3, Math.max(1, Math.floor(numberOrZero(cfg.SHOTS_PER_PARAGRAPH, 2)) || 1));
   /** 没素材时是否改用设计卡，关掉则维持原来的中断行为 */
@@ -718,20 +722,20 @@ export async function runMaterialStage(
     bool(cfg.VISION_SELECT, true),
     shotsPerParagraph,
     termsPromptStamp(),
+    mode,
   );
   const manifestFile = path.join(ctx.workspace, VIDEOS_FILE);
   if (fs.existsSync(manifestFile)) {
     const cached = JSON.parse(fs.readFileSync(manifestFile, "utf-8")) as MaterialManifest;
     if (cached.signature === signature && Array.isArray(cached.items) && cached.items.length > 0) {
       ctx.log(logText("reuseMaterial"));
-      return cached;
+      return normalizeMaterialCards(cached);
     }
     ctx.log(logText("signatureChanged", { source }), "warn");
     fs.rmSync(manifestFile, { force: true });
   }
 
   ctx.markStage("material", "running");
-  const terms = await generateTerms(ctx, transcript, audio);
   const used = new Set<string>();
   const items: MaterialItem[] = [];
   // 模型不支持图片输入时只失败一次，后续段落不再重试
@@ -746,6 +750,26 @@ export async function runMaterialStage(
       // 进度通知与素材无关，吞掉
     }
   };
+
+  /*
+   * 全 Remotion 模式：不检索、不下载任何素材，每段出一个占位项；
+   * 合成阶段会用该段的信息卡整屏渲染（没有卡时退回 QuoteCard 全屏场景）。
+   * 这一步只写清单，所以很快，且不需要 Pexels / Pixabay 密钥。
+   */
+  if (mode === "remotion") {
+    ctx.log(logText("visualRemotionSkipMaterial"));
+    for (let pi = 0; pi < transcript.paragraphs.length; pi++) {
+      if (!transcript.paragraphs[pi]) continue;
+      const item = fallbackItem(pi + 1, []);
+      items.push(item);
+      await report(item);
+    }
+    const manifest: MaterialManifest = { source, signature, items };
+    saveMaterialManifest(ctx.workspace, manifest);
+    return manifest;
+  }
+
+  const terms = await generateTerms(ctx, transcript, audio);
 
   /** 贴切素材不够、退到只蒙对通用词的候选时报一笔，方便回看检索词 */
   const warnLoose = (paragraph: number, pool: MaterialInfo[]): void => {

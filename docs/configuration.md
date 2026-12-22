@@ -15,20 +15,22 @@
 | --- | --- | --- |
 | 大模型 | `LLM_API_KEY` / `LLM_API_URL` / `LLM_MODEL` | **必填**。任何 OpenAI 兼容接口；`LLM_API_URL` 可只填域名，自动补全接口路径 |
 | 配音（默认） | — | Edge 在线语音免费、无需 Key，开箱可用 |
-| 配音（DashScope） | `DASHSCOPE_API_KEY` / `DASHSCOPE_BASE_URL` / `DASHSCOPE_WS_URL` / `TTS_COSYVOICE_MODEL` | 填 Key 后出现 CosyVoice；WebSocket 地址留空会自动推导 |
-| 配音（豆包） | `SEED_TTS_API_KEY` / `TTS_SEED_RESOURCE_ID` / `TTS_SEED_MODEL` | 填 Key 后出现豆包引擎 |
+| 配音（DashScope） | `DASHSCOPE_API_KEY` / `DASHSCOPE_BASE_URL` / `DASHSCOPE_WS_URL` / `TTS_COSYVOICE_MODEL` | 填 Key 后出现 CosyVoice；WebSocket 地址留空会自动推导。合成时自动开启字级时间戳（`word_timestamp_enabled`），音色不支持时自动去掉参数重试，只是没有词时间、不影响配音 |
+| 配音（豆包） | `SEED_TTS_API_KEY` / `TTS_SEED_RESOURCE_ID` / `TTS_SEED_MODEL` | 填 Key 后出现豆包引擎。Seed-TTS 2.0 默认开启字级字幕时间戳（`enable_subtitle`），不支持或失败时自动去掉参数重试；2.0 以下模型只出音频、没有词时间 |
 | 素材 | `PIXABAY_API_KEY` / `PEXELS_API_KEY` | **至少填一个**，否则无法检索素材 |
 | 素材 | `MATERIAL_MIN_DURATION` | 候选素材最短时长（秒），默认 10 |
 | 素材 | `VISION_SELECT` | 用缩略图让模型看画面选片，默认 1；模型不支持图片输入时自动退回标签选片 |
 | 素材 | `SHOTS_PER_PARAGRAPH` | 每段镜头数 1-3，默认 2；按句子边界切镜，1 = 整段只用一条素材 |
 | 素材 | `QUOTE_FALLBACK` | 1 = 某段搜不到素材时改用设计卡，默认开；0 = 直接报错中断 |
+| 素材 | `VISUAL_MODE` | 画面来源：`hybrid`（默认，素材优先，缺素材时用 Remotion 全屏信息卡兜底）/ `remotion`（跳过素材检索与下载，每段生成 2~4 个连续场景的 Remotion 段落分镜并整屏渲染，不需要图库 Key）/ `material`（素材优先 + 设计卡兜底） |
 | 画面 | `FPS` / `TTS_SPEED` | 默认 24fps / 1.1 倍速。分辨率不在这里配：在「素材确认」页的分辨率下拉里选（1080×1920 / 720×1280） |
 | 画面 | `CAMERA_MOTION` | 运镜强度 0-10，默认 6；推近/拉远/平移按段落轮换，0 = 静止画面 |
 | 画面 | `COLOR_GRADE` | 调色强度 0-10，默认 5；统一对比度/饱和/暗角/颗粒，0 = 不调色 |
 | 画面 | `TRANSITION_DURATION` | 段落转场秒数，默认 0.5；设为 0 关闭转场 |
 | 画面 | `TRANSITION_STYLE` | `mixed`（默认）按段落轮换转场，`fade` 统一淡入淡出 |
-| 字幕 | `SUBTITLE_FONT_SIZE` | 字幕字号（px），默认 0 = 按画面宽度自动换算（1080 宽约 72px，720 宽约 48px）；标题按 1.4 倍放大 |
-| 画面 | `VIDEO_FADE_IN` / `VIDEO_FADE_OUT` | 成片开头/结尾淡入淡出秒数，默认 0.5；设为 0 关闭。有片头卡时开头不做淡入，首帧直接是片头封面；结尾淡出会把字幕一起带出，没有片尾卡时末段自动垫一段与淡出等长的尾巴，淡出不压在最后一句上 |
+| 字幕 | `SUBTITLE_FONT_SIZE` | 字幕字号（px），默认 0 = 按画面宽度自动换算（1080 宽约 64px，720 宽约 43px）；标题按 1.4 倍放大 |
+| 字幕 | `SUBTITLE_MOTION` | 字幕动效：`off`（默认，整句静态出现）/ `pop`（按词级时间逐词弹入；ass 与 remotion 两种字幕渲染都生效，没有词时间时整句弹入） |
+| 画面 | `VIDEO_FADE_IN` / `VIDEO_FADE_OUT` | 成片开头/结尾淡入淡出秒数：`VIDEO_FADE_IN` 默认 0.5，`VIDEO_FADE_OUT` 默认 0（不淡出，避免最后一帧淡成黑屏，需要淡出收尾时再自行设秒数）。有片头卡时开头不做淡入，首帧直接是片头封面；开了结尾淡出会把字幕一起带出，没有片尾卡时末段自动垫一段与淡出等长的尾巴，淡出不压在最后一句上 |
 | BGM | `BGM_ENABLED` | 是否混入背景音乐，默认 1；填 0 不混入背景音乐（音效另由 `SFX_ENABLED` 控制） |
 | BGM | `BGM_VOLUME` | BGM 音量，默认 0.1（1 = 原音量） |
 | BGM | `AUDIO_FADE_IN` / `AUDIO_FADE_OUT` | BGM 淡入/淡出秒数，默认 0.8 / 1.2；设为 0 关闭 |

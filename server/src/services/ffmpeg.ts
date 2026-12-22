@@ -2,6 +2,28 @@ import { spawn } from "node:child_process";
 import { findBinary } from "./deps.js";
 import { userError } from "../errors.js";
 
+/**
+ * 成片与 Remotion 素材的统一输出色彩：有限范围 (tv) + bt709，并把标签写全。
+ *
+ * Remotion 渲出的 H.264 是全范围 yuvj420p，混进 tv 范围的实拍片段一起 xfade 后，
+ * ffmpeg 会把成片标成 yuvj420p/pc 却留着 hybrid 的时间与色域信息；部分播放器和平台
+ * 把它当有限范围解读就会整体发灰发暗。这里在重编码时真正做范围/矩阵转换，再显式写标签。
+ */
+export const TV_BT709_FILTER =
+  "scale=out_range=tv:out_color_matrix=bt709,format=yuv420p,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709";
+export const TV_BT709_TAGS = [
+  "-color_range",
+  "tv",
+  "-colorspace",
+  "bt709",
+  "-color_primaries",
+  "bt709",
+  "-color_trc",
+  "bt709",
+];
+/** 参与 composeFingerprint：输出色彩规则变了，旧成片必须按新规则重编码 */
+export const FINAL_COLOR_RULE = "tv-bt709-1";
+
 export interface FfmpegOptions {
   signal?: AbortSignal;
   cwd?: string;

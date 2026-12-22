@@ -153,6 +153,19 @@ export function loadCardPrompts(): CardPrompts {
   };
 }
 
+export interface ScenePromptPair {
+  system: string;
+  user: string;
+}
+
+/** 全 Remotion 模式的段落分镜提示词 */
+export function loadScenePrompt(): ScenePromptPair {
+  return {
+    system: readPrompt("scene_storyboard.json", "prompt_system"),
+    user: readPrompt("scene_storyboard.json", "prompt_user"),
+  };
+}
+
 export interface PromptField {
   key: string;
   label: string;
@@ -187,7 +200,10 @@ const DOC_TEXTS: DocText[] = [
       {
         key: "prompt_writer",
         label: { zh: "写稿", en: "Draft" },
-        hint: { zh: "决定结构、段数与语气", en: "Sets structure, paragraph count and tone" },
+        hint: {
+          zh: "决定结构、段数与语气；{{SPEAKER_MAIN}}、{{SPEAKER_GUEST}} 会替换成主讲、追问的角色名",
+          en: "Sets structure, paragraph count and tone; {{SPEAKER_MAIN}} and {{SPEAKER_GUEST}} are replaced with the host and guest names",
+        },
       },
       {
         key: "prompt_rewriter",
@@ -204,7 +220,10 @@ const DOC_TEXTS: DocText[] = [
       {
         key: "prompt_writer",
         label: { zh: "写稿", en: "Draft" },
-        hint: { zh: "决定结构与包袱密度", en: "Sets structure and punchline density" },
+        hint: {
+          zh: "决定结构与包袱密度；{{SPEAKER_MAIN}}、{{SPEAKER_GUEST}} 会替换成逗哏、捧哏的角色名",
+          en: "Sets structure and punchline density; {{SPEAKER_MAIN}} and {{SPEAKER_GUEST}} are replaced with the comic and straight-man names",
+        },
       },
       {
         key: "prompt_rewriter",
@@ -221,7 +240,10 @@ const DOC_TEXTS: DocText[] = [
       {
         key: "prompt_writer",
         label: { zh: "写稿", en: "Draft" },
-        hint: { zh: "决定结构与吐槽方式", en: "Sets structure and comedic angle" },
+        hint: {
+          zh: "决定结构与吐槽方式；{{SPEAKER_MAIN}} 会替换成主讲的角色名（单口没有第二个角色）",
+          en: "Sets structure and comedic angle; {{SPEAKER_MAIN}} is replaced with the performer's name (solo act, no second role)",
+        },
       },
       {
         key: "prompt_rewriter",
@@ -368,8 +390,8 @@ const DOC_TEXTS: DocText[] = [
     file: "card_info.json",
     title: { zh: "信息卡", en: "Info card" },
     description: {
-      zh: "按段落台词生成信息卡，卡面硬信息必须能指回原句。",
-      en: "Builds an info card from a paragraph; every fact on the card must be grounded in the transcript.",
+      zh: "按段落台词生成 0–3 张信息卡（每张覆盖连续 2 句以上、按台词先后上屏），卡面硬信息必须能指回它覆盖的句子。",
+      en: "Builds 0–3 info cards from a paragraph (each covers at least two consecutive lines, shown in line order); every fact must be grounded in the lines that card covers.",
     },
     fields: [
       {
@@ -381,8 +403,31 @@ const DOC_TEXTS: DocText[] = [
         key: "prompt_user",
         label: { zh: "正文提示词", en: "User message" },
         hint: {
-          zh: "可注入 {{CONTENT}}、{{BODY}}、{{STAT_MAX_BARS}}、{{FIXED_TEMPLATE}}、{{USED_TOPICS}}",
-          en: "Variables: {{CONTENT}}, {{BODY}}, {{STAT_MAX_BARS}}, {{FIXED_TEMPLATE}}, {{USED_TOPICS}}",
+          zh: "可注入 {{CONTENT}}、{{BODY}}、{{SENTENCES}}、{{SENTENCE_COUNT}}、{{MAX_CARDS}}、{{SCOPE}}、{{STAT_MAX_BARS}}、{{FIXED_TEMPLATE}}、{{USED_TOPICS}}",
+          en: "Variables: {{CONTENT}}, {{BODY}}, {{SENTENCES}}, {{SENTENCE_COUNT}}, {{MAX_CARDS}}, {{SCOPE}}, {{STAT_MAX_BARS}}, {{FIXED_TEMPLATE}}, {{USED_TOPICS}}",
+        },
+      },
+    ],
+  },
+  {
+    file: "scene_storyboard.json",
+    title: { zh: "段落分镜", en: "Paragraph storyboard" },
+    description: {
+      zh: "全 Remotion 模式下把每段台词拆成 2~4 个连续场景（Statement / Flow / 数据 / 对比 / 时间线 / 人物 / 清单），每个场景的出处必须能指回对应句子。",
+      en: "In Full Remotion mode, splits each paragraph into 2–4 consecutive scenes (Statement / Flow / Stat / Compare / Timeline / Person / List); every fact must trace back to the covered sentences.",
+    },
+    fields: [
+      {
+        key: "prompt_system",
+        label: { zh: "系统提示", en: "System message" },
+        hint: { zh: "身份与全局输出约束", en: "Role and global output rules" },
+      },
+      {
+        key: "prompt_user",
+        label: { zh: "正文提示词", en: "User message" },
+        hint: {
+          zh: "可注入 {{CONTENT}}、{{SENTENCES}}、{{SENTENCE_COUNT}}、{{SCENE_RANGE}}",
+          en: "Variables: {{CONTENT}}, {{SENTENCES}}, {{SENTENCE_COUNT}}, {{SCENE_RANGE}}",
         },
       },
     ],

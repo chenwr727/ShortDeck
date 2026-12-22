@@ -39,8 +39,7 @@ export const TitleCard: React.FC<TitleCardProps> = ({ title, subtitle, label, ac
   const fadeIn = spring({ frame, fps, config: { damping: 200 }, durationInFrames: Math.round(entrance * 0.6) });
   const accentGrow = spring({ frame: frame - accentDelay, fps, config: { damping: 200 }, durationInFrames: accentIn });
 
-  // 整段轻微推近，避免画面"死"在最后一帧
-  const scale = interpolate(frame, [0, durationInFrames], [1, 1.025], { extrapolateRight: "clamp" });
+  // 整段保持静态构图，只推进底部进度条，避免满屏文字持续缩放
   const progress = interpolate(frame, [0, durationInFrames], [0, 1], { extrapolateRight: "clamp" });
 
   /*
@@ -64,19 +63,19 @@ export const TitleCard: React.FC<TitleCardProps> = ({ title, subtitle, label, ac
               backgroundImage: `url(${bgImage})`,
               backgroundPosition: "center",
               backgroundSize: "cover",
-              filter: "brightness(0.54) saturate(0.95)",
+              filter: "brightness(0.86) saturate(1)",
             }}
           />
-          {/* 压暗 + 底部加深：标题压在真实画面上，仍然要一眼读清 */}
+          {/* 轻压暗 + 底部加深：标题压在真实画面上仍要读清，但封面不能压成黑块 */}
           <AbsoluteFill
             style={{
-              background: `linear-gradient(180deg, rgba(4,6,10,0.62) 0%, rgba(4,6,10,0.28) 38%, rgba(4,6,10,0.9) 100%), radial-gradient(circle at 50% 30%, ${accent}22 0%, transparent 56%)`,
+              background: `linear-gradient(180deg, rgba(4,6,10,0.34) 0%, rgba(4,6,10,0.1) 38%, rgba(4,6,10,0.72) 100%), radial-gradient(circle at 50% 30%, ${accent}22 0%, transparent 56%)`,
             }}
           />
         </>
       ) : (
         <>
-          <AbsoluteFill style={{ background: "linear-gradient(165deg, #080b12 0%, #101828 55%, #080b12 100%)" }} />
+          <AbsoluteFill style={{ background: "linear-gradient(165deg, #141d31 0%, #1c2a45 55%, #101828 100%)" }} />
           <AbsoluteFill style={{ background: `radial-gradient(circle at 50% 36%, ${accent}26 0%, transparent 58%)` }} />
         </>
       )}
@@ -128,7 +127,7 @@ export const TitleCard: React.FC<TitleCardProps> = ({ title, subtitle, label, ac
         />
       )}
       <AbsoluteFill
-        style={{ boxShadow: `inset 0 0 ${Math.round(width * 0.28)}px ${Math.round(width * 0.1)}px rgba(0,0,0,0.8)` }}
+        style={{ boxShadow: `inset 0 0 ${Math.round(width * 0.28)}px ${Math.round(width * 0.1)}px rgba(0,0,0,0.45)` }}
       />
 
       <AbsoluteFill
@@ -136,7 +135,6 @@ export const TitleCard: React.FC<TitleCardProps> = ({ title, subtitle, label, ac
           alignItems: "center",
           justifyContent: "center",
           padding: `0 ${Math.round(width * 0.14)}px 0 ${Math.round(width * 0.09)}px`,
-          transform: `scale(${scale})`,
         }}
       >
         <div style={{ width: "100%", display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
@@ -177,6 +175,8 @@ export const TitleCard: React.FC<TitleCardProps> = ({ title, subtitle, label, ac
                   lineHeight,
                   letterSpacing: "-0.02em",
                   whiteSpace: "nowrap",
+                  // 底图提亮后标题可能压到手机屏幕这类亮区，加一层柔和投影保住可读性
+                  textShadow: `0 ${Math.round(width * 0.008)}px ${Math.round(width * 0.04)}px rgba(0,0,0,0.55)`,
                 }}
               >
                 {line}
@@ -198,11 +198,12 @@ export const TitleCard: React.FC<TitleCardProps> = ({ title, subtitle, label, ac
             <div
               style={{
                 marginTop: Math.round(width * 0.034),
-                color: "rgba(255,255,255,0.72)",
+                color: "rgba(255,255,255,0.86)",
                 fontSize: Math.round(width * 0.036),
                 fontWeight: 400,
                 lineHeight: 1.55,
                 maxWidth: "92%",
+                textShadow: `0 ${Math.round(width * 0.006)}px ${Math.round(width * 0.03)}px rgba(0,0,0,0.6)`,
               }}
             >
               {subtitle}

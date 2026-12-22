@@ -1,9 +1,20 @@
 import { renderMedia, renderStill, selectComposition } from "@remotion/renderer";
+import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+
+/*
+ * 并行渲染的浏览器页数：默认按 CPU 核数取一半（4~8 之间），
+ * 24 核机器上从固定 4 提到 8 能明显缩短整段分镜渲染时间；可用环境变量覆盖。
+ */
+const CONCURRENCY = Math.max(
+  1,
+  Math.min(16, Number(process.env.REMOTION_CONCURRENCY) || Math.min(8, Math.max(4, Math.ceil(os.cpus().length / 2)))),
+);
 
 const raw = process.argv[2];
 if (!raw) {
@@ -28,17 +39,98 @@ fs.mkdirSync(path.dirname(output), { recursive: true });
 // 打包时会把 bundle 预构建到这里，省掉 rspack / babel 那 85 MB 依赖
 const prebuilt = path.join(here, "build", "bundle");
 
+/** 列出目录下的文件（按相对路径排序，保证指纹稳定） */
+function listFiles(dir, out = []) {
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const file = path.join(dir, entry.name);
+    if (entry.isDirectory()) listFiles(file, out);
+    else if (entry.isFile()) out.push(file);
+  }
+  return out.sort();
+}
+
+/** 源码内容指纹：模板一改缓存自动失效，没改则复用上次的 bundle */
+function devSourceHash() {
+  const files = [
+    path.join(here, "package.json"),
+    path.join(here, "tsconfig.json"),
+    ...listFiles(path.join(here, "src")),
+  ].filter((file) => fs.existsSync(file));
+  const hash = crypto.createHash("sha1");
+  for (const file of files) {
+    hash.update(path.relative(here, file));
+    hash.update(fs.readFileSync(file));
+  }
+  return hash.digest("hex").slice(0, 16);
+}
+
 async function serveUrlOf() {
-  // 有源码就是开发态：现打包，改了模板立刻生效；
-  // 打包进包里的副本没有 src/，只能用预构建产物
+  // 有源码就是开发态；打包进包里的副本没有 src/，只能用预构建产物
   const hasSource = fs.existsSync(path.join(here, "src", "index.ts"));
   if (!hasSource && fs.existsSync(path.join(prebuilt, "index.html"))) return prebuilt;
   const { bundle } = await import("@remotion/bundler");
-  return bundle({
-    entryPoint: path.join(here, "src", "index.ts"),
-    publicDir: null,
-    onProgress: () => {},
-  });
+  const entryPoint = path.join(here, "src", "index.ts");
+  const bundleFresh = () =>
+    bundle({
+      entryPoint,
+      publicDir: null,
+      onProgress: () => {},
+    });
+  if (!hasSource || process.env.REMOTION_NO_BUNDLE_CACHE === "1") return bundleFresh();
+
+  /*
+   * 开发态现打包太慢：一条成片里有片头、章节卡、分镜段落、字幕层等多个
+   * render.mjs 子进程，以前每个都完整打包一次。这里按源码内容哈希把 bundle
+   * 缓存在 build/dev-bundles/<hash>：同一份源码只打包一次，跨进程复用；
+   * 模板改动后哈希变化自动重建，旧缓存清掉只留当前版本。
+   */
+  const hash = devSourceHash();
+  const cacheRoot = path.join(here, "build", "dev-bundles");
+  const outDir = path.join(cacheRoot, hash);
+  if (fs.existsSync(path.join(outDir, "index.html"))) return outDir;
+
+  const staging = path.join(cacheRoot, `${hash}-${process.pid}-${Date.now()}`);
+  try {
+    fs.mkdirSync(cacheRoot, { recursive: true });
+  } catch {
+    // 打包后的应用目录可能只读：不落盘缓存，退回即时打包
+    return bundleFresh();
+  }
+  try {
+    await bundle({
+      entryPoint,
+      publicDir: null,
+      outDir: staging,
+      onProgress: () => {},
+    });
+    if (!fs.existsSync(path.join(staging, "index.html"))) {
+      throw new Error("bundle output missing index.html");
+    }
+    try {
+      fs.renameSync(staging, outDir);
+    } catch (error) {
+      // 另一个进程刚好先完成同一份源码的打包：直接用它的产物
+      if (fs.existsSync(path.join(outDir, "index.html"))) {
+        fs.rmSync(staging, { recursive: true, force: true });
+        return outDir;
+      }
+      throw error;
+    }
+    for (const entry of fs.readdirSync(cacheRoot)) {
+      if (entry === hash || entry.startsWith(`${hash}-`)) continue;
+      try {
+        fs.rmSync(path.join(cacheRoot, entry), { recursive: true, force: true });
+      } catch {
+        // 旧缓存目录被占用就先留着，下次再清
+      }
+    }
+    return outDir;
+  } catch {
+    fs.rmSync(staging, { recursive: true, force: true });
+    // 缓存目录不可写等异常：退回即时打包，不能因为缓存让整张卡渲不出来
+    return bundleFresh();
+  }
 }
 
 const serveUrl = await serveUrlOf();
@@ -135,8 +227,8 @@ await renderMedia({
   ...PORT_OPTIONS,
   // VP9 的 alpha 走独立平面，必须 png 帧；jpeg 没有 alpha 通道会被丢弃
   ...(alpha
-    ? { pixelFormat: "yuva420p", imageFormat: "png", crf: 28, concurrency: 4 }
-    : { crf: 18, pixelFormat: "yuv420p", concurrency: 4 }),
+    ? { pixelFormat: "yuva420p", imageFormat: "png", crf: 28, concurrency: CONCURRENCY }
+    : { crf: 18, pixelFormat: "yuv420p", concurrency: CONCURRENCY }),
 });
 
 console.log("ok");

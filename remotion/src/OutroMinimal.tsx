@@ -1,4 +1,4 @@
-import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { wrapTitle } from "./text";
 import type { OutroCardProps } from "./OutroCard";
 
@@ -13,17 +13,15 @@ export const OutroMinimal: React.FC<OutroCardProps> = ({
   accent = "#ff5a3c",
 }) => {
   const frame = useCurrentFrame();
-  const { fps, width, height, durationInFrames } = useVideoConfig();
+  const { fps, width, height } = useVideoConfig();
 
   const fontSize = Math.round(width * 0.094);
   const lines = wrapTitle(title, Math.max(5, Math.floor((width * 0.8) / (fontSize * 1.02))));
   const titleSize = fontSize * (lines.length >= 3 ? 0.76 : 1);
 
-  const ring = spring({ frame, fps, config: { damping: 26, stiffness: 60 }, durationInFrames: 34 });
+  const ring = spring({ frame, fps, config: { damping: 200 }, durationInFrames: 34 });
   const titleIn = spring({ frame: frame - 8, fps, config: { damping: 200 }, durationInFrames: 22 });
   const handleIn = spring({ frame: frame - 16, fps, config: { damping: 200 }, durationInFrames: 20 });
-
-  const breathe = interpolate(frame, [0, durationInFrames], [0.94, 1.06], { extrapolateRight: "clamp" });
 
   return (
     <AbsoluteFill style={{ backgroundColor: "#06080d", fontFamily: FONT }}>
@@ -34,8 +32,8 @@ export const OutroMinimal: React.FC<OutroCardProps> = ({
         <div
           style={{
             position: "absolute",
-            width: Math.round(width * 0.66) * ring * breathe,
-            height: Math.round(width * 0.66) * ring * breathe,
+            width: Math.round(width * 0.66) * ring,
+            height: Math.round(width * 0.66) * ring,
             borderRadius: "50%",
             border: `1px solid ${accent}55`,
           }}

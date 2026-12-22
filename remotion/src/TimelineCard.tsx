@@ -1,5 +1,5 @@
 import { AbsoluteFill, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
-import { CardBackdrop, OverlayPlate, exitOpacity, riseIn, snapPx, springIn } from "./card-kit";
+import { CardBackdrop, OverlayPlate, exitFades, riseIn, snapPx, springIn } from "./card-kit";
 import { wrapPhrase } from "./text";
 
 /**
@@ -30,6 +30,10 @@ export type TimelineCardProps = {
   transparent?: boolean;
   /** 只对透明层生效：整张卡在段内第几秒前淡出退场 */
   exitSec?: number;
+  /** 只对透明层生效：整张卡在段内第几秒出现（0 表示段首）；timelineAt 为相对 startSec 的秒数 */
+  startSec?: number;
+  /** 不画自带背景，交给 ParagraphScene 统一铺 StageBackdrop */
+  bare?: boolean;
   width: number;
   height: number;
   fps: number;
@@ -49,6 +53,8 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
   bgImage,
   transparent = false,
   exitSec,
+  startSec = 0,
+  bare = false,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
@@ -56,9 +62,15 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
   const pad = Math.round(width * (overlay ? 0.075 : 0.1));
 
   const list = timeline.slice(0, MAX_ITEMS);
+  /*
+   * 透明层整段播放：一段里可能先后叠几张卡，startSec 是这张卡轮到上屏的段内秒数。
+   * 固定节奏只在「轮到之后」剩下的时长里铺开，免得节点还没亮卡就该退场了。
+   */
+  const startAt = overlay && startSec > 0 ? Math.round(startSec * fps) : 0;
 
   // 节点在前半段逐个点亮，后半段整条时间线都能读
-  const step = Math.max(6, Math.floor((durationInFrames * 0.45 - 10) / Math.max(1, list.length - 1)));
+  const usableFrames = Math.max(24, durationInFrames - startAt);
+  const step = Math.max(6, Math.floor((usableFrames * 0.45 - 10) / Math.max(1, list.length - 1)));
   /*
    * 有 quote 时间的节点按台词亮；没定位到的节点不能退回固定节奏后抢在
    * 前面的节点之前亮 —— 从上一节点往后补，保证时间线始终是单向的。
@@ -68,13 +80,13 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
   const fillGap = Math.max(6, Math.round(step * 0.5));
   let lastStart = 0;
   const startFrames = list.map((_, i) => {
-    if (!timed) return 10 + i * step;
+    if (!timed) return startAt + 10 + i * step;
     const at = timelineAt?.[i];
     if (at !== null && at !== undefined) {
-      lastStart = Math.max(lastStart, Math.round(at * fps));
+      lastStart = Math.max(lastStart, startAt + Math.round(at * fps));
       return lastStart;
     }
-    lastStart = lastStart === 0 ? 10 : lastStart + fillGap;
+    lastStart = lastStart === 0 ? startAt + 10 : lastStart + fillGap;
     return lastStart;
   });
 
@@ -82,8 +94,10 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
    * 时间线卡不必延后：节点从第 10 帧起就逐个点亮，板子一开始就有内容，
    * 不存在「空板挂着等旁白」的问题。
    */
-  const titleIn = springIn(frame, fps, 0);
-  const plateIn = springIn(frame, fps, 0, "float");
+  const titleIn = springIn(frame, fps, startAt);
+  const plateIn = springIn(frame, fps, startAt, "float");
+  // 离场：文字 / 板子先淡，压暗罩后揭；没有 exitSec 时恒为 1
+  const fade = exitFades(frame, fps, exitSec);
 
   // 节点多时收紧字号与行距，否则四节点会顶出玻璃板
   const dense = list.length >= 4;
@@ -213,8 +227,7 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
     <AbsoluteFill
       style={{
         fontFamily: FONT,
-        backgroundColor: transparent ? "transparent" : undefined,
-        opacity: overlay ? exitOpacity(frame, fps, exitSec) : 1,
+        backgroundColor: transparent || bare ? "transparent" : undefined,
       }}
     >
       {overlay ? (
@@ -229,13 +242,13 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
               }}
             />
           ) : null}
-          <OverlayPlate accent={accent} progress={plateIn} width={width} height={height} label={label}>
+          <OverlayPlate accent={accent} progress={plateIn} exit={fade} width={width} height={height} label={label}>
             {body}
           </OverlayPlate>
         </>
       ) : (
         <>
-          <CardBackdrop accent={accent} origin="20% 70%" />
+          {bare ? null : <CardBackdrop accent={accent} origin="20% 70%" watermark={title} />}
           <AbsoluteFill
             style={{
               display: "flex",

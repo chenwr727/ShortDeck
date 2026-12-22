@@ -1,4 +1,4 @@
-import { AbsoluteFill, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, useVideoConfig } from "remotion";
 import { wrapTitle } from "./text";
 import type { ChapterCardProps } from "./ChapterCard";
 
@@ -6,8 +6,7 @@ const FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-
 
 /** 章节：左右分栏 */
 export const ChapterSplit: React.FC<ChapterCardProps> = ({ title, index, total, label, accent = "#ff5a3c" }) => {
-  const frame = useCurrentFrame();
-  const { width, height, durationInFrames } = useVideoConfig();
+  const { width, height } = useVideoConfig();
 
   /*
    * 与 ChapterCard 同理：转场已经负责入场，卡内首帧就上全内容。
@@ -16,7 +15,6 @@ export const ChapterSplit: React.FC<ChapterCardProps> = ({ title, index, total, 
   const number = String(index).padStart(2, "0");
   const fontSize = Math.round(width * 0.085);
   const lines = wrapTitle(title, Math.max(5, Math.floor((width * 0.52) / (fontSize * 1.02))));
-  const scale = interpolate(frame, [0, durationInFrames], [1.04, 1], { extrapolateRight: "clamp" });
 
   return (
     <AbsoluteFill style={{ backgroundColor: "#080b12", fontFamily: FONT }}>
@@ -27,7 +25,7 @@ export const ChapterSplit: React.FC<ChapterCardProps> = ({ title, index, total, 
         }}
       />
 
-      <AbsoluteFill style={{ flexDirection: "row", transform: `scale(${scale})` }}>
+      <AbsoluteFill style={{ flexDirection: "row" }}>
         {/* 左侧：竖排序号 + 竖线 */}
         <div
           style={{

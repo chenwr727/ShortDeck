@@ -1,12 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  AUTO_INFO_CARD_MAX,
-  AUTO_INFO_CARD_MIN_SEC,
-  autoInfoCardSkipReason,
-  cardsMissingForRender,
-  nextResumeStep,
-} from "./manager.js";
+import { cardsMissingForRender, nextResumeStep } from "./manager.js";
 import type { TaskState } from "../types.js";
 
 /**
@@ -127,23 +121,4 @@ test("版式失败或跳过后仍可合成，未跑完才挡住", () => {
   assert.equal(cardsMissingForRender(makeState({ stages: { cards: "running" }, hasCards: false })), true);
   assert.equal(cardsMissingForRender(makeState({ stages: { cards: "absent" }, hasCards: false })), false);
   assert.equal(cardsMissingForRender(makeState({ stages: { cards: "pending" }, hasCards: true })), false);
-});
-
-/**
- * 自动信息卡现在有两条门槛：短于 12 秒的段落不配，整片最多 2 张；
- * 否则三个段落全压着信息卡，实拍只剩背景板。
- */
-test("自动信息卡：短段落跳过、整片最多 2 张、时长未知不拦", () => {
-  assert.equal(AUTO_INFO_CARD_MIN_SEC, 12);
-  assert.equal(AUTO_INFO_CARD_MAX, 2);
-
-  assert.equal(autoInfoCardSkipReason(7.1, 0), "short");
-  assert.equal(autoInfoCardSkipReason(11.9, 0), "short");
-  assert.equal(autoInfoCardSkipReason(12, 0), null);
-  assert.equal(autoInfoCardSkipReason(20, 1), null);
-  assert.equal(autoInfoCardSkipReason(20, 2), "limit");
-  assert.equal(autoInfoCardSkipReason(20, 5), "limit");
-  // 段长未知不拦，只受名额约束
-  assert.equal(autoInfoCardSkipReason(undefined, 0), null);
-  assert.equal(autoInfoCardSkipReason(undefined, 2), "limit");
 });
