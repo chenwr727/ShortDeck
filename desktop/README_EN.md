@@ -112,7 +112,7 @@ Field descriptions live in the [main README's configuration table](../README_EN.
 pnpm dist:win     # build → electron-builder → artifact self-check
 ```
 
-Artifact: `desktop/release/ShortDeck-<version>-win-portable.zip` — the standard `0.2.1` release is about 189 MB (zip, varies by version). The card-enabled slim package is about 206 MB; see [docs/packaging.md](../docs/packaging.md) for build commands. `compression: maximum` makes the zip stage very slow; switch to `normal` temporarily during day-to-day iteration.
+Artifact: `desktop/release/ShortDeck-<version>-win-portable.zip` — the standard `0.3.0` release is about 189 MB (zip, varies by version). The card-enabled slim package is about 206 MB; see [docs/packaging.md](../docs/packaging.md) for build commands. `compression: maximum` makes the zip stage very slow; switch to `normal` temporarily during day-to-day iteration.
 
 Unzip and run; data lands in the sibling `UserData/`:
 

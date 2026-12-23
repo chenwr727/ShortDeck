@@ -112,7 +112,7 @@ Electron 在开发态会复用已在运行的 `:4000` 后端。调试用 `SHORTD
 pnpm dist:win     # 构建 → electron-builder → 产物自检
 ```
 
-产物：`desktop/release/ShortDeck-<version>-win-portable.zip`，当前 `0.2.1` 标准包约 189 MB（发布 zip，随版本浮动）。带卡片的 slim 包约 206 MB，构建方式见 [docs/packaging.md](../docs/packaging.md)。`compression: maximum` 让 zip 阶段要跑很久，日常迭代可临时改成 `normal`。
+产物：`desktop/release/ShortDeck-<version>-win-portable.zip`，当前 `0.3.0` 标准包约 189 MB（发布 zip，随版本浮动）。带卡片的 slim 包约 206 MB，构建方式见 [docs/packaging.md](../docs/packaging.md)。`compression: maximum` 让 zip 阶段要跑很久，日常迭代可临时改成 `normal`。
 
 解压即用，数据落在同级 `UserData/`：
 
