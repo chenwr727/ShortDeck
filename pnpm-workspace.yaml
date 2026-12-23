@@ -10,6 +10,9 @@ publicHoistPattern:
   - react-dom
   - "@types/react"
   - "@types/react-dom"
+  # 服务端单测会直接 import remotion/src/text.ts，它按文件位置找 segmentit；
+  # CI 只装根 workspace（没有 remotion/node_modules），必须提升到根才能解析到
+  - segmentit
 
 # pnpm 12 用 allowBuilds 白名单放行依赖的构建脚本（esbuild 由 vite / tsx 引入）
 allowBuilds:
