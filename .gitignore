@@ -24,6 +24,9 @@ UserData/
 .tmp-*
 .playwright-cli/
 
+# Remotion 演示预览媒体（生成物，不随源码提交）
+docs/assets/remotion-preview/
+
 # 遗留目录（Python 版虚拟环境，可手动删除）
 .venv/
 

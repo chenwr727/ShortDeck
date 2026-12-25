@@ -1,13 +1,14 @@
 import { AbsoluteFill, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { wrapTitle } from "./text";
 import type { TitleCardProps } from "./TitleCard";
+import { HookSubtitle } from "./hook-subtitle";
 
 const FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif';
 
 /** 片头：居中大字 */
-export const TitleHero: React.FC<TitleCardProps> = ({ title, subtitle, label, accent = "#ff5a3c", bgImage }) => {
+export const TitleHero: React.FC<TitleCardProps> = ({ title, subtitle, label, accent = "#ff5a3c", bgImage, hook }) => {
   const frame = useCurrentFrame();
-  const { fps, width, height } = useVideoConfig();
+  const { fps, width, height, durationInFrames } = useVideoConfig();
 
   const fontSize = Math.round(width * 0.108);
   // 两侧各留 12%：居中大字不能伸进平台的右侧图标列
@@ -124,7 +125,16 @@ export const TitleHero: React.FC<TitleCardProps> = ({ title, subtitle, label, ac
                 textShadow: `0 ${Math.round(width * 0.006)}px ${Math.round(width * 0.03)}px rgba(0,0,0,0.6)`,
               }}
             >
-              {subtitle}
+              <HookSubtitle
+                text={subtitle}
+                frame={frame}
+                fps={fps}
+                durationInFrames={durationInFrames}
+                accent={accent}
+                fontSize={Math.round(width * 0.033)}
+                baseAlpha={0.84}
+                enabled={Boolean(hook)}
+              />
             </div>
           ) : null}
         </div>

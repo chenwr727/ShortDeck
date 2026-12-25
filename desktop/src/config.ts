@@ -65,6 +65,7 @@ export const DEFAULTS: AppConfig = {
   OUTRO_HANDLE: "",
   CHAPTER_DURATION: "2",
   CARD_ACCENT: "#ff5a3c",
+  CARD_THEME: "dark",
   SPEAKER_MAIN: "小简",
   SPEAKER_GUEST: "老陈",
 };

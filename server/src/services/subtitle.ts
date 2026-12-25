@@ -39,10 +39,14 @@ export interface AssOptions {
 
 export function formatAssTime(seconds: number): string {
   const clamped = Math.max(0, seconds);
-  const h = Math.floor(clamped / 3600);
-  const m = Math.floor((clamped % 3600) / 60);
-  const s = clamped % 60;
-  return `${h}:${String(m).padStart(2, "0")}:${s.toFixed(2).padStart(5, "0")}`;
+  // 先取整到「厘秒」再拆分进位：直接对秒 toFixed(2) 会把 59.999 写成 0:00:60.00 非法时间戳
+  const totalCs = Math.round((clamped + Number.EPSILON) * 100);
+  const cs = totalCs % 100;
+  const totalSec = (totalCs - cs) / 100;
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(cs).padStart(2, "0")}`;
 }
 
 /** 替换 ASS 语法字符 */
@@ -642,12 +646,7 @@ function plainIndexBefore(text: string, layoutIndex: number): number {
  * 传入 cue（start/marks）时按词时间让关键词在真正念到时才亮起：
  * 先用白色，到点用 ASS `\t` 在 140ms 内过渡到主色；念到之前保持普通字幕色。
  */
-export function applyAssHighlight(
-  layoutText: string,
-  patterns: string[],
-  accentHex: string,
-  cue?: { start: number; marks?: CueMark[] },
-): string {
+export function applyAssHighlight(layoutText: string, patterns: string[], accentHex: string, cue?: CueLike): string {
   const ranges = findHighlightRanges(layoutText, patterns);
   if (ranges.length === 0) return layoutText;
   const colour = hexToAssColour(accentHex) ?? "&H3C5AFF&";
@@ -660,7 +659,8 @@ export function applyAssHighlight(
       const plainStart = plainIndexBefore(layoutText, range.start);
       const absolute = markTimeAt(cue.marks, plainStart, cue.start);
       const relMs = Math.round((absolute - cue.start) * 1000);
-      if (relMs > 80) {
+      // 锚点晚于 cue.end（过期）或念到得够早：直接主色，绝不把 \t 排到这条字幕消失之后
+      if (relMs > 80 && !isLateMark(absolute, cue)) {
         // 先保持白色，等旁白念到这个词再切主色
         open = `{\\1c&HFFFFFF&\\t(${relMs},${relMs + 140},\\1c${colour})}`;
       }
@@ -671,7 +671,14 @@ export function applyAssHighlight(
   return out + layoutText.slice(cursor);
 }
 
-export type SubtitleMotion = "off" | "pop";
+export type SubtitleMotion = "off" | "pop" | "focus" | "rise" | "karaoke" | "stamp";
+
+/** 遮罩上升：整条字幕从遮罩下方升入并落定（毫秒，与 remotion/src/subtitle-motion.ts 同值） */
+export const SUBTITLE_RISE_MS = 340;
+/** 关键词盖章：关键词从放大状态压回原尺寸并显形（毫秒） */
+export const SUBTITLE_STAMP_MS = 180;
+/** 关键词盖章的起始放大倍数 */
+export const SUBTITLE_STAMP_FROM_SCALE = 1.48;
 
 /** 去标点正文字位 → 折行后 layoutText 下标（跳过 \N 与标点空白） */
 function layoutPlainMap(layoutText: string): number[] {
@@ -688,44 +695,60 @@ function layoutPlainMap(layoutText: string): number[] {
   return map;
 }
 
-/** 高亮词的颜色开关：有词时间时先白后主色，没有时直接主色 */
+/** 词锚点晚于 cue.end：说明开拍前已经念过，入场类动效应直接落定而不是等一个永远不会到的时刻 */
+function isLateMark(time: number, cue: CueLike): boolean {
+  return cue.end !== undefined && Number.isFinite(cue.end) && time >= cue.end - 1e-9;
+}
+
+/** 高亮词的颜色开关：有词时间时先白后主色，没有时直接主色；锚点已过期则直接主色 */
 function assColourOpen(layoutText: string, layoutIndex: number, colour: string, cue: CueLike): string {
   if (!cue.marks || cue.marks.length === 0) return `\\1c${colour}`;
   const plainStart = plainIndexBefore(layoutText, layoutIndex);
   const absolute = markTimeAt(cue.marks, plainStart, cue.start);
+  if (isLateMark(absolute, cue)) return `\\1c${colour}`;
   const relMs = Math.round((absolute - cue.start) * 1000);
   return relMs > 80 ? `\\1c&HFFFFFF&\\t(${relMs},${relMs + 140},\\1c${colour})` : `\\1c${colour}`;
 }
 
-type CueLike = { start: number; marks?: CueMark[] };
+type CueLike = { start: number; end?: number; marks?: CueMark[] };
 
-/**
- * 动效字幕 pop：按词时间锚点把每个词包成独立 ASS 覆盖块，
- * 词未念到时透明且略缩小，念到那一刻在 160ms 内放大到原尺寸并淡入。
- * 没有词时间时整句一起弹入；关键词高亮仍按原有时间在同一词块里切主色。
- */
-export function applyAssPop(layoutText: string, cue: CueLike, patterns: string[], accentHex?: string): string {
-  const colour = hexToAssColour(accentHex ?? "") ?? "&H3C5AFF&";
+/** 按词时间锚点把已折行文本切成入口块：每块从该词念到的时刻开始出现，块内包含其后的标点 */
+function assWordSpans(layoutText: string, cue: CueLike): { start: number; end: number; time: number }[] {
   const map = layoutPlainMap(layoutText);
   const wordMarks = (cue.marks ?? []).filter((mark) => mark.at < map.length);
   const spans: { start: number; end: number; time: number }[] = [];
   if (wordMarks.length === 0) {
     spans.push({ start: 0, end: layoutText.length, time: cue.start });
-  } else {
-    for (let i = 0; i < wordMarks.length; i++) {
-      const mark = wordMarks[i] as CueMark;
-      const next = wordMarks[i + 1];
-      const start = i === 0 ? 0 : (map[mark.at] ?? layoutText.length);
-      const end = next ? (map[next.at] ?? layoutText.length) : layoutText.length;
-      if (end > start) spans.push({ start, end, time: mark.time });
-    }
+    return spans;
   }
+  for (let i = 0; i < wordMarks.length; i++) {
+    const mark = wordMarks[i] as CueMark;
+    const next = wordMarks[i + 1];
+    const start = i === 0 ? 0 : (map[mark.at] ?? layoutText.length);
+    const end = next ? (map[next.at] ?? layoutText.length) : layoutText.length;
+    if (end > start) spans.push({ start, end, time: mark.time });
+  }
+  return spans;
+}
 
+/**
+ * 动效字幕的公共骨架：按词时间锚点把每个词包成独立 ASS 覆盖块，
+ * 入场标签由 motionTag 决定；关键词高亮仍按原有时间在同一词块里切主色。
+ */
+function applyAssWordMotion(
+  layoutText: string,
+  cue: CueLike,
+  patterns: string[],
+  colour: string,
+  motionTag: (relMs: number) => string,
+): string {
+  const spans = assWordSpans(layoutText, cue);
   const ranges = patterns.length > 0 ? findHighlightRanges(layoutText, patterns) : [];
   let out = "";
   for (const span of spans) {
-    const popRel = Math.max(0, Math.round((span.time - cue.start) * 1000));
-    const popTag = `\\alpha&HFF&\\fscx88\\fscy88\\t(${popRel},${popRel + 160},\\alpha&H00&\\fscx100\\fscy100)`;
+    // 负值哨兵 = 锚点晚于 cue.end，motionTag 据此直接给落定样式
+    const relMs = isLateMark(span.time, cue) ? -1 : Math.max(0, Math.round((span.time - cue.start) * 1000));
+    const entryTag = motionTag(relMs);
 
     const pieces: { start: number; end: number; hl: boolean }[] = [];
     let cursor = span.start;
@@ -743,7 +766,7 @@ export function applyAssPop(layoutText: string, cue: CueLike, patterns: string[]
     pieces.forEach((piece, index) => {
       const text = layoutText.slice(piece.start, piece.end);
       if (index === 0) {
-        out += `{${popTag}}`;
+        out += `{${entryTag}}`;
         if (piece.hl) out += `{${assColourOpen(layoutText, piece.start, colour, cue)}}`;
       } else if (piece.hl) {
         out += `{${assColourOpen(layoutText, piece.start, colour, cue)}}`;
@@ -755,6 +778,275 @@ export function applyAssPop(layoutText: string, cue: CueLike, patterns: string[]
     out += "{\\r}";
   }
   return out;
+}
+
+/**
+ * 动效字幕 pop：词未念到时透明且略缩小，念到那一刻在 160ms 内放大到原尺寸并淡入。
+ * 没有词时间时整句一起弹入；关键词高亮仍按原有时间在同一词块里切主色。
+ */
+export function applyAssPop(layoutText: string, cue: CueLike, patterns: string[], accentHex?: string): string {
+  const colour = hexToAssColour(accentHex ?? "") ?? "&H3C5AFF&";
+  return applyAssWordMotion(layoutText, cue, patterns, colour, (relMs) => {
+    if (relMs < 0) return "\\alpha&H00&\\fscx100\\fscy100";
+    return `\\alpha&HFF&\\fscx88\\fscy88\\t(${relMs},${relMs + 160},\\alpha&H00&\\fscx100\\fscy100)`;
+  });
+}
+
+/**
+ * focus 的解析曲线（与 remotion/src/subtitle-motion.ts 的 subtitleFocusCurve 同源）：
+ * - 透明度：前 35% 窗口（98ms）线性 0→1，先显形；
+ * - 模糊：整段 280ms 从 6 脚本 px 按三次缓出收干到 0；
+ * - 缩放：整段 280ms 从 94% 按三次缓出回到 100%。
+ * ASS 的 \t 只支持幂函数，无法原生表达 (1-t)^3；这里把曲线切成 SUBTITLE_FOCUS_STAGES 段折线，
+ * 每段一个 \t，时间首尾相接（libass 顺序应用，每段从上一段末尾值继续）。
+ */
+export const SUBTITLE_FOCUS_MS = 280;
+export const SUBTITLE_FOCUS_BLUR = 6;
+export const SUBTITLE_FOCUS_STAGES = 4;
+export const SUBTITLE_FOCUS_OPACITY_PORTION = 0.35;
+
+const assNum = (value: number): string => String(Number(value.toFixed(2)));
+
+/** focus 单个词的入口标签序列；relMs < 0 表示锚点过期，直接落定（不透明、无模糊、原尺寸） */
+export function assFocusEntry(relMs: number): string {
+  if (relMs < 0) return "\\alpha&H00&\\blur0\\fscx100\\fscy100";
+  const t = Math.max(0, Math.round(relMs));
+  const parts: string[] = [`\\alpha&HFF&\\blur${SUBTITLE_FOCUS_BLUR}\\fscx94\\fscy94`];
+  const alphaEnd = t + Math.round(SUBTITLE_FOCUS_MS * SUBTITLE_FOCUS_OPACITY_PORTION);
+  parts.push(`\\t(${t},${alphaEnd},\\alpha&H00&)`);
+  // 折线的节点：三次缓出到第 i/N 个时间处，blur/scale 分别走了多少
+  const nodes = Array.from({ length: SUBTITLE_FOCUS_STAGES + 1 }, (_, i) => {
+    const raw = i / SUBTITLE_FOCUS_STAGES;
+    const progress = 1 - Math.pow(1 - raw, 3);
+    return {
+      at: t + Math.round(SUBTITLE_FOCUS_MS * raw),
+      blur: SUBTITLE_FOCUS_BLUR * (1 - progress),
+      scale: 94 + 6 * progress,
+    };
+  });
+  for (let i = 1; i < nodes.length; i++) {
+    const from = nodes[i - 1]!;
+    const to = nodes[i]!;
+    // 末段固定收到整数目标值，避免 99.99 之类的浮点尾巴
+    const blur = i === nodes.length - 1 ? 0 : to.blur;
+    const scale = i === nodes.length - 1 ? 100 : to.scale;
+    parts.push(`\\t(${from.at},${to.at},\\blur${assNum(blur)}\\fscx${assNum(scale)}\\fscy${assNum(scale)})`);
+  }
+  return parts.join("");
+}
+
+/**
+ * 动效字幕 focus：逐词虚焦聚焦。词未念到时透明、略小且带高斯模糊，
+ * 念到后在 280ms 内按三条曲线落到清晰（半透明先在前 35% 显形，模糊与缩放全程三次缓出，不回弹）。
+ * 没有词时间时整句一起聚焦；关键词高亮仍按原有时间在同一词块里切主色。
+ */
+export function applyAssFocus(layoutText: string, cue: CueLike, patterns: string[], accentHex?: string): string {
+  const colour = hexToAssColour(accentHex ?? "") ?? "&H3C5AFF&";
+  return applyAssWordMotion(layoutText, cue, patterns, colour, assFocusEntry);
+}
+
+/**
+ * 动效字幕 rise：遮罩上升。
+ * 整条字幕（含折行）从最终位置下方升入，用固定的矩形遮罩把还在下方的部分裁掉，
+ * `\move` 走完后停在原位，之后完全静止；关键词仍按原有词时间从白色过渡到主色。
+ * `\move` 会覆盖内置的底边居中定位，必须按 Alignment 2 的锚点（画面底边居中的 MarginV 处）给出坐标；
+ * 位移量 = 块高（1.17 × 行数 × size）+ 遮罩下沿余量（0.35em + 描边 + 阴影 + 取整）+ 顶部描边，
+ * 保证第 0 帧整块文字（含描边）都在遮罩之外；落定后遮罩上下仍包住整块墨迹。
+ * 只用于 Subtitle 样式（Alignment 2，底边居中）。
+ */
+export function applyAssRise(
+  layoutText: string,
+  cue: CueLike,
+  patterns: string[],
+  accentHex: string | undefined,
+  box: {
+    width: number;
+    height: number;
+    subtitleSize: number;
+    subtitleMarginV: number;
+    subtitleOutline?: number;
+    subtitleShadow?: number;
+  },
+): string {
+  const colour = hexToAssColour(accentHex ?? "") ?? "&H3C5AFF&";
+  const lines = Math.max(1, layoutText.split("\\N").length);
+  const size = Math.max(1, box.subtitleSize);
+  const cx = Math.round(box.width / 2);
+  const yEnd = Math.round(box.height - box.subtitleMarginV);
+  /*
+   * 与 remotion/src/subtitle-motion.ts 的 subtitleRiseGeometry 同式（单位脚本 px）：
+   * 块高 = 1.17 × 行数 × size；遮罩上下各多留 0.25em / 0.35em，再按本样式的 outline、shadow 外扩，
+   * 保证落定后描边/阴影不被切、首帧整块（含顶部描边）都在遮罩下沿之外。
+   */
+  const block = 1.17 * lines * size;
+  const outline = Math.max(0, box.subtitleOutline ?? 0);
+  const shadow = Math.max(0, box.subtitleShadow ?? 0);
+  const clipTopOffset = block + 0.25 * size + outline;
+  const clipBottomOffset = 0.35 * size + outline + shadow + 0.02 * size;
+  const drop = block + clipBottomOffset + outline + 0.02 * size;
+  const clipTop = Math.floor(yEnd - clipTopOffset);
+  const clipBottom = Math.floor(yEnd + clipBottomOffset);
+  const startY = Math.ceil(yEnd + drop);
+  const head = `\\move(${cx},${startY},${cx},${yEnd},0,${SUBTITLE_RISE_MS})\\clip(0,${clipTop},${Math.round(box.width)},${clipBottom})`;
+
+  const ranges = patterns.length > 0 ? findHighlightRanges(layoutText, patterns) : [];
+  if (ranges.length === 0) return `{${head}}${layoutText}`;
+  // 关键词只换颜色、不加会重置整条定位的 \r，否则 \move / \clip 会被清掉
+  let out = `{${head}}`;
+  let cursor = 0;
+  for (const range of ranges) {
+    out += layoutText.slice(cursor, range.start);
+    out += `{${assColourOpen(layoutText, range.start, colour, cue)}}${layoutText.slice(range.start, range.end)}{\\1c&HFFFFFF&}`;
+    cursor = range.end;
+  }
+  return out + layoutText.slice(cursor);
+}
+
+/**
+ * 动效字幕 karaoke：卡拉 OK 填色。
+ * 原生 ASS 逐词 `\kf` 扫描：未念到是白色（SecondaryColour），念到的那一刻起按该词时长从左到右扫成主色
+ * （PrimaryColour），扫过的部分保持主色；第一个词之前的空档用一个不含文字的 `\k` 占位，
+ * 最后一个词扫到 cue 结束。没有词时间时整句在 cue 时长内扫一遍。
+ * 整句最终都会是主色，所以这种风格下不再叠加关键词高亮（高亮本来就包含在填色里）。
+ */
+export function applyAssKaraoke(
+  layoutText: string,
+  cue: { start: number; end: number; marks?: CueMark[] },
+  accentHex?: string,
+): string {
+  const colour = hexToAssColour(accentHex ?? "") ?? "&H3C5AFF&";
+  const spans = assWordSpans(layoutText, cue);
+  // ASS 的 \k / \kf 时长单位是「厘秒」，这里全程用厘秒计算，标签里的数字直接可用
+  const totalCs = Math.max(1, Math.round((cue.end - cue.start) * 100));
+  const late = (time: number) => time >= cue.end - 1e-9;
+  const hasWordMarks = spans.length > 1 || (cue.marks ?? []).some((mark) => mark.at < markPlainText(layoutText).length);
+  // 已经过期（锚点在 cue.end 或之后）的词：开拍前念过，从一开始就是主色，不参与扫描
+  const toCs = (seconds: number) => Math.max(0, Math.min(totalCs, Math.round((seconds - cue.start) * 100)));
+
+  /*
+   * libass 中 \kf 的新效果段必须紧贴在新行的第一个可见字形前；
+   * 直接把 {\kf..} 写在 \N 前会把换行算进上一段扫描，或让下一行落入上一段的时长。
+   * 所以按 \N 拆成物理行，每行单独计扫描时长（有词时间：该行所有词的实际区间之和；
+   * 无词时间：按该行可见字数占全句的比例分总时长，先扫完上一行再扫下一行——与 Remotion karaokeTimeline 一致）。
+   * 无词时间时不再把整段 \N 文本放进一个 {\kf}。
+   */
+  if (!hasWordMarks) {
+    const plainLines = layoutText.split("\\N");
+    const visibleCount = plainLines.map((line) => Array.from(line).filter((ch) => !MARK_SKIP.test(ch)).length);
+    const totalVisible = visibleCount.reduce((sum, n) => sum + n, 0) || 1;
+    let out = `{\\1c${colour}\\2c&HFFFFFF&}`;
+    let consumed = 0;
+    plainLines.forEach((line, index) => {
+      if (index > 0) out += "\\N";
+      if (!line) return;
+      const visible = visibleCount[index] ?? 0;
+      const isLastVisible = visibleCount.slice(index + 1).every((n) => n === 0);
+      const start = Math.round((totalCs * consumed) / totalVisible);
+      consumed += visible;
+      const end = isLastVisible ? totalCs : Math.round((totalCs * consumed) / totalVisible);
+      // 每个物理行各自一个 {\kf}，紧贴该行第一个字符；\N 留在标签外，不占扫描时长
+      out += visible > 0 ? `{\\kf${Math.max(0, end - start)}}${line}` : line;
+    });
+    return out;
+  }
+
+  /*
+   * 有词时间：每个词从自己念到的时刻扫到下一个词开始，最后一个词扫到 cue.end；
+   * 一部分词已过期（锚点在 cue.end 之后）时，这些词从一开始就是主色，未过期的词仍照常扫描。
+   * 按原始布局顺序逐词输出，\N 留在它原本所在的词块尾部，不单独占扫描时长。
+   */
+  const timed: { line: string; from: number; to: number }[] = [];
+  let cursor = 0;
+  for (let i = 0; i < spans.length; i++) {
+    const span = spans[i] as { start: number; end: number; time: number };
+    const next = spans[i + 1];
+    const expired = late(span.time);
+    const from = expired ? cursor : Math.max(cursor, toCs(span.time));
+    const to = expired ? cursor : next && !late(next.time) ? Math.max(from, toCs(next.time)) : totalCs;
+    timed.push({ line: layoutText.slice(span.start, span.end), from, to });
+    cursor = to;
+  }
+  let out = `{\\1c${colour}\\2c&HFFFFFF&}`;
+  let clock = 0;
+  for (const item of timed) {
+    // 前一个词结束后到本词开始前的空档用 \k 占位，不把空档算进任何一个词自己的扫描
+    if (item.from > clock) out += `{\\k${item.from - clock}}`;
+    out += `{\\kf${Math.max(0, item.to - item.from)}}${item.line}`;
+    clock = item.to;
+  }
+  // 末尾只剩空档才需要占位（clock === 0 说明整句都是过期词，静态主色即可，不补空标签）
+  if (clock > 0 && clock < totalCs) out += `{\\k${totalCs - clock}}`;
+  return out;
+}
+
+/**
+ * 动效字幕 stamp：关键词盖章。
+ * 普通文字一上屏就是白色；关键词（与卡片联动的 highlight）先不显示主色填充（描边与阴影始终可见），
+ * 等旁白念到它时从 1.48 倍、透明填充在 180ms 内压回原尺寸并显形为主色，像盖下一枚章；落定后保持主色不动。
+ * 只有关键词本字参与盖章：命中区间里夹带的逗号、空白与 \N 保持静态白字，不缩放、不隐藏。
+ * 没有词时间或关键词就在句首时直接以主色出现；没有关键词时整条字幕保持静态白色。
+ * 缩放只作用于关键词字形，相邻文字会随之让位再回位，属正常的逐帧重排。
+ */
+export function applyAssStamp(layoutText: string, cue: CueLike, patterns: string[], accentHex?: string): string {
+  if (patterns.length === 0) return layoutText;
+  const ranges = findHighlightRanges(layoutText, patterns);
+  if (ranges.length === 0) return layoutText;
+  const colour = hexToAssColour(accentHex ?? "") ?? "&H3C5AFF&";
+  const fromScale = Math.round(SUBTITLE_STAMP_FROM_SCALE * 100);
+  /*
+   * 只盖关键词本字：findHighlightRanges 会把命中末尾之后的标点/空白一并包进来（静态高亮想连标点一起变色）。
+   * stamp 若缩放/隐藏整个区间，标点会先消失、跟着放大再回弹，明显不是印章。这里把每个命中区间
+   * 修剪成若干段「连续可见字」（跳过标点空白与 \N），标点和换行保持静态白字，每一段可见字是一枚章。
+   */
+  const runs: { start: number; end: number }[] = [];
+  for (const range of ranges) {
+    let runStart = -1;
+    for (let at = range.start; at < range.end && at < layoutText.length;) {
+      // \N 是两个字符的折行转义：整体当不可见分隔符跳过，绝不能把 N 当成关键词字母一起盖章
+      if (layoutText[at] === "\\" && layoutText[at + 1] === "N") {
+        if (runStart >= 0) {
+          runs.push({ start: runStart, end: at });
+          runStart = -1;
+        }
+        at += 2;
+        continue;
+      }
+      const visible = !MARK_SKIP.test(layoutText[at] as string);
+      if (visible && runStart < 0) runStart = at;
+      if (!visible && runStart >= 0) {
+        runs.push({ start: runStart, end: at });
+        runStart = -1;
+      }
+      at += 1;
+    }
+    if (runStart >= 0) runs.push({ start: runStart, end: range.end });
+  }
+  if (runs.length === 0) return layoutText;
+  let out = "";
+  let cursor = 0;
+  for (const run of runs) {
+    if (run.start < cursor) continue;
+    out += layoutText.slice(cursor, run.start);
+    const text = layoutText.slice(run.start, run.end);
+    let relMs: number | undefined;
+    if (cue.marks && cue.marks.length > 0) {
+      const plainStart = plainIndexBefore(layoutText, run.start);
+      const absolute = markTimeAt(cue.marks, plainStart, cue.start);
+      relMs = isLateMark(absolute, cue) ? 0 : Math.round((absolute - cue.start) * 1000);
+    }
+    if (relMs === undefined || relMs <= 40) {
+      out += `{\\1c${colour}}${text}{\\1c&HFFFFFF&}`;
+    } else {
+      // 只藏主色填充（\1a），描边与阴影始终可见；位移动画也只动 1a / fscx / fscy，落定后逐项复位
+      out +=
+        `{\\1c${colour}\\1a&HFF&\\fscx${fromScale}\\fscy${fromScale}` +
+        `\\t(${relMs},${relMs + SUBTITLE_STAMP_MS},\\1a&H00&\\fscx100\\fscy100)}` +
+        text +
+        `{\\1c&HFFFFFF&\\1a&H00&\\fscx100\\fscy100}`;
+    }
+    cursor = run.end;
+  }
+  return out + layoutText.slice(cursor);
 }
 
 /**
@@ -878,6 +1170,14 @@ export function buildAss(
     if (cue.style === "Subtitle") {
       if (motion === "pop") {
         decorated = applyAssPop(laid, cue, patterns, highlightAccent);
+      } else if (motion === "focus") {
+        decorated = applyAssFocus(laid, cue, patterns, highlightAccent);
+      } else if (motion === "rise") {
+        decorated = applyAssRise(laid, cue, patterns, highlightAccent, o);
+      } else if (motion === "karaoke") {
+        decorated = applyAssKaraoke(laid, cue, highlightAccent);
+      } else if (motion === "stamp") {
+        decorated = applyAssStamp(laid, cue, patterns, highlightAccent);
       } else if (highlightAccent && patterns.length > 0) {
         decorated = applyAssHighlight(laid, patterns, highlightAccent, cue);
       }

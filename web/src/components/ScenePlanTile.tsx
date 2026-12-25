@@ -5,6 +5,8 @@ import type { MaterialItem, ScenePlanScene } from "../types";
 
 const SCENE_TEMPLATES = [
   "StatementCard",
+  "UnderlineCard",
+  "WheelCard",
   "StatCard",
   "CompareCard",
   "TimelineCard",
@@ -13,13 +15,49 @@ const SCENE_TEMPLATES = [
   "ListCard",
 ];
 
+/**
+ * 与 server/src/pipeline/scenes.ts 的 applySceneEdits 口径一致。
+ * web 与 server 不共享包，这里手抄一份常量；改服务端限制时两边一起改。
+ */
+const MAX_STATEMENT_TITLE = 18;
+const MAX_STATEMENT_SUBTITLE = 14;
+const MAX_STATEMENT_EMPHASIS = 8;
+const MAX_UNDERLINE_TITLE = 12;
+/** 服务端编辑时按 MAX_UNDERLINE_PASSAGE + 1 收：多出来的一格留给句末标点 */
+const MAX_UNDERLINE_PASSAGE = 52;
+const MAX_UNDERLINE_PASSAGE_INPUT = MAX_UNDERLINE_PASSAGE + 1;
+const MAX_UNDERLINE_EMPHASIS = 10;
+const MAX_WHEEL_NOTE = 16;
+const MAX_WHEEL_ITEM_LENGTH = 8;
+const DEFAULT_TITLE_MAX = 14;
+/** 以下沿用 SceneEdit 编辑路径里 cleanCardText 的上限（数据卡 / 对比卡 / 时间线 / 要点等） */
+const MAX_STAT_VALUE = 10;
+const MAX_STAT_CAPTION = 22;
+const MAX_STAT_NOTE = 22;
+const MAX_COMPARE_NAME = 8;
+const MAX_COMPARE_STANCE = 24;
+const MAX_PERSON_ROLE = 22;
+const MAX_PERSON_LINE = 24;
+const MAX_TIMELINE_TIME = 10;
+const MAX_TIMELINE_TEXT = 16;
+const MAX_BEAT_TEXT = 14;
+
 interface SceneDraft {
   title: string;
   subtitle: string;
   emphasis: string;
+  passage: string;
+  /** 引文类卡的纸感主题："" = 未指定（沿用默认深色）/ "dark" / "paper" */
+  theme: string;
+  /** StatementCard 强调词的手绘标注："" = 缺省（强调线）/ "underline" / "circle" / "strike" */
+  annotation: string;
+  /** WheelCard：候选词（第一项是答案）与落定后的揭晓句 */
+  items: string[];
+  note: string;
   role: string;
   line: string;
-  stat: { value: string; caption: string; note: string };
+  /** chart："" = 柱状图（默认）/ "line" 折线图 / "pie" 饼图 */
+  stat: { value: string; caption: string; note: string; chart: string };
   compare: { leftName: string; leftStance: string; rightName: string; rightStance: string };
   timeline: { time: string; text: string }[];
   beats: string[];
@@ -31,12 +69,18 @@ function draftOf(scene: ScenePlanScene): SceneDraft {
     title: spec.title ?? "",
     subtitle: spec.subtitle ?? "",
     emphasis: spec.emphasis ?? "",
+    passage: spec.passage ?? "",
+    theme: spec.theme ?? "",
+    annotation: spec.annotation ?? "",
+    items: spec.wheel?.items ?? [],
+    note: spec.wheel?.note ?? "",
     role: spec.role ?? "",
     line: spec.line ?? "",
     stat: {
       value: spec.stat?.value ?? "",
       caption: spec.stat?.caption ?? "",
       note: spec.stat?.note ?? "",
+      chart: spec.stat?.chart?.kind ?? "",
     },
     compare: {
       leftName: spec.compare?.left.name ?? "",
@@ -55,6 +99,15 @@ function payloadOf(scene: ScenePlanScene, draft: SceneDraft, index: number): Sce
   if (composition === "StatementCard") {
     edit.subtitle = draft.subtitle;
     edit.emphasis = draft.emphasis;
+    edit.theme = draft.theme;
+    edit.annotation = draft.annotation;
+  } else if (composition === "UnderlineCard") {
+    edit.passage = draft.passage;
+    edit.emphasis = draft.emphasis;
+    edit.theme = draft.theme;
+  } else if (composition === "WheelCard") {
+    edit.items = draft.items;
+    edit.note = draft.note;
   } else if (composition === "StatCard") {
     edit.stat = { ...draft.stat };
     if (scene.spec.beats?.length) edit.beats = draft.beats.map((text) => ({ text }));
@@ -84,9 +137,17 @@ interface SceneFieldProps {
 }
 
 function SceneField({ label, value, maxLength, disabled, onChange }: SceneFieldProps) {
+  const count = Array.from(value).length;
   return (
     <label className="scene-field">
-      <span>{label}</span>
+      <span style={{ display: "flex", justifyContent: "space-between", gap: 6 }}>
+        <span>{label}</span>
+        {maxLength !== undefined ? (
+          <span style={{ opacity: 0.65, fontVariantNumeric: "tabular-nums" }}>
+            {count}/{maxLength}
+          </span>
+        ) : null}
+      </span>
       <input
         className="text-input"
         type="text"
@@ -95,6 +156,35 @@ function SceneField({ label, value, maxLength, disabled, onChange }: SceneFieldP
         disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
       />
+    </label>
+  );
+}
+
+interface SceneSelectProps {
+  label: string;
+  value: string;
+  options: { value: string; label: string }[];
+  disabled: boolean;
+  onChange: (value: string) => void;
+}
+
+/** 下拉型场景字段（目前只有主题：跟随默认 / 深色 / 浅色纸感） */
+function SceneSelect({ label, value, options, disabled, onChange }: SceneSelectProps) {
+  return (
+    <label className="scene-field">
+      <span>{label}</span>
+      <select
+        className="text-input"
+        value={value}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.value)}
+      >
+        {options.map((option) => (
+          <option key={option.value} value={option.value}>
+            {option.label}
+          </option>
+        ))}
+      </select>
     </label>
   );
 }
@@ -165,7 +255,11 @@ export function ScenePlanTile({
   function renderFields(scene: ScenePlanScene, draft: SceneDraft, index: number) {
     const composition = scene.spec.compositionId;
     const titleMax =
-      composition === "StatementCard" || composition === "PersonCard" || composition === "PersonCardHero" ? 18 : 14;
+      composition === "UnderlineCard"
+        ? MAX_UNDERLINE_TITLE
+        : composition === "StatementCard" || composition === "PersonCard" || composition === "PersonCardHero"
+          ? MAX_STATEMENT_TITLE
+          : DEFAULT_TITLE_MAX;
     const fields = [
       <SceneField
         key="title"
@@ -183,7 +277,7 @@ export function ScenePlanTile({
           key="subtitle"
           label={t("material.sceneEditSubtitle")}
           value={draft.subtitle}
-          maxLength={14}
+          maxLength={MAX_STATEMENT_SUBTITLE}
           disabled={disabled}
           onChange={(value) => update(index, (current) => ({ ...current, subtitle: value }))}
         />,
@@ -191,11 +285,103 @@ export function ScenePlanTile({
           key="emphasis"
           label={t("material.sceneEditEmphasis")}
           value={draft.emphasis}
-          maxLength={8}
+          maxLength={MAX_STATEMENT_EMPHASIS}
           disabled={disabled}
           onChange={(value) => update(index, (current) => ({ ...current, emphasis: value }))}
         />,
+        <SceneSelect
+          key="theme"
+          label={t("material.sceneEditTheme")}
+          value={draft.theme}
+          options={[
+            { value: "", label: t("material.sceneEditThemeDefault") },
+            { value: "dark", label: t("material.sceneEditThemeDark") },
+            { value: "paper", label: t("material.sceneEditThemePaper") },
+          ]}
+          disabled={disabled}
+          onChange={(value) => update(index, (current) => ({ ...current, theme: value }))}
+        />,
+        <SceneSelect
+          key="annotation"
+          label={t("material.sceneEditAnnotation")}
+          value={draft.annotation}
+          options={[
+            { value: "", label: t("material.sceneEditAnnotationDefault") },
+            { value: "underline", label: t("material.sceneEditAnnotationUnderline") },
+            { value: "circle", label: t("material.sceneEditAnnotationCircle") },
+            { value: "strike", label: t("material.sceneEditAnnotationStrike") },
+          ]}
+          disabled={disabled}
+          onChange={(value) => update(index, (current) => ({ ...current, annotation: value }))}
+        />,
       );
+    }
+
+    if (composition === "UnderlineCard") {
+      fields.push(
+        <SceneField
+          key="passage"
+          label={t("material.sceneEditPassage")}
+          value={draft.passage}
+          maxLength={MAX_UNDERLINE_PASSAGE_INPUT}
+          disabled={disabled}
+          onChange={(value) => update(index, (current) => ({ ...current, passage: value }))}
+        />,
+        <SceneField
+          key="emphasis"
+          label={t("material.sceneEditUnderline")}
+          value={draft.emphasis}
+          maxLength={MAX_UNDERLINE_EMPHASIS}
+          disabled={disabled}
+          onChange={(value) => update(index, (current) => ({ ...current, emphasis: value }))}
+        />,
+        <SceneSelect
+          key="theme"
+          label={t("material.sceneEditTheme")}
+          value={draft.theme}
+          options={[
+            { value: "", label: t("material.sceneEditThemeDefault") },
+            { value: "dark", label: t("material.sceneEditThemeDark") },
+            { value: "paper", label: t("material.sceneEditThemePaper") },
+          ]}
+          disabled={disabled}
+          onChange={(value) => update(index, (current) => ({ ...current, theme: value }))}
+        />,
+      );
+    }
+
+    if (composition === "WheelCard") {
+      fields.push(
+        <SceneField
+          key="wheel-note"
+          label={t("material.sceneEditWheelNote")}
+          value={draft.note}
+          maxLength={MAX_WHEEL_NOTE}
+          disabled={disabled}
+          onChange={(value) => update(index, (current) => ({ ...current, note: value }))}
+        />,
+      );
+      draft.items.forEach((item, itemIndex) => {
+        fields.push(
+          <SceneField
+            key={`wheel-item-${itemIndex}`}
+            label={
+              itemIndex === 0
+                ? t("material.sceneEditWheelAnswer")
+                : t("material.sceneEditWheelOption", { n: itemIndex + 1 })
+            }
+            value={item}
+            maxLength={MAX_WHEEL_ITEM_LENGTH}
+            disabled={disabled}
+            onChange={(value) =>
+              update(index, (current) => ({
+                ...current,
+                items: current.items.map((one, i) => (i === itemIndex ? value : one)),
+              }))
+            }
+          />,
+        );
+      });
     }
 
     if (composition === "StatCard") {
@@ -204,7 +390,7 @@ export function ScenePlanTile({
           key="stat-value"
           label={t("material.sceneEditValue")}
           value={draft.stat.value}
-          maxLength={10}
+          maxLength={MAX_STAT_VALUE}
           disabled={disabled}
           onChange={(value) => update(index, (current) => ({ ...current, stat: { ...current.stat, value } }))}
         />,
@@ -212,7 +398,7 @@ export function ScenePlanTile({
           key="stat-caption"
           label={t("material.sceneEditCaption")}
           value={draft.stat.caption}
-          maxLength={22}
+          maxLength={MAX_STAT_CAPTION}
           disabled={disabled}
           onChange={(value) => update(index, (current) => ({ ...current, stat: { ...current.stat, caption: value } }))}
         />,
@@ -220,9 +406,21 @@ export function ScenePlanTile({
           key="stat-note"
           label={t("material.sceneEditNote")}
           value={draft.stat.note}
-          maxLength={22}
+          maxLength={MAX_STAT_NOTE}
           disabled={disabled}
           onChange={(value) => update(index, (current) => ({ ...current, stat: { ...current.stat, note: value } }))}
+        />,
+        <SceneSelect
+          key="stat-chart"
+          label={t("material.sceneEditChart")}
+          value={draft.stat.chart}
+          options={[
+            { value: "", label: t("material.sceneEditChartBars") },
+            { value: "line", label: t("material.sceneEditChartLine") },
+            { value: "pie", label: t("material.sceneEditChartPie") },
+          ]}
+          disabled={disabled}
+          onChange={(value) => update(index, (current) => ({ ...current, stat: { ...current.stat, chart: value } }))}
         />,
       );
     }
@@ -233,7 +431,7 @@ export function ScenePlanTile({
           key="left-name"
           label={t("material.sceneEditLeftName")}
           value={draft.compare.leftName}
-          maxLength={8}
+          maxLength={MAX_COMPARE_NAME}
           disabled={disabled}
           onChange={(value) =>
             update(index, (current) => ({ ...current, compare: { ...current.compare, leftName: value } }))
@@ -243,7 +441,7 @@ export function ScenePlanTile({
           key="left-stance"
           label={t("material.sceneEditLeftStance")}
           value={draft.compare.leftStance}
-          maxLength={24}
+          maxLength={MAX_COMPARE_STANCE}
           disabled={disabled}
           onChange={(value) =>
             update(index, (current) => ({ ...current, compare: { ...current.compare, leftStance: value } }))
@@ -253,7 +451,7 @@ export function ScenePlanTile({
           key="right-name"
           label={t("material.sceneEditRightName")}
           value={draft.compare.rightName}
-          maxLength={8}
+          maxLength={MAX_COMPARE_NAME}
           disabled={disabled}
           onChange={(value) =>
             update(index, (current) => ({ ...current, compare: { ...current.compare, rightName: value } }))
@@ -263,7 +461,7 @@ export function ScenePlanTile({
           key="right-stance"
           label={t("material.sceneEditRightStance")}
           value={draft.compare.rightStance}
-          maxLength={24}
+          maxLength={MAX_COMPARE_STANCE}
           disabled={disabled}
           onChange={(value) =>
             update(index, (current) => ({ ...current, compare: { ...current.compare, rightStance: value } }))
@@ -278,7 +476,7 @@ export function ScenePlanTile({
           key="role"
           label={t("material.sceneEditRole")}
           value={draft.role}
-          maxLength={22}
+          maxLength={MAX_PERSON_ROLE}
           disabled={disabled}
           onChange={(value) => update(index, (current) => ({ ...current, role: value }))}
         />,
@@ -286,7 +484,7 @@ export function ScenePlanTile({
           key="line"
           label={t("material.sceneEditLine")}
           value={draft.line}
-          maxLength={24}
+          maxLength={MAX_PERSON_LINE}
           disabled={disabled}
           onChange={(value) => update(index, (current) => ({ ...current, line: value }))}
         />,
@@ -300,7 +498,7 @@ export function ScenePlanTile({
             key={`timeline-time-${nodeIndex}`}
             label={`${t("material.sceneEditTime")} ${nodeIndex + 1}`}
             value={node.time}
-            maxLength={10}
+            maxLength={MAX_TIMELINE_TIME}
             disabled={disabled}
             onChange={(value) => updateTimeline(index, nodeIndex, { time: value })}
           />,
@@ -308,7 +506,7 @@ export function ScenePlanTile({
             key={`timeline-text-${nodeIndex}`}
             label={`${t("material.sceneEditText")} ${nodeIndex + 1}`}
             value={node.text}
-            maxLength={16}
+            maxLength={MAX_TIMELINE_TEXT}
             disabled={disabled}
             onChange={(value) => updateTimeline(index, nodeIndex, { text: value })}
           />,
@@ -329,7 +527,7 @@ export function ScenePlanTile({
             key={`beat-${beatIndex}`}
             label={`${beatLabel} ${beatIndex + 1}`}
             value={beat}
-            maxLength={14}
+            maxLength={MAX_BEAT_TEXT}
             disabled={disabled}
             onChange={(value) => updateBeat(index, beatIndex, value)}
           />,

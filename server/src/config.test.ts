@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DEFAULTS, subtitleMotion, visualMode } from "./config.js";
+import { cardTheme, DEFAULTS, subtitleMotion, visualMode } from "./config.js";
 
 test("VISUAL_MODE 解析：默认 hybrid，未知值回退 hybrid", () => {
   assert.equal(DEFAULTS.VISUAL_MODE, "hybrid");
@@ -12,10 +12,15 @@ test("VISUAL_MODE 解析：默认 hybrid，未知值回退 hybrid", () => {
   assert.equal(visualMode({ ...DEFAULTS, VISUAL_MODE: "" }), "hybrid");
 });
 
-test("SUBTITLE_MOTION 解析：默认 off，仅 pop 生效", () => {
+test("SUBTITLE_MOTION 解析：默认 off，pop / focus 生效，其它值回落 off", () => {
   assert.equal(DEFAULTS.SUBTITLE_MOTION, "off");
   assert.equal(subtitleMotion({ ...DEFAULTS, SUBTITLE_MOTION: "pop" }), "pop");
   assert.equal(subtitleMotion({ ...DEFAULTS, SUBTITLE_MOTION: " POP " }), "pop");
+  assert.equal(subtitleMotion({ ...DEFAULTS, SUBTITLE_MOTION: "focus" }), "focus");
+  assert.equal(subtitleMotion({ ...DEFAULTS, SUBTITLE_MOTION: " Focus " }), "focus");
+  assert.equal(subtitleMotion({ ...DEFAULTS, SUBTITLE_MOTION: "rise" }), "rise");
+  assert.equal(subtitleMotion({ ...DEFAULTS, SUBTITLE_MOTION: " KARAOKE " }), "karaoke");
+  assert.equal(subtitleMotion({ ...DEFAULTS, SUBTITLE_MOTION: "stamp" }), "stamp");
   assert.equal(subtitleMotion({ ...DEFAULTS, SUBTITLE_MOTION: "off" }), "off");
   assert.equal(subtitleMotion({ ...DEFAULTS, SUBTITLE_MOTION: "weird" }), "off");
 });
@@ -24,4 +29,16 @@ test("VIDEO_FADE_OUT 默认为 0：结尾不做画面淡出，尾帧不会被拉
   assert.equal(DEFAULTS.VIDEO_FADE_OUT, "0");
   // 开头淡入保持原默认，只有结尾淡出改为关闭
   assert.equal(DEFAULTS.VIDEO_FADE_IN, "0.5");
+});
+
+test("CARD_THEME 解析：默认 dark（与旧版一致），paper / mixed 生效，未知值回落 dark", () => {
+  assert.equal(DEFAULTS.CARD_THEME, "dark");
+  assert.equal(cardTheme({ ...DEFAULTS, CARD_THEME: "paper" }), "paper");
+  assert.equal(cardTheme({ ...DEFAULTS, CARD_THEME: " PAPER " }), "paper");
+  assert.equal(cardTheme({ ...DEFAULTS, CARD_THEME: "mixed" }), "mixed");
+  assert.equal(cardTheme({ ...DEFAULTS, CARD_THEME: " Mixed " }), "mixed");
+  assert.equal(cardTheme({ ...DEFAULTS, CARD_THEME: "dark" }), "dark");
+  assert.equal(cardTheme({ ...DEFAULTS, CARD_THEME: "light" }), "dark");
+  assert.equal(cardTheme({ ...DEFAULTS, CARD_THEME: "" }), "dark");
+  assert.equal(cardTheme({ ...DEFAULTS, CARD_THEME: undefined as unknown as string }), "dark");
 });

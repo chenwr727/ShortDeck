@@ -15,6 +15,8 @@ import { SubtitleLayer, type SubtitleLayerProps } from "./SubtitleLayer";
 import { TimelineCard, type TimelineCardProps } from "./TimelineCard";
 import { TitleCard, type TitleCardProps } from "./TitleCard";
 import { TitleHero } from "./TitleHero";
+import { UnderlineCard, type UnderlineCardProps } from "./UnderlineCard";
+import { WheelCard, type WheelCardProps } from "./WheelCard";
 
 /**
  * 所有卡片的画幅/帧率/时长都由 props 决定，Studio 只做预览。
@@ -156,6 +158,30 @@ const flowDefaults: FlowCardProps = {
   height: 1920,
   fps: 24,
   durationInFrames: 84,
+};
+
+const underlineDefaults: UnderlineCardProps = {
+  title: "原文怎么说",
+  passage: "真正的危机不是失业，是能力停止增值。",
+  emphasis: "能力停止增值",
+  label: "原文",
+  accent: "#ff5a3c",
+  width: 1080,
+  height: 1920,
+  fps: 24,
+  durationInFrames: 96,
+};
+
+const wheelDefaults: WheelCardProps = {
+  items: ["能力停止增值", "失业", "行业不景气", "年龄太大"],
+  title: "真正的危机是什么",
+  note: "不是失业，是能力停止增值",
+  label: "一句话",
+  accent: "#ff5a3c",
+  width: 1080,
+  height: 1920,
+  fps: 24,
+  durationInFrames: 108,
 };
 
 const paragraphDefaults: ParagraphSceneProps = {
@@ -377,6 +403,26 @@ export const RemotionRoot: React.FC = () => (
       fps={flowDefaults.fps}
       durationInFrames={flowDefaults.durationInFrames}
       defaultProps={flowDefaults}
+      calculateMetadata={calculateMetadata}
+    />
+    <Composition
+      id="UnderlineCard"
+      component={UnderlineCard}
+      width={underlineDefaults.width}
+      height={underlineDefaults.height}
+      fps={underlineDefaults.fps}
+      durationInFrames={underlineDefaults.durationInFrames}
+      defaultProps={underlineDefaults}
+      calculateMetadata={calculateMetadata}
+    />
+    <Composition
+      id="WheelCard"
+      component={WheelCard}
+      width={wheelDefaults.width}
+      height={wheelDefaults.height}
+      fps={wheelDefaults.fps}
+      durationInFrames={wheelDefaults.durationInFrames}
+      defaultProps={wheelDefaults}
       calculateMetadata={calculateMetadata}
     />
     <Composition

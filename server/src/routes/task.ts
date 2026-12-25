@@ -224,6 +224,80 @@ function parseConfirmPatch(body: ConfirmBody): Partial<GenerateOptions> {
   return patch;
 }
 
+/**
+ * 分镜保存请求体 → SceneEdit[]。
+ *
+ * 字段清单与 SceneEdit 对齐：旧字段沿用原来的口径（值不是字符串就忽略），
+ * 新字段（theme / annotation / passage / items / note / stat.chart）逐项按运行时类型收，
+ * 不把错类型的值强转后塞给下游。空串照常带上：服务端用它们清掉显式主题 / 标注 / 揭晓句 / 图表。
+ */
+export function parseSceneEdits(body: unknown): SceneEdit[] {
+  const raw = body && typeof body === "object" ? (body as { scenes?: unknown }).scenes : undefined;
+  if (!Array.isArray(raw)) return [];
+  const edits: SceneEdit[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const scene = entry as Record<string, unknown>;
+    if (!Number.isInteger(Number(scene.index))) continue;
+    const edit: SceneEdit = { index: Number(scene.index) };
+    if (typeof scene.title === "string") edit.title = scene.title;
+    if (typeof scene.subtitle === "string") edit.subtitle = scene.subtitle;
+    if (typeof scene.emphasis === "string") edit.emphasis = scene.emphasis;
+    if (typeof scene.role === "string") edit.role = scene.role;
+    if (typeof scene.line === "string") edit.line = scene.line;
+    // 以下为分镜编辑器新增字段：与 SceneEdit 一一对应，缺了就在保存时被静默丢弃
+    if (typeof scene.passage === "string") edit.passage = scene.passage;
+    if (typeof scene.theme === "string") edit.theme = scene.theme;
+    if (typeof scene.annotation === "string") edit.annotation = scene.annotation;
+    if (typeof scene.note === "string") edit.note = scene.note;
+    if (Array.isArray(scene.items) && scene.items.every((item): item is string => typeof item === "string")) {
+      edit.items = [...scene.items];
+    }
+    if (scene.stat && typeof scene.stat === "object" && !Array.isArray(scene.stat)) {
+      const stat = scene.stat as Record<string, unknown>;
+      edit.stat = {
+        ...(typeof stat.value === "string" ? { value: stat.value } : {}),
+        ...(typeof stat.caption === "string" ? { caption: stat.caption } : {}),
+        ...(typeof stat.note === "string" ? { note: stat.note } : {}),
+        ...(typeof stat.chart === "string" ? { chart: stat.chart } : {}),
+      };
+    }
+    if (scene.compare && typeof scene.compare === "object" && !Array.isArray(scene.compare)) {
+      const compare = scene.compare as Record<string, unknown>;
+      const parseSide = (side: unknown): SceneCompareSideEdit | undefined => {
+        if (!side || typeof side !== "object" || Array.isArray(side)) return undefined;
+        const value = side as Record<string, unknown>;
+        return {
+          ...(typeof value.name === "string" ? { name: value.name } : {}),
+          ...(typeof value.stance === "string" ? { stance: value.stance } : {}),
+          ...(typeof value.note === "string" ? { note: value.note } : {}),
+        };
+      };
+      const left: SceneCompareSideEdit | undefined = parseSide(compare.left);
+      const right: SceneCompareSideEdit | undefined = parseSide(compare.right);
+      edit.compare = {
+        ...(left ? { left } : {}),
+        ...(right ? { right } : {}),
+      };
+    }
+    if (Array.isArray(scene.timeline)) {
+      edit.timeline = scene.timeline
+        .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
+        .map((item) => ({
+          ...(typeof item.time === "string" ? { time: item.time } : {}),
+          ...(typeof item.text === "string" ? { text: item.text } : {}),
+        }));
+    }
+    if (Array.isArray(scene.beats)) {
+      edit.beats = scene.beats
+        .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
+        .map((item) => ({ ...(typeof item.text === "string" ? { text: item.text } : {}) }));
+    }
+    edits.push(edit);
+  }
+  return edits;
+}
+
 export async function registerTaskRoutes(app: FastifyInstance): Promise<void> {
   app.post<{ Body: GenerateBody }>("/api/generate", async (req, reply) => {
     try {
@@ -395,9 +469,18 @@ export async function registerTaskRoutes(app: FastifyInstance): Promise<void> {
         title?: string;
         subtitle?: string;
         emphasis?: string;
+        /** UnderlineCard：原文摘录 */
+        passage?: string;
+        /** 引文类卡主题：dark / paper；"" = 回到缺省 */
+        theme?: string;
+        /** StatementCard：手绘标注 underline / circle / strike；"" = 回到缺省 */
+        annotation?: string;
+        /** WheelCard：候选词（第一项是答案）与揭晓句 */
+        items?: string[];
+        note?: string;
         role?: string;
         line?: string;
-        stat?: { value?: string; caption?: string; note?: string };
+        stat?: { value?: string; caption?: string; note?: string; chart?: string };
         compare?: {
           left?: { name?: string; stance?: string; note?: string };
           right?: { name?: string; stance?: string; note?: string };
@@ -410,54 +493,7 @@ export async function registerTaskRoutes(app: FastifyInstance): Promise<void> {
     try {
       const paragraph = Number(req.body?.paragraph);
       if (!Number.isFinite(paragraph) || paragraph <= 0) throw userError("badParagraph", 400);
-      const raw = Array.isArray(req.body?.scenes) ? req.body.scenes : [];
-      const edits: SceneEdit[] = [];
-      for (const entry of raw) {
-        if (!entry || !Number.isInteger(Number(entry.index))) continue;
-        const edit: SceneEdit = { index: Number(entry.index) };
-        if (typeof entry.title === "string") edit.title = entry.title;
-        if (typeof entry.subtitle === "string") edit.subtitle = entry.subtitle;
-        if (typeof entry.emphasis === "string") edit.emphasis = entry.emphasis;
-        if (typeof entry.role === "string") edit.role = entry.role;
-        if (typeof entry.line === "string") edit.line = entry.line;
-        if (entry.stat && typeof entry.stat === "object") {
-          edit.stat = {
-            ...(typeof entry.stat.value === "string" ? { value: entry.stat.value } : {}),
-            ...(typeof entry.stat.caption === "string" ? { caption: entry.stat.caption } : {}),
-            ...(typeof entry.stat.note === "string" ? { note: entry.stat.note } : {}),
-          };
-        }
-        if (entry.compare && typeof entry.compare === "object") {
-          const parseSide = (side: { name?: string; stance?: string; note?: string } | undefined) =>
-            side && typeof side === "object"
-              ? {
-                  ...(typeof side.name === "string" ? { name: side.name } : {}),
-                  ...(typeof side.stance === "string" ? { stance: side.stance } : {}),
-                  ...(typeof side.note === "string" ? { note: side.note } : {}),
-                }
-              : undefined;
-          const left: SceneCompareSideEdit | undefined = parseSide(entry.compare.left);
-          const right: SceneCompareSideEdit | undefined = parseSide(entry.compare.right);
-          edit.compare = {
-            ...(left ? { left } : {}),
-            ...(right ? { right } : {}),
-          };
-        }
-        if (Array.isArray(entry.timeline)) {
-          edit.timeline = entry.timeline
-            .filter((item): item is { time?: string; text?: string } => Boolean(item) && typeof item === "object")
-            .map((item) => ({
-              ...(typeof item.time === "string" ? { time: item.time } : {}),
-              ...(typeof item.text === "string" ? { text: item.text } : {}),
-            }));
-        }
-        if (Array.isArray(entry.beats)) {
-          edit.beats = entry.beats
-            .filter((item): item is { text?: string } => Boolean(item) && typeof item === "object")
-            .map((item) => ({ ...(typeof item.text === "string" ? { text: item.text } : {}) }));
-        }
-        edits.push(edit);
-      }
+      const edits = parseSceneEdits(req.body);
       const plan = taskManager.updateScenePlan(paragraph, edits);
       return { plan, state: taskManager.getState() };
     } catch (error) {

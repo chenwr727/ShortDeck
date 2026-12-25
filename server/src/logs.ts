@@ -196,6 +196,18 @@ export const LOG_TEXT = {
     zh: "审稿判定必须返修：{issue}",
     en: "The review requires a repair: {issue}",
   },
+  critiqueFidelityLow: {
+    zh: "事实/口径分只有 {fidelity}（门槛 {gate}），总分够也返修",
+    en: "Factual fidelity scored {fidelity} (gate {gate}); repairing even though the overall score passes",
+  },
+  critiqueFactIssue: {
+    zh: "总分达标但审稿指出事实/口径问题，按事实问题返修：{issue}",
+    en: "The overall score passes, but the review flagged a factual issue; repairing it: {issue}",
+  },
+  repairReverted: {
+    zh: "返修版反而更差（{before} → {after} 分），退回返修前那一版",
+    en: "The repair made the script worse ({before} → {after}); reverting to the version before it",
+  },
   critiqueScore: {
     zh: "审稿评分 {score} 分（阈值 {threshold}）{first}",
     en: "Review score {score} (threshold {threshold}){first}",

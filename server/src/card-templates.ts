@@ -29,7 +29,7 @@ export const CARD_TEMPLATES: Record<CardKind, CardTemplate[]> = {
     { id: "CompareCardStacked", name: "立场对比 · 上下叠", hint: "两栏各占一行，能放下更长的立场说法" },
     { id: "TimelineCard", name: "事件时间线", hint: "2-4 个节点按顺序点亮" },
     { id: "ListCard", name: "要点清单", hint: "2-3 条并列要点逐条点亮，适合原因 / 做法 / 理由" },
-    { id: "StatCard", name: "数据卡", hint: "大数字 + 柱状对比（最多 4 根，多出的合并为「其他」）" },
+    { id: "StatCard", name: "数据卡", hint: "大数字 + 柱状对比（最多 6 根，多出的合并为「其他」）" },
     { id: "StatCardSplit", name: "数据卡 · 横排", hint: "数字在左、柱状在右，画面更扁" },
   ],
 };

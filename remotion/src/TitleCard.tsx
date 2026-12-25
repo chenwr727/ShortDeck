@@ -1,5 +1,6 @@
 import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { wrapTitle } from "./text";
+import { HookSubtitle } from "./hook-subtitle";
 
 export type TitleCardProps = {
   title: string;
@@ -12,11 +13,13 @@ export type TitleCardProps = {
   height: number;
   fps: number;
   durationInFrames: number;
+  /** 片头副标题的钩子第二拍：副标题里的数字 / 对立短语由白转主色并划出下划线；第 0 帧与静态一致 */
+  hook?: boolean;
 };
 
 const FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif';
 
-export const TitleCard: React.FC<TitleCardProps> = ({ title, subtitle, label, accent = "#ff5a3c", bgImage }) => {
+export const TitleCard: React.FC<TitleCardProps> = ({ title, subtitle, label, accent = "#ff5a3c", bgImage, hook }) => {
   const frame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
 
@@ -206,7 +209,15 @@ export const TitleCard: React.FC<TitleCardProps> = ({ title, subtitle, label, ac
                 textShadow: `0 ${Math.round(width * 0.006)}px ${Math.round(width * 0.03)}px rgba(0,0,0,0.6)`,
               }}
             >
-              {subtitle}
+              <HookSubtitle
+                text={subtitle}
+                frame={frame}
+                fps={fps}
+                durationInFrames={durationInFrames}
+                accent={accent}
+                fontSize={Math.round(width * 0.036)}
+                enabled={Boolean(hook)}
+              />
             </div>
           ) : null}
         </div>

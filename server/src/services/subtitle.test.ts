@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   applyAssHighlight,
+  applyAssFocus,
+  applyAssKaraoke,
   applyAssPop,
+  applyAssRise,
+  applyAssStamp,
   buildAss,
   buildCueMarks,
   charsPerLine,
@@ -10,12 +14,30 @@ import {
   findHighlightRanges,
   fitCueHighlights,
   hexToAssColour,
+  formatAssTime,
+  SUBTITLE_RISE_MS,
+  SUBTITLE_STAMP_FROM_SCALE,
+  SUBTITLE_STAMP_MS,
   MAX_SUBTITLE_LINES,
   markPlainText,
   splitLongCue,
   wrapAssText,
   wrapLines,
 } from "./subtitle.js";
+
+/** focus 的四段折线 \t（每段只动 blur/fscx/fscy；alpha 由前 35% 的独立 \t 负责） */
+const FOCUS_CURVE = [
+  "\\t(0,70,\\blur2.53\\fscx97.47\\fscy97.47)",
+  "\\t(70,140,\\blur0.75\\fscx99.25\\fscy99.25)",
+  "\\t(140,210,\\blur0.09\\fscx99.91\\fscy99.91)",
+  "\\t(210,280,\\blur0\\fscx100\\fscy100)",
+].join("");
+const FOCUS_AT = (rel: number) =>
+  `\\t(${rel},${rel + 98},\\alpha&H00&)${FOCUS_CURVE.replace(/\\t\((\d+),(\d+),/g, (_, a, b) => `\\t(${rel + Number(a)},${rel + Number(b)},`)}`;
+const FOCUS_AT_0 = FOCUS_AT(0);
+const FOCUS_AT_100 = FOCUS_AT(100);
+const FOCUS_AT_1000 = FOCUS_AT(1000);
+const FOCUS_AT_2000 = FOCUS_AT(2000);
 
 /** 96 号字在 1080 宽、左右各 108 边距下的容量 */
 const MAX96 = charsPerLine(1080 - 108 - 108, 96);
@@ -434,6 +456,107 @@ test("字幕动效 pop：高亮词不在词首时按原区间切色", () => {
   assert.ok(out.includes("卖了{\\1c&HFFFFFF&\\t(500,640,\\1c&H3C5AFF&)}817台{\\r}"), out);
 });
 
+test("字幕动效 focus：按词时间逐词虚焦聚焦，关键词到点高亮不变，pop off 都不受影响", () => {
+  const options = {
+    width: 1080,
+    height: 1920,
+    fontName: "Microsoft YaHei",
+    subtitleSize: 60,
+    titleSize: 84,
+    subtitleMarginV: 220,
+    titleMarginV: 160,
+    marginL: 108,
+    marginR: 108,
+    subtitleOutline: 3,
+    titleOutline: 3,
+    subtitleShadow: 2,
+    titleShadow: 2,
+    shadowColour: "&H66000000&",
+    maxChars: MAX96,
+  };
+  const ass = buildAss(
+    [
+      {
+        text: "今天买了苹果",
+        start: 10,
+        end: 13,
+        style: "Subtitle",
+        marks: [
+          { at: 0, time: 10.1 },
+          { at: 4, time: 12 },
+        ],
+        highlight: ["苹果"],
+      },
+    ],
+    options,
+    "#ff5a3c",
+    "focus",
+  );
+  const line = ass.split("\n").find((entry) => entry.startsWith("Dialogue:")) ?? "";
+  assert.equal(
+    line,
+    "Dialogue: 0,0:00:10.00,0:00:13.00,Subtitle,,0,0,0,," +
+      `{\\alpha&HFF&\\blur6\\fscx94\\fscy94${FOCUS_AT_100}}今天买了{\\r}` +
+      `{\\alpha&HFF&\\blur6\\fscx94\\fscy94${FOCUS_AT_2000}}` +
+      "{\\1c&HFFFFFF&\\t(2000,2140,\\1c&H3C5AFF&)}苹果{\\r}",
+  );
+  // 没有词时间：整句一起从虚焦到清晰
+  const noMarks = buildAss(
+    [{ text: "就这一句", start: 2, end: 4, style: "Subtitle" }],
+    { ...options, maxChars: 20 },
+    undefined,
+    "focus",
+  );
+  assert.ok(noMarks.includes(`{\\alpha&HFF&\\blur6\\fscx94\\fscy94${FOCUS_AT_0}}就这一句{\\r}`));
+  // focus 不改变 pop 的输出，也不改变默认 off 的静态输出
+  const pop = buildAss(
+    [{ text: "就这一句", start: 2, end: 4, style: "Subtitle" }],
+    { ...options, maxChars: 20 },
+    undefined,
+    "pop",
+  );
+  assert.ok(pop.includes("{\\alpha&HFF&\\fscx88\\fscy88\\t(0,160,\\alpha&H00&\\fscx100\\fscy100)}就这一句{\\r}"));
+  // 标题样式不参与动效
+  const titleAss = buildAss([{ text: "片头标题", start: 2, end: 4, style: "Title" }], options, "#ff5a3c", "focus");
+  assert.ok(titleAss.includes(",Title,,0,0,0,,片头标题"));
+});
+
+test("字幕动效 focus：折行后的词块与关键词切色（高亮不在词首时也按原区间）", () => {
+  const out = applyAssFocus(
+    "机器人累计卖了817台",
+    {
+      start: 1,
+      marks: [
+        { at: 0, time: 1 },
+        { at: 5, time: 1.5 },
+      ],
+    },
+    ["817台"],
+    "#ff5a3c",
+  );
+  assert.ok(out.includes("卖了{\\1c&HFFFFFF&\\t(500,640,\\1c&H3C5AFF&)}817台{\\r}"), out);
+  // 折行符 \N 留在词块尾，块内每个词各自带一次入场标签
+  const wrapped = applyAssFocus(
+    "今天买了\\N苹果",
+    {
+      start: 10,
+      marks: [
+        { at: 0, time: 10.1 },
+        { at: 2, time: 11 },
+        { at: 4, time: 12 },
+      ],
+    },
+    [],
+    "#ff5a3c",
+  );
+  assert.equal(
+    wrapped,
+    `{\\alpha&HFF&\\blur6\\fscx94\\fscy94${FOCUS_AT_100}}今天{\\r}` +
+      `{\\alpha&HFF&\\blur6\\fscx94\\fscy94${FOCUS_AT_1000}}买了\\N{\\r}` +
+      `{\\alpha&HFF&\\blur6\\fscx94\\fscy94${FOCUS_AT_2000}}苹果{\\r}`,
+  );
+});
+
 test("标点不吊在行首：两行刚好排满时把上一行末字带下来", () => {
   const text = "对，财报里汽车收入可以忽略不计，两百五十万基本全是机器人的。";
   const lines = wrapAssText(escapeAssText(text), 15).split("\\N");
@@ -463,4 +586,284 @@ test("字幕关键词过滤：只留本句出现的词，几乎盖满整句时�
     ]),
     ["两百五十万基本全是机器人的"],
   );
+});
+
+test("字幕动效 rise：整条文字从遮罩下方升入，关键词只换色不重置 \\move / \\clip，标题不做动效", () => {
+  const box = { width: 1080, height: 1920, subtitleSize: 60, subtitleMarginV: 220 };
+  // 单行、无关键词：\\move 从下方 drop 处升到 Alignment 2 的锚点，固定矩形遮罩只露出最终那一行
+  const plainRise = applyAssRise("就这一句", { start: 1 }, [], "#ff5a3c", box);
+  assert.match(plainRise, /^\{\\move\(540,\d+,540,1700,0,340\)\\clip\(0,\d+,1080,\d+\)\}就这一句$/);
+  const head = /\\move\(540,(\d+),540,1700,0,340\)/.exec(plainRise)!;
+  assert.ok(Number(head[1]) > 1700, "起点必须在终点下方");
+  // 起点位移至少一整行墨迹，保证第 0 帧整块文字都在遮罩外
+  assert.ok(Number(head[1]) - 1700 >= 60 * 0.875, `drop 太小：${head[1]}`);
+  const clip = /\\clip\(0,(\d+),1080,(\d+)\)/.exec(plainRise)!;
+  assert.ok(Number(clip[1]) < 1700 && Number(clip[2]) > 1700, "遮罩要包住最终文字");
+
+  // 两行时位移与遮罩都随行数变深；折行符原样保留
+  const twoLines = applyAssRise("今天买了\\N苹果", { start: 1 }, [], "#ff5a3c", box);
+  const clip2 = /\\clip\(0,(\d+),1080,(\d+)\)/.exec(twoLines)!;
+  assert.ok(Number(clip2[1]) < Number(clip[1]), "两行要露出更高的区域");
+
+  // 关键词到点才变主色，且不允许出现会清掉 \\move 的 \\r
+  const withHl = applyAssRise(
+    "今天买了苹果",
+    {
+      start: 10,
+      marks: [
+        { at: 0, time: 10.1 },
+        { at: 4, time: 12 },
+      ],
+    },
+    ["苹果"],
+    "#ff5a3c",
+    box,
+  );
+  assert.ok(withHl.includes("{\\1c&HFFFFFF&\\t(2000,2140,\\1c&H3C5AFF&)}苹果{\\1c&HFFFFFF&}"), withHl);
+  assert.ok(!withHl.includes("\\r"), "rise 里不能出现 \\r，否则会把 \\move 和 \\clip 一起重置");
+  // 遮罩头部只出现一次
+  assert.equal(withHl.split("\\move(").length - 1, 1);
+  // 标题样式不走动效
+  const options = {
+    width: 1080,
+    height: 1920,
+    fontName: "Microsoft YaHei",
+    subtitleSize: 60,
+    titleSize: 84,
+    subtitleMarginV: 220,
+    titleMarginV: 160,
+    marginL: 108,
+    marginR: 108,
+    subtitleOutline: 3,
+    titleOutline: 3,
+    subtitleShadow: 2,
+    titleShadow: 2,
+    shadowColour: "&H66000000&",
+    maxChars: 20,
+  };
+  const titleAss = buildAss([{ text: "片头标题", start: 2, end: 4, style: "Title" }], options, "#ff5a3c", "rise");
+  assert.ok(titleAss.includes(",Title,,0,0,0,,片头标题"));
+  assert.equal(SUBTITLE_RISE_MS, 340);
+});
+
+test("字幕动效 karaoke：按词时间逐词扫描填色，首词前空档用占位，末词扫到句尾，无词时间整句扫一遍", () => {
+  // 词：今天(10.2) 买了(10.8) 苹果(11.4)，cue 10~13，主色 #ff5a3c
+  const out = applyAssKaraoke(
+    "今天买了苹果",
+    {
+      start: 10,
+      end: 13,
+      marks: [
+        { at: 0, time: 10.2 },
+        { at: 2, time: 10.8 },
+        { at: 4, time: 11.4 },
+      ],
+    },
+    "#ff5a3c",
+  );
+  assert.equal(out, "{\\1c&H3C5AFF&\\2c&HFFFFFF&}{\\k20}{\\kf60}今天{\\kf60}买了{\\kf160}苹果");
+  // 没有词时间：整句在 cue 时长内一次扫完
+  assert.equal(
+    applyAssKaraoke("就这一句", { start: 2, end: 4 }, "#ff5a3c"),
+    "{\\1c&H3C5AFF&\\2c&HFFFFFF&}{\\kf200}就这一句",
+  );
+  // 非法主色退回默认橙色，不产出坏标签
+  assert.ok(applyAssKaraoke("就这一句", { start: 2, end: 4 }, "bad").includes("\\1c&H3C5AFF&"));
+  // buildAss 里 karaoke 只作用于副标题；标题保持静态
+  const options = {
+    width: 1080,
+    height: 1920,
+    fontName: "Microsoft YaHei",
+    subtitleSize: 60,
+    titleSize: 84,
+    subtitleMarginV: 220,
+    titleMarginV: 160,
+    marginL: 108,
+    marginR: 108,
+    subtitleOutline: 3,
+    titleOutline: 3,
+    subtitleShadow: 2,
+    titleShadow: 2,
+    shadowColour: "&H66000000&",
+    maxChars: 20,
+  };
+  const ass = buildAss(
+    [{ text: "就这一句", start: 2, end: 4, style: "Subtitle", highlight: ["这"] }],
+    options,
+    "#ff5a3c",
+    "karaoke",
+  );
+  const line = ass.split("\n").find((entry) => entry.startsWith("Dialogue:")) ?? "";
+  assert.ok(line.endsWith("{\\1c&H3C5AFF&\\2c&HFFFFFF&}{\\kf200}就这一句"), line);
+  assert.ok(!line.includes("\\t("), "karaoke 全程是主色，不该再叠加关键词的白色→主色过渡");
+});
+
+test("formatAssTime：先取整到厘秒再进位，59.999 不会写成 0:00:60.00", () => {
+  assert.equal(formatAssTime(0), "0:00:00.00");
+  assert.equal(formatAssTime(-3), "0:00:00.00");
+  assert.equal(formatAssTime(59.994), "0:00:59.99");
+  assert.equal(formatAssTime(59.995), "0:01:00.00");
+  assert.equal(formatAssTime(59.999), "0:01:00.00");
+  assert.equal(formatAssTime(3599.999), "1:00:00.00");
+  assert.equal(formatAssTime(3600), "1:00:00.00");
+  assert.equal(formatAssTime(3723.456), "1:02:03.46");
+  // 每条 Dialogue 的时间戳都必须是 h:mm:ss.cc，不能出现 60 秒
+  assert.ok(!/:\d0\.\d\d,/.test(formatAssTime(119.999)), formatAssTime(119.999));
+  assert.equal(formatAssTime(119.999), "0:02:00.00");
+});
+
+test("过期的累计锚点（晚于 cue.end）：动效直接落定/直接主色，不产出看不见或迟到的 \\t", () => {
+  // 锚点全部漂到 cue 10–12 之后：入场的每个词都必须是终态标签，不能等 20s 才开始
+  const drifted = {
+    start: 10,
+    end: 12,
+    marks: [
+      { at: 0, time: 20 },
+      { at: 2, time: 21 },
+    ],
+  };
+  const pop = applyAssPop("今天买了", drifted, [], "#ff5a3c");
+  assert.ok(!pop.includes("\\t("), pop);
+  assert.equal(pop, "{\\alpha&H00&\\fscx100\\fscy100}今天{\\r}{\\alpha&H00&\\fscx100\\fscy100}买了{\\r}");
+  const focus = applyAssFocus("今天买了", drifted, [], "#ff5a3c");
+  assert.ok(!focus.includes("\\t("), focus);
+  assert.equal(
+    focus,
+    "{\\alpha&H00&\\blur0\\fscx100\\fscy100}今天{\\r}{\\alpha&H00&\\blur0\\fscx100\\fscy100}买了{\\r}",
+  );
+  const hl = applyAssHighlight("今天买了苹果", ["苹果"], "#ff5a3c", {
+    start: 10,
+    end: 12,
+    marks: [{ at: 0, time: 20 }],
+  });
+  assert.equal(hl, "今天买了{\\c&H3C5AFF&}苹果{\\r}");
+  // 正常锚点（cue 内）仍保留原来的动效
+  const ok = applyAssPop("今天买了", { start: 10, end: 12, marks: [{ at: 0, time: 10.2 }] }, [], "#ff5a3c");
+  assert.ok(ok.includes("\\t(200,360,"), ok);
+});
+
+test("karaoke 两行无词时间：每个物理行各自一个 \\kf，\\N 不占扫描时长；有词时间时空档不拉长下一词", () => {
+  // 第一行 5 个正文字、第二行 4 个正文字，总时长 2s = 200cs → 111 + 89cs；\N 在标签外
+  assert.equal(
+    applyAssKaraoke("同样的预算\\N能出好片", { start: 5, end: 7 }, "#ff5a3c"),
+    "{\\1c&H3C5AFF&\\2c&HFFFFFF&}{\\kf111}同样的预算\\N{\\kf89}能出好片",
+  );
+  // 标点不占权重：两行各 6 / 4 个正文字（第二行行首逗号与句末标点不计）→ 120 + 80cs
+  assert.equal(
+    applyAssKaraoke("今天买了苹果\\N，真的很贵", { start: 5, end: 7 }, "#ff5a3c"),
+    "{\\1c&H3C5AFF&\\2c&HFFFFFF&}{\\kf120}今天买了苹果\\N{\\kf80}，真的很贵",
+  );
+  // \N 绝不能出现在 {\kf..} 标签内部（否则换行会占扫描时长/吞掉下一行开头）
+  for (const sample of [
+    applyAssKaraoke("同样的预算\\N能出好片", { start: 5, end: 7 }, "#ff5a3c"),
+    applyAssKaraoke("今天买了苹果\\N，真的很贵", { start: 5, end: 7 }, "#ff5a3c"),
+  ]) {
+    // \N 必须在标签外：拆出每个 {...} 块，任何一个块里都不允许含 \N
+    for (const block of sample.match(/\{[^}]*\}/g) ?? []) assert.ok(!block.includes("\\N"), sample);
+    assert.ok(sample.includes("\\N{\\kf"), sample);
+  }
+  // 有词时间：首词在 +0.5s，前面空档用 \k50 占位，不把空档算进首词自己的扫描
+  const out = applyAssKaraoke(
+    "今天买了",
+    {
+      start: 10,
+      end: 12,
+      marks: [
+        { at: 0, time: 10.5 },
+        { at: 2, time: 11 },
+      ],
+    },
+    "#ff5a3c",
+  );
+  assert.equal(out, "{\\1c&H3C5AFF&\\2c&HFFFFFF&}{\\k50}{\\kf50}今天{\\kf100}买了");
+  // 首词锚点晚于 cue.end（过期）：直接主色，不带扫描标签
+  const drifted = applyAssKaraoke(
+    "今天买了",
+    {
+      start: 10,
+      end: 12,
+      marks: [
+        { at: 0, time: 20 },
+        { at: 2, time: 21 },
+      ],
+    },
+    "#ff5a3c",
+  );
+  assert.equal(drifted, "{\\1c&H3C5AFF&\\2c&HFFFFFF&}{\\kf0}今天{\\kf0}买了");
+});
+
+test("stamp 只盖关键词本字：命中区间里的逗号/空白/折行保持静态白字，描边仍可见", () => {
+  const cue = {
+    start: 10,
+    end: 13,
+    marks: [
+      { at: 0, time: 10.1 },
+      { at: 2, time: 10.6 },
+      { at: 4, time: 11.4 },
+    ],
+  };
+  const fromScale = Math.round(SUBTITLE_STAMP_FROM_SCALE * 100);
+  const out = applyAssStamp("苹果，香蕉", cue, ["苹果，香蕉"], "#ff5a3c");
+  // 逗号不在任何动效标签内：苹果（10.1s 起，rel 100）先盖，逗号静态，香蕉（10.6s 起，rel 600）再盖
+  assert.equal(
+    out,
+    `{\\1c&H3C5AFF&\\1a&HFF&\\fscx${fromScale}\\fscy${fromScale}\\t(100,${100 + SUBTITLE_STAMP_MS},\\1a&H00&\\fscx100\\fscy100)}苹果` +
+      `{\\1c&HFFFFFF&\\1a&H00&\\fscx100\\fscy100}，` +
+      `{\\1c&H3C5AFF&\\1a&HFF&\\fscx${fromScale}\\fscy${fromScale}\\t(600,${600 + SUBTITLE_STAMP_MS},\\1a&H00&\\fscx100\\fscy100)}香蕉` +
+      "{\\1c&HFFFFFF&\\1a&H00&\\fscx100\\fscy100}",
+  );
+  assert.ok(
+    out.includes("}苹果{\\1c&HFFFFFF&\\1a&H00&\\fscx100\\fscy100}，{\\1c&H3C5AFF&"),
+    "逗号必须在两枚章的标签之外",
+  );
+  // 不用整字透明的 \alpha，只用 \1a 藏填充 → 描边与阴影不会被一起藏掉
+  assert.ok(!out.includes("\\alpha"), out);
+  // 跨 \N 的关键词：\N 原样静态保留，各行关键词本字分别盖章；\N 不在任何动效块内
+  const wrapped = applyAssStamp("今天买了苹果\\N香蕉真贵", cue, ["苹果香蕉"], "#ff5a3c");
+  assert.ok(wrapped.includes("苹果{\\1c&HFFFFFF&\\1a&H00&\\fscx100\\fscy100}\\N{\\1c&H3C5AFF&\\1a&HFF&"), wrapped);
+  // 单字关键词不算命中（沿用既有 findHighlightRanges 规则：至少两个正文字），整句保持静态
+  assert.equal(applyAssStamp("今天买了很多", cue, ["多"], "#ff5a3c"), "今天买了很多");
+});
+
+test("字幕动效 stamp：关键词念到时从放大 + 透明压回原尺寸显形为主色，普通文字静态，无关键词时整句不动", () => {
+  const cue = {
+    start: 10,
+    marks: [
+      { at: 0, time: 10.1 },
+      { at: 4, time: 11.5 },
+    ],
+  };
+  const out = applyAssStamp("今天买了苹果", cue, ["苹果"], "#ff5a3c");
+  const fromScale = Math.round(SUBTITLE_STAMP_FROM_SCALE * 100);
+  assert.equal(
+    out,
+    // 只藏主色填充（\1a），描边/阴影始终可见；只复位 1a / fscx / fscy，不写多余的 & 分隔符
+    `今天买了{\\1c&H3C5AFF&\\1a&HFF&\\fscx${fromScale}\\fscy${fromScale}\\t(1500,${1500 + SUBTITLE_STAMP_MS},\\1a&H00&\\fscx100\\fscy100)}苹果{\\1c&HFFFFFF&\\1a&H00&\\fscx100\\fscy100}`,
+  );
+  assert.ok(fromScale > 100 && SUBTITLE_STAMP_MS === 180);
+  // 无词时间：关键词直接以主色出现，不带放大 / 透明标签
+  assert.equal(
+    applyAssStamp("今天买了苹果", { start: 10 }, ["苹果"], "#ff5a3c"),
+    "今天买了{\\1c&H3C5AFF&}苹果{\\1c&HFFFFFF&}",
+  );
+  // 关键词在句首（念到时刻 <= 40ms）：直接主色
+  assert.equal(
+    applyAssStamp(
+      "苹果很贵",
+      {
+        start: 10,
+        marks: [
+          { at: 0, time: 10.0 },
+          { at: 2, time: 11.0 },
+        ],
+      },
+      ["苹果"],
+      "#ff5a3c",
+    ),
+    "{\\1c&H3C5AFF&}苹果{\\1c&HFFFFFF&}很贵",
+  );
+  // 没有关键词：整句静态白，不产生任何标签
+  assert.equal(applyAssStamp("今天买了苹果", cue, [], "#ff5a3c"), "今天买了苹果");
+  // 不在句中的关键词不命中
+  assert.equal(applyAssStamp("今天买了香蕉", cue, ["苹果"], "#ff5a3c"), "今天买了香蕉");
 });

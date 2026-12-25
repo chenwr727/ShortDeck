@@ -29,7 +29,7 @@ Field reference (environment variables take precedence over the file, which is h
 | Video | `TRANSITION_DURATION` | Transition length in seconds, default 0.5; set 0 to disable |
 | Video | `TRANSITION_STYLE` | `mixed` (default) rotates styles per segment, `fade` uses crossfade everywhere |
 | Subtitles | `SUBTITLE_FONT_SIZE` | Font size in px, default 0 = computed from video width (~64px at 1080, ~43px at 720); titles are 1.4× larger |
-| Subtitles | `SUBTITLE_MOTION` | Subtitle motion: `off` (default, whole line appears statically) / `pop` (word-by-word pop-in using word timestamps; works for both ass and remotion subtitle rendering, falls back to whole-line pop without word timing) |
+| Subtitles | `SUBTITLE_MOTION` | Subtitle motion: `off` (default, whole line appears statically) / `pop` (word-by-word pop-in using word timestamps) / `focus` (word-by-word blur-to-sharp focus) / `rise` (the whole line rises through a mask in about 0.34s) / `karaoke` (each word is swept from white to the accent on its word timestamp) / `stamp` (keywords press in from 1.48x back to full size and reveal in the accent when spoken); works for both ass and remotion subtitle rendering, falls back to whole-line entrance without word timing |
 | Video | `VIDEO_FADE_IN` / `VIDEO_FADE_OUT` | Fade in/out seconds at the start/end: `VIDEO_FADE_IN` defaults to 0.5, `VIDEO_FADE_OUT` defaults to 0 (no fade, so the last frame never fades to black; set seconds if you want a fade-out ending). With an intro card the opening fade is skipped so the first frame works as the cover; an enabled ending fade also fades out subtitles, and without an outro card the last paragraph gets a matching tail hold so the fade starts after the final line ends |
 | BGM | `BGM_ENABLED` | Mix in background music, default 1; set 0 to skip it (sound effects are controlled by `SFX_ENABLED`) |
 | BGM | `BGM_VOLUME` | BGM volume, default 0.1 (1 = original level) |
@@ -40,6 +40,7 @@ Field reference (environment variables take precedence over the file, which is h
 | Outro | `OUTRO_DURATION` / `OUTRO_TITLE` / `OUTRO_HANDLE` | Outro card length in seconds (0 = no outro), title copy, account name (hidden when empty) |
 | Chapters | `CHAPTER_DURATION` | Chapter card length in seconds (0 = skip, default 2), inserted from paragraph 2 on, up to 6 cards |
 | Cards | `CARD_ACCENT` | Primary card color, default `#ff5a3c`; the AI may only pick from this palette (primary + 5 presets) |
+| Cards | `CARD_THEME` | Backdrop for quote-family cards (passage excerpts `UnderlineCard`, statement `StatementCard`, fallback `QuoteCard`): `dark` (default, keep the dark glow) / `paper` (all three use the light paper sheet) / `mixed` (passage excerpts on paper, statements and fallback card stay dark, light/dark alternation); unknown values fall back to `dark`. An explicit `theme` on a storyboard scene overrides this setting. Data, compare, timeline, flow, person and list cards always stay dark |
 
 ## Per-task overrides
 
@@ -68,7 +69,7 @@ Usually unnecessary; useful for troubleshooting or custom deployments:
 | `SHORTDECK_OPEN_DEVTOOLS=1` | Auto-open DevTools in dev mode |
 | `SHORTDECK_LOG_LEVEL` | Backend log level, default `info` |
 | `SHORTDECK_CACHE_MAX_MB` | Footage cache limit in MB, default 2048; least recently used files are evicted |
-| `SHORTDECK_SCRIPT_REVIEW=0` | Disable script review and revision (on by default, one extra model call per task) |
-| `SHORTDECK_SCRIPT_REVIEW_THRESHOLD` | Review pass score, 0~1, default 0.82 |
+| `SHORTDECK_SCRIPT_REVIEW=0` | Disable script review and revision (on by default; at least one review call, re-reviewed after each repair, up to two repair rounds) |
+| `SHORTDECK_SCRIPT_REVIEW_THRESHOLD` | Review pass score, 0~1, default 0.82. Two factual gates also force repair even when the score passes: fidelity below 0.6, or any factual/attribution/fabrication issue listed in issues |
 
 How the prompt override layer works is covered in [prompts_EN.md](prompts_EN.md).

@@ -11,6 +11,9 @@ import {
   type Beat,
 } from "./card-kit";
 import { wrapPhrase } from "./text";
+import { fitStatBarSchedules, formatBarCount, peakGlowRadius, statBarState } from "./stat-motion-kit";
+import { CHART_MAX_POINTS, type ChartKind } from "./chart-kit";
+import { StatChart } from "./stat-charts";
 
 /** 数据卡：放大的主数字配柱状对比 */
 export type StatBar = {
@@ -27,8 +30,18 @@ export type StatPayload = {
   caption?: string;
   /** 数字下方的一句结论 */
   note?: string;
-  /** 可选对比条：给 2-4 项，用于「A vs B」的占比 */
+  /** 可选对比条：给 2-6 项，用于「A vs B」的占比；超过 6 根只画前 6 根 */
   bars?: StatBar[];
+  /**
+   * 可选图表：把同一组数字画成折线图（"line"，看趋势）或饼图（"pie"，看构成）。
+   * 有图表时不再画柱子；数据点优先取 chart.points，其次复用 bars。
+   * 点数：折线至少 2 项（1 个点没有趋势可言）；饼图 1~6 项都算有效（只有一项时是占满 100% 的整圆）。
+   */
+  chart?: {
+    kind: ChartKind;
+    /** 折线图按顺序给（时间序列）；饼图给构成项。缺省复用 bars */
+    points?: StatBar[];
+  };
 };
 
 export type StatCardProps = {
@@ -58,7 +71,10 @@ export type StatCardProps = {
 
 const FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif';
 
-const MAX_BARS = 4;
+/** 与后端 cards.ts 的 STAT_MAX_BARS 保持一致：5 根明细 + 1 根「其他」 */
+const MAX_BARS = 6;
+/** 超过 4 根时收紧行距让 6 根也放得进叠加板子的可用带，4 根及以下的观感不变 */
+const DENSE_BAR_COUNT = 4;
 const EMPTY_STAT: StatPayload = { value: "—" };
 
 export type StatVariant = "stack" | "split";
@@ -87,13 +103,26 @@ export const StatCard: React.FC<StatCardProps> = ({
   bare = false,
 }) => {
   const frame = useCurrentFrame();
-  const { fps, width, height } = useVideoConfig();
+  const { fps, width, height, durationInFrames } = useVideoConfig();
   const overlay = Boolean(bgImage) || transparent;
   const pad = Math.round(width * (overlay ? 0.075 : 0.1));
-  const split = variant === "split";
+  const splitVariant = variant === "split";
 
   const { value, caption = "", note = "", bars = [] } = stat;
-  const list = bars.slice(0, MAX_BARS);
+  /*
+   * 图表模式：有 chart 且点数够就画图表，柱子让位（不再两条图表叠在同一屏）。
+   * 折线要 ≥ 2 个正数点（1 个点没有趋势）；饼图 ≥ 1 个就够（单一项 = 占 100% 的整圆，旧条件把它误判成没数据）。
+   */
+  const chartKind = stat.chart?.kind === "line" || stat.chart?.kind === "pie" ? stat.chart.kind : undefined;
+  const chartSource = (stat.chart?.points ?? bars).filter((p) => p && Number.isFinite(p.value) && p.value > 0);
+  const chartPoints = chartKind ? chartSource.slice(0, CHART_MAX_POINTS) : [];
+  const chartMinPoints = chartKind === "pie" ? 1 : 2;
+  const chartActive = Boolean(chartKind) && chartPoints.length >= chartMinPoints;
+  /* 横排变体遇到图表时改走上下排列：右栏只剩约三成宽，折线 / 饼图塞进去字会小到看不见，柱子照旧横排 */
+  const split = splitVariant && !chartActive;
+  const list = chartActive ? [] : bars.slice(0, MAX_BARS);
+  /** 密集排布（5~6 根）时压缩标签行与柱子之间的间距、略收字号 */
+  const dense = list.length > DENSE_BAR_COUNT;
   const max = Math.max(...list.map((b) => Math.abs(b.value)), 1);
   /* 阿拉伯数字做位滚动（零 → 目标值）；中文数字/约数保持静态 */
   const numeric = splitNumericValue(value);
@@ -109,6 +138,15 @@ export const StatCard: React.FC<StatCardProps> = ({
    * 绝对时间，等它会把整张卡拖到第一句要点才出现。
    */
   const startFrame = overlay ? (startSec > 0 ? Math.round(startSec * fps) : beatStart) : 0;
+  /*
+   * 柱子逐根生长的时间表：完整卡片按默认节奏（大数字落定后 1.25 秒起第一根）；
+   * 段落分镜里的同款卡可能只有一两秒，按「剩余时长」(durationInFrames - startFrame) 压缩，
+   * 保证切场前已经填满落定、且最后一帧不越过场景尾。
+   * 必须放在 startFrame 之后：overlay 且 startSec 为 0 时起点来自 beatStart。
+   * 这里的 durationInFrames 在段落分镜的 `<Sequence>` 内是场景总帧数（startFrame=0），
+   * 在叠加 / 透明层里是整段帧数（startFrame 是卡片上屏的绝对帧）——两种情形都传它本身。
+   */
+  const barSchedules = fitStatBarSchedules(list.length, fps, startFrame, durationInFrames);
   const captionIn = springIn(frame, fps, startFrame);
   const valueIn = springIn(frame, fps, startFrame + 4);
   const noteIn = springIn(frame, fps, startFrame + 12);
@@ -227,25 +265,47 @@ export const StatCard: React.FC<StatCardProps> = ({
     </>
   );
 
-  /* 右半：柱状对比 */
+  /* 右半：柱状对比；选了图表则同一位置换成折线图 / 饼图 */
   const barsBlock =
-    list.length > 0 ? (
+    chartActive && chartKind ? (
       <div
         style={{
-          marginTop: split ? 0 : Math.round(width * (overlay ? 0.05 : 0.09)),
+          marginTop: Math.round(width * (overlay ? 0.055 : 0.085)),
+          display: "flex",
+          alignItems: "center",
+        }}
+      >
+        <StatChart
+          kind={chartKind}
+          points={chartPoints}
+          accent={accent}
+          width={width}
+          startFrame={startFrame}
+          durationInFrames={durationInFrames}
+          compact={Boolean(beats && beats.length > 0)}
+        />
+      </div>
+    ) : list.length > 0 ? (
+      <div
+        style={{
+          marginTop: split ? 0 : Math.round(width * (overlay ? 0.05 : 0.09) * (dense ? 0.6 : 1)),
           display: "flex",
           flexDirection: "column",
-          gap: Math.round(width * (overlay ? 0.028 : 0.038)),
+          gap: Math.round(width * (overlay ? 0.028 : 0.038) * (dense ? 0.5 : 1)),
           // split 时柱状占右侧固定宽度，左侧数字才有空间
           ...(split ? { flex: 1, minWidth: 0 } : {}),
         }}
       >
         {list.map((bar, i) => {
-          const grow = springIn(frame, fps, startFrame + 16 + i * 5, "linear");
+          // 大数字落定后柱子逐根出现：标签先浮入，条从 0 填到目标长度，数值同步滚动
+          const schedule = barSchedules[i]!;
+          const state = statBarState(frame, schedule, fps);
+          const grow = state.appear;
           const ratio = Math.abs(bar.value) / max;
           // 高亮最高的一项；并列最高的会一起亮，正好画出「没再涨」
           const peak = Math.abs(bar.value) === max;
           const color = peak ? accent : "rgba(255,255,255,0.25)";
+          const glow = peak ? peakGlowRadius(state.fill, width) : 0;
 
           return (
             <div key={`${bar.label}-${i}`}>
@@ -254,7 +314,7 @@ export const StatCard: React.FC<StatCardProps> = ({
                   display: "flex",
                   justifyContent: "space-between",
                   alignItems: "baseline",
-                  marginBottom: Math.round(width * 0.014),
+                  marginBottom: Math.round(width * (dense ? 0.008 : 0.014)),
                   opacity: grow,
                   transform: `translateY(${snapPx((1 - grow) * 8)}px)`,
                 }}
@@ -263,7 +323,7 @@ export const StatCard: React.FC<StatCardProps> = ({
                   style={{
                     color: "rgba(245,247,255,0.75)",
                     // split 时右栏更窄，字号收小并禁止字符级硬折，避免「…扒 / 鸡」
-                    fontSize: Math.round(width * (split ? 0.03 : 0.033)),
+                    fontSize: Math.round(width * (split ? 0.03 : 0.033) * (dense ? 0.9 : 1)),
                     whiteSpace: "nowrap",
                   }}
                 >
@@ -272,12 +332,14 @@ export const StatCard: React.FC<StatCardProps> = ({
                 <span
                   style={{
                     color: peak ? accent : "rgba(245,247,255,0.5)",
-                    fontSize: Math.round(width * 0.032),
+                    fontSize: Math.round(width * 0.032 * (dense ? 0.92 : 1)),
                     fontWeight: 600,
+                    // 等宽数字：滚动时整行宽度不抖
+                    fontVariantNumeric: "tabular-nums",
                   }}
                 >
                   {/* 数值 + 单位一起显示；不硬补 %，数据卡不一定是占比 */}
-                  {`${bar.value}${bar.hint ?? ""}`}
+                  {`${formatBarCount(bar.value, state.fill)}${bar.hint ?? ""}`}
                 </span>
               </div>
               <div
@@ -286,13 +348,15 @@ export const StatCard: React.FC<StatCardProps> = ({
                   width: "100%",
                   backgroundColor: "rgba(255,255,255,0.07)",
                   borderRadius: 99,
-                  overflow: "hidden",
+                  // 峰值条填充时带一圈主色柔光（落在轨道外侧，不被裁掉）；非峰值条没有
+                  boxShadow:
+                    glow > 0 ? `0 0 ${glow}px ${Math.max(1, Math.round(glow * 0.25))}px ${accent}55` : undefined,
                 }}
               >
                 <div
                   style={{
                     height: "100%",
-                    width: `${(ratio * grow * 100).toFixed(2)}%`,
+                    width: `${(ratio * state.fill * 100).toFixed(2)}%`,
                     backgroundColor: color,
                     borderRadius: 99,
                   }}
@@ -327,6 +391,7 @@ export const StatCard: React.FC<StatCardProps> = ({
           {barsBlock}
         </div>
       ) : (
+        /* 上下排列；选了图表时「横排」变体也走这里（见 split 的定义） */
         <>
           {headBlock}
           {barsBlock}

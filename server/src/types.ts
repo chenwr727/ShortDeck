@@ -246,7 +246,9 @@ export type CardComposition =
   | "StatCardSplit"
   /** 全 Remotion 分镜场景专用模板（不参与单张信息卡白名单） */
   | "StatementCard"
-  | "FlowCard";
+  | "FlowCard"
+  | "UnderlineCard"
+  | "WheelCard";
 
 /** 对比卡的一栏 */
 export interface CompareSide {
@@ -302,6 +304,19 @@ export interface CardSpec {
   subtitle?: string;
   /** StatementCard：标题里想强调的一段文字（主色显示），必须是标题的子串 */
   emphasis?: string;
+  /** UnderlineCard：原文摘录（从本场景某一句台词里原样摘出的一段话） */
+  passage?: string;
+  /**
+   * 主题：dark 缺省 / paper 浅色纸感。
+   * 只对原文 / 引文 / 金句类卡生效（StatementCard、UnderlineCard、兜底 QuoteCard）；
+   * 其它模板拿到也不读。缺省表示跟随全局 CARD_THEME。
+   */
+  theme?: string;
+  /**
+   * StatementCard：强调词的手绘标注——underline 缺省（强调线）/ circle（圈注）/ strike（删除线）。
+   * 只有标题里的强调词真的命中时才画；其它模板忽略。
+   */
+  annotation?: string;
   /** 角标文案，如 PART 02 */
   label: string;
   /** 片尾账号，留空不显示 */
@@ -330,10 +345,25 @@ export interface CardSpec {
   rightAccent?: string;
   /** TimelineCard：节点列表 */
   timeline?: TimelineItem[];
-  /** StatCard：主数字与说明 */
-  stat?: { value: string; caption?: string; note?: string; bars?: StatBar[] };
+  /**
+   * StatCard：主数字与说明。
+   * chart 可选：把同一组数字画成折线图（line）/ 饼图（pie），有图表时柱子让位；
+   * 缺省 points 时复用 bars，两者都是 2~6 个正数点。
+   */
+  stat?: {
+    value: string;
+    caption?: string;
+    note?: string;
+    bars?: StatBar[];
+    chart?: { kind: "line" | "pie"; points?: StatBar[] };
+  };
   /** StatCard：主数字在台词里的出处，用来定位上屏时刻，避免提前剧透 */
   statQuote?: string;
+  /**
+   * WheelCard（场景专用模板）：槽轮文字的候选词与落定后的揭晓句。
+   * items 3~7 项，第一项是转到的答案（必须原样出现在本场景台词里）；note 可空。
+   */
+  wheel?: { items: string[]; note?: string };
   /** 逐条上屏的要点：PersonCard 替代 line，StatCard 替代 note */
   beats?: CardBeat[];
   /**

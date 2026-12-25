@@ -234,6 +234,12 @@ export interface StatBar {
   hint?: string;
 }
 
+/** 数据卡可选图表：折线图看趋势 / 饼图看构成 */
+export interface StatChart {
+  kind: "line" | "pie";
+  points?: StatBar[];
+}
+
 /** 逐条上屏的要点 */
 export interface CardBeat {
   text: string;
@@ -255,6 +261,12 @@ export interface CardSpec {
   subtitle?: string;
   /** StatementCard：标题里想强调的一段文字（主色显示） */
   emphasis?: string;
+  /** UnderlineCard：原文摘录（台词原样摘出的一段话） */
+  passage?: string;
+  /** 引文类卡的主题：dark 缺省 / paper 浅色纸感（StatementCard / UnderlineCard / QuoteCard） */
+  theme?: string;
+  /** StatementCard：强调词的手绘标注 underline 缺省 / circle 圈注 / strike 删除线 */
+  annotation?: string;
   label: string;
   handle?: string;
   accent: string;
@@ -272,9 +284,11 @@ export interface CardSpec {
   compare?: { left: CompareSide; right: CompareSide };
   rightAccent?: string;
   timeline?: TimelineItem[];
-  stat?: { value: string; caption?: string; note?: string; bars?: StatBar[] };
+  stat?: { value: string; caption?: string; note?: string; bars?: StatBar[]; chart?: StatChart };
   /** StatCard：主数字在台词里的出处，用来定位上屏时刻 */
   statQuote?: string;
+  /** WheelCard：槽轮候选词（第一项是答案）与落定后的揭晓句 */
+  wheel?: { items: string[]; note?: string };
   beats?: CardBeat[];
   /** 信息卡底图（素材帧的 data URI） */
   bgImage?: string;

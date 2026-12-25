@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   autoSubtitleFontSize,
   bool,
+  cardTheme,
   loadConfig,
   num,
   numberOrZero,
@@ -20,6 +21,7 @@ import { ensurePoster } from "../services/poster.js";
 import { ensureSfx } from "../services/sfx.js";
 import {
   lastRenderErrorMessage,
+  quoteThemeOf,
   renderChapter,
   renderIntro,
   renderOutro,
@@ -531,16 +533,22 @@ async function renderFallbackCard(
   clipsDir: string,
   fps: number,
   accent: string,
+  /** 全局 CARD_THEME：只有 paper 走浅色纸感；dark / mixed（以及缺省）都走深色 */
+  theme?: string,
 ): Promise<string> {
   const quoteText = pickQuoteText(plan);
-  // v2 换用 StageBackdrop 背景；换文件名让旧工作区的缓存静帧/片段作废
-  const quoteFile = path.join(clipsDir, `${plan.index}.quote-v2.mp4`);
+  // v2 换用 StageBackdrop 背景；v3 观点卡题字改为逐词模糊聚焦 + 上浮；
+  // v4 引文类卡支持浅色纸感主题（paper 用单独的文件名，不和旧的深色片段串缓存）。
+  // 文件名与实际渲染 props 用同一份解析结果：mixed 只是全局「混排」模式，兜底观点卡仍是深色。
+  const quoteTheme = quoteThemeOf(theme);
+  const quoteFile = path.join(clipsDir, `${plan.index}.${quoteTheme === "paper" ? "quote-v4-paper" : "quote-v3"}.mp4`);
 
   if (fs.existsSync(quoteFile) && fs.statSync(quoteFile).size > 0) return quoteFile;
 
   const ok = await renderQuote({
     quote: quoteText,
     accent,
+    theme: quoteTheme,
     width: ctx.options.width,
     height: ctx.options.height,
     fps,
@@ -1192,13 +1200,21 @@ export function composeFingerprint(
       // 4：Lv8 信息层按最后一条内容退场淡出，不再整段常驻
       // 5：Lv9 数据卡不再把上屏前早已讲过的要点夹到上屏时刻；退场分两段（板子先淡、压暗罩后揭）
       // 6：Lv10 同一段可按台词换多张信息卡，每张按句区间排窗口、各自退场
-      infoLayer: 6,
+      // 7：Lv11 数据卡柱子逐根生长 + 数值滚动，旧的信息层图层与成片必须重渲 / 重合成
+      // 8：Lv12 数据卡柱子上限扩到 6 根，旧的信息层图层与成片必须重渲 / 重合成
+      // 9：Lv13 数据卡可选折线图 / 饼图（stat.chart），且信息层内也没新的图表形态，旧图层与成片必须重渲 / 重合成
+      infoLayer: 9,
       // 段落分镜渲染规则版本：换场景模板/转场后旧成片必须重合成
       sceneLayer: SCENE_RENDER_VERSION,
+      // 引文类卡主题：深色 / 纸感 / 混排换档后旧成片（兜底观点卡与整段换场）必须重合成
+      cardTheme: cardTheme(cfg),
       // 首帧封面规则：有片头时不走 fade-in、片头第 0 帧就带标题
       cover: 1,
       // 字幕断行 / 长 cue 拆分 / 卡片关键词高亮（词时间到点变色）规则版本：换规则后旧成片必须重合成
-      subtitleLayout: 7,
+      // 8：Remotion 字幕层也按同一套词时间做逐词动效（pop 改为逐词）与关键词到点变色；新增 focus 预设
+      // 9：新增 rise（遮罩上升）/ karaoke（卡拉 OK 填色）/ stamp（关键词盖章）三种字幕动效
+      // 10：rise 改为单层位移 + 固定遮罩；focus 改为先显形后收模糊（CSS 初始模糊按 0.75 折算）；过期词锚点直接落定；stamp 不再缩放标点；karaoke 无词时间按行分摊
+      subtitleLayout: 10,
       // 片头/片尾卡与正片之间走黑场（和章节卡一致），避免文字叠在下一段画面上
       introXfade: CARD_XFADE,
       // 种子决定运镜方向与转场顺序，换了必须重合成
@@ -1594,7 +1610,8 @@ export async function runComposeStage(
         },
         scenePlan,
         highlightAccent,
-        { seed },
+        // 旧草稿里没写死 theme 的场景，渲染时按当前全局 CARD_THEME 解析
+        { seed, defaultTheme: cardTheme(cfg) },
       );
       if (built) {
         materialPaths.push(built.file);
@@ -1609,7 +1626,7 @@ export async function runComposeStage(
     // 没有整段卡片/场景时才挑素材：有素材就正常渲染，没素材就出设计卡兜底
     if (materialPaths.length === 0) {
       if (materialItem.fallback || !materialItem.videoPath || !fs.existsSync(materialItem.videoPath)) {
-        materialPaths.push(await renderFallbackCard(ctx, plan, clipsDir, fps, highlightAccent));
+        materialPaths.push(await renderFallbackCard(ctx, plan, clipsDir, fps, highlightAccent, cardTheme(cfg)));
       } else {
         materialPaths.push(
           materialItem.videoPath,
@@ -1761,12 +1778,14 @@ export async function runComposeStage(
 
     if (wantRemotion) {
       // 折行交给后端算，两条路径的断行结果才会逐字一致
+      // 词时间锚点也要带上：Remotion 层靠它做逐词动效和关键词到点高亮（与 ASS 同一套 marks）
       const remotionCues = cues.map((cue) => ({
         lines: layoutCueText(cue.text, style).split("\\N"),
         start: cue.start,
         end: cue.end,
         style: cue.style,
         ...(cue.highlight && cue.highlight.length > 0 ? { highlight: cue.highlight } : {}),
+        ...(cue.marks && cue.marks.length > 0 ? { marks: cue.marks } : {}),
       }));
       const ok = await renderSubtitleLayer({
         cues: remotionCues,

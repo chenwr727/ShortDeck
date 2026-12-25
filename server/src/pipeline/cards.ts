@@ -788,7 +788,14 @@ export function planInfoCardWindows(
 // v18：信息层退场改为分两段——文字 / 玻璃板先淡，压暗罩后揭，中间不再有发灰的双重曝光
 // v19：一段实拍上可按台词先后叠多张信息卡（每张有自己的上屏 / 退场窗口），要点与时间线按窗口延后入场
 // v20：片头底图提亮（不再压到近黑），旧片头缓存必须重渲，否则封面仍是暗的
-const CARD_RENDER_VERSION = 20;
+// v21：观点卡（QuoteCard）题字改为逐词模糊聚焦 + 上浮，旧卡面缓存必须重渲
+// v22：片头增加钩子第二拍——副标题里的数字 / 对立短语由白转主色并划出下划线（第 0 帧封面不变）
+// v23：数据卡柱子改为逐根生长（标签浮入、条与数值一起从 0 填到目标值、峰值条带柔光），旧的柱状动画必须重渲
+// v24：数据卡柱子上限 4→6 根；5~6 根时收紧行距与字号，旧的数据卡图层必须重渲
+// v25：引文类卡支持浅色纸感主题（theme=paper）；主题进指纹，换主题必须重渲
+// v26：陈述卡强调词支持手绘标注（annotation：circle 圈注 / strike 删除线）；标注方式进指纹，换标注必须重渲
+// v27：数据卡支持可选图表（stat.chart：line 折线图 / pie 饼图）；图表在信息层里同样生效，故图层指纹一并升到 Lv13
+const CARD_RENDER_VERSION = 27;
 
 /** 只算影响画面的字段：参数不变就命中缓存 */
 export function cardFingerprint(spec: CardSpec, width: number, height: number, fps: number): string {
@@ -802,6 +809,10 @@ export function cardFingerprint(spec: CardSpec, width: number, height: number, f
     spec.label,
     spec.handle ?? "",
     spec.accent,
+    // 只有 paper 才换画面；缺省 / dark 都是原来的深色卡面，指纹一致
+    spec.theme === "paper" ? "paper" : "",
+    // 只有非缺省的标注方式才换画面：缺省 / underline 都是旧版手绘强调线，指纹一致
+    spec.annotation === "circle" || spec.annotation === "strike" ? spec.annotation : "",
     spec.durationSec.toFixed(3),
     `${width}x${height}@${fps}`,
     /*
@@ -863,6 +874,20 @@ function normalizeSpec(spec: CardSpec, cfg: AppConfig, width: number, height: nu
       ? { rightAccent: /^#[0-9a-f]{6}$/i.test(spec.rightAccent) ? spec.rightAccent : (palette[1] ?? "#3b82f6") }
       : {}),
   };
+  // 主题只认 dark / paper；旧数据没有这个字段（= 深色），非法值同样清掉，不写进缓存指纹
+  delete normalized.theme;
+  if (spec.theme !== undefined) {
+    const theme = String(spec.theme).trim().toLowerCase();
+    if (theme === "dark" || theme === "paper") normalized.theme = theme;
+  }
+  // 手绘标注同理：只认 underline / circle / strike；缺省 underline 不写字段，非法值清掉
+  delete normalized.annotation;
+  if (spec.annotation !== undefined) {
+    const annotation = String(spec.annotation).trim().toLowerCase();
+    if (annotation === "underline" || annotation === "circle" || annotation === "strike") {
+      normalized.annotation = annotation;
+    }
+  }
   normalized.fingerprint = cardFingerprint(normalized, width, height, fps);
   return normalized;
 }
@@ -888,8 +913,8 @@ const MAX_TIMELINE_NODES = 4;
 const MAX_TIMELINE_TEXT = 16;
 /** 时间标签上限 */
 const MAX_TIMELINE_TIME = 10;
-/** 数据卡最多画 4 根柱子，再多柱宽就挤成一条线；超出的合并成「其他」 */
-const STAT_MAX_BARS = 4;
+/** 数据卡最多画 6 根柱子（5 根明细 + 1 根「其他」），再多画面就挤了；超出的合并成「其他」 */
+const STAT_MAX_BARS = 6;
 /** 一页卡最多三条要点：再多就不叫要点，等于把字幕搬到画面上 */
 const MAX_BEATS = 3;
 const MAX_BEAT_TEXT = 14;
@@ -1084,6 +1109,21 @@ export function draftInfoToSpec(
 
     // 模型常把 bars 放在卡片顶层，两处都接住（见 DraftInfoCard.bars 的注释）
     const rawBars = draft.stat?.bars ?? draft.bars ?? [];
+    /*
+     * 图表（可选）：kind 只认 line / pie；points 缺省复用 bars。
+     * 图表与柱子共用同一套数值清洗（parseBarValue / unitOf）与量纲校验，避免同一张卡上图表与柱子各说各话。
+     */
+    const rawChart = draft.stat?.chart;
+    const chartKindRaw = rawChart && typeof rawChart.kind === "string" ? rawChart.kind.trim().toLowerCase() : "";
+    const chartKind = chartKindRaw === "line" || chartKindRaw === "pie" ? chartKindRaw : undefined;
+    const rawChartPoints = chartKind ? (Array.isArray(rawChart?.points) ? rawChart.points : rawBars) : [];
+    const cleanedChartPoints = rawChartPoints
+      .map((point) => ({
+        label: cleanCardText(point?.label, 8) || "",
+        value: parseBarValue(point?.value) ?? 0,
+        hint: unitOf(cleanCardText(point?.hint, 10)) || undefined,
+      }))
+      .filter((point) => point.label && point.value > 0);
 
     const cleaned = rawBars
       .map((bar) => ({
@@ -1105,13 +1145,37 @@ export function draftInfoToSpec(
     })();
     // 一根柱子没有对比对象，画出来只是一条满格横杠，不提供任何信息
     const comparable = cleaned.length >= 2 && units.length <= 1 && magnitudeOk;
+    /*
+     * 图表：折线 2~6 个点（1 个点没有趋势可画）；饼图 1~6 个点（1 个点 = 占 100% 的整圆，渲染侧支持）。
+     * 先取前 6 个有效点再校验，第 7 个及以后的点不参与判定：点多不是错误，不因第 7 个离群值把整张图丢掉。
+     * 单位必须完全一致：所有点都没有 hint，或所有点都写同一个单位；有单位与没单位混在一起无法同图比较。
+     * 只有饼图额外要求量级差 < 100 倍（饼图比的是占比，量级悬殊时小扇区几乎不可见、易误导）；
+     * 折线图纵轴按数据范围自适应，不要求零起点，允许 1000 / 5 这种真实跨度。
+     */
+    const chartPointsWithinLimit = cleanedChartPoints.slice(0, STAT_MAX_BARS);
+    const chartUnits = [...new Set(chartPointsWithinLimit.map((p) => p.hint ?? ""))];
+    const chartMagnitudeOk = (() => {
+      if (chartKind !== "pie" || chartPointsWithinLimit.length < 2) return true;
+      const values = chartPointsWithinLimit.map((p) => Math.abs(p.value)).filter((n) => n > 0);
+      if (values.length < 2) return true;
+      return Math.max(...values) / Math.min(...values) < 100;
+    })();
+    // 最少点数按图表类型区分：饼图单点即可（整圆），折线至少两点；与 remotion/src/StatCard.tsx 的 chartMinPoints 一致
+    const chartMinPoints = chartKind === "pie" ? 1 : 2;
+    const chartReady =
+      chartKind !== undefined &&
+      chartPointsWithinLimit.length >= chartMinPoints &&
+      chartUnits.length <= 1 &&
+      chartMagnitudeOk;
+    const chartPointsFinal = chartReady ? chartPointsWithinLimit : undefined;
 
     /*
-     * 最多画 STAT_MAX_BARS 根柱子。超出的不是直接丢掉 —— 那样旁白念了 6 个数、
-     * 画面只有 4 根，剩下两项既没画出来也没交代去哪了，数据卡的可信度就没了。
+     * 最多画 STAT_MAX_BARS 根柱子。超出的不是直接丢掉 —— 那样旁白念了 8 个数、
+     * 画面只有 6 根，剩下两项既没画出来也没交代去哪了，数据卡的可信度就没了。
      *
-     * 留前 3 根明细，第 4 根放合并后的「其他」：尾部各项之和。
-     * 不把第 4 根本身也算进「其他」，否则那根真实数据会莫名消失。
+     * 留前 STAT_MAX_BARS-1 根明细，最后一根放合并后的「其他」：尾部各项之和。
+     * 不把最后一根本身也算进「其他」，否则那根真实数据会莫名消失。
+     * 只剩一项时沿用该项原名，所以正好 STAT_MAX_BARS 根时全部按明细展示、不生成「其他」。
      */
     const detailCount = STAT_MAX_BARS - 1;
     // 量纲对不齐就整组不要：合并成「其他」只会把人和元加在一起，错得更离谱
@@ -1253,6 +1317,7 @@ export function draftInfoToSpec(
         caption: borrowedTitle ? undefined : caption,
         note: noteKept,
         bars: kept.length > 0 ? kept : undefined,
+        chart: chartPointsFinal ? { kind: chartKind!, points: chartPointsFinal } : undefined,
       },
       // 少于两条就整组不要，与 parseBeats 的既有规则保持一致
       beats: beatsFinal && beatsFinal.length >= 2 ? beatsFinal : undefined,
@@ -1339,6 +1404,8 @@ export interface DraftInfoCard {
     quote?: string;
     /** 柱子 value 声明为 unknown：模型会给字符串或数字，统一交给 parseBarValue */
     bars?: { label?: string; value?: unknown; hint?: string }[];
+    /** 可选图表：折线图（看趋势）/ 饼图（看构成）；points 缺省复用 bars */
+    chart?: { kind?: unknown; points?: { label?: string; value?: unknown; hint?: string }[] };
   };
   /** 模型常把 bars / caption 放在卡片顶层，两处都接住 */
   caption?: string;
@@ -1870,6 +1937,10 @@ interface InfoCardProps {
   bgImage?: string;
   /** 排版变体；从 compositionId 推导，组件只认 variant */
   variant?: string;
+  /** 引文类卡主题：paper 浅色纸感；缺省 = 深色光晕 */
+  theme?: string;
+  /** StatementCard 手绘标注：underline 缺省 / circle / strike */
+  annotation?: string;
 }
 
 /** 信息卡专属字段摊平成渲染参数，视频与静帧共用 */
@@ -1890,6 +1961,8 @@ function infoCardProps(spec: CardSpec): InfoCardProps {
   if (spec.timeline !== undefined) out.timeline = spec.timeline;
   if (spec.stat !== undefined) out.stat = spec.stat;
   if (spec.bgImage !== undefined) out.bgImage = spec.bgImage;
+  if (spec.theme !== undefined) out.theme = spec.theme;
+  if (spec.annotation !== undefined) out.annotation = spec.annotation;
   return out;
 }
 
@@ -2020,6 +2093,8 @@ export async function ensureCardVideo(
     label: renderSpec.label,
     handle: renderSpec.handle,
     accent: spec.accent,
+    // 片头专属：副标题里的钩子短语第二拍点亮；其它模板不传
+    ...(renderSpec.kind === "intro" ? { hook: true } : {}),
     index: chapterIndex(renderSpec),
     total: chapterTotal(renderSpec, total),
     ...infoCardProps(spec),
@@ -2085,6 +2160,7 @@ async function renderCardStillNow(ctx: TaskContext, spec: CardSpec, total: numbe
     label: spec.label,
     handle: spec.handle,
     accent: spec.accent,
+    ...(spec.kind === "intro" ? { hook: true } : {}),
     ...infoCardProps(spec),
     beats,
     compareAt,
@@ -2610,12 +2686,14 @@ export async function ensureCardLayer(
    *   v8 信息层按最后一条内容退场淡出，不再整段常驻；
    *   v9 数据卡不再把上屏前早已讲过的要点夹到上屏时刻「补课」；退场改为分两段（板子先淡、压暗罩后揭）。
    *   v10 同一段可按台词换多张信息卡：每张按自己的窗口上屏、到上限强制收场，后一张接着上。
+   *   v11 数据卡柱子改为逐根生长 + 数值滚动，旧的静态柱状图层不能复用。
+   *   v12 数据卡柱子上限 4→6 根，5~6 根改用紧凑行距，旧的柱状图层不能复用。
    * 不升版本就会一直命中那批旧图层。
    */
   const layerSpec: CardSpec = {
     ...spec,
     durationSec: finalSec,
-    fingerprint: `${spec.fingerprint ?? "raw"}-Lv10-${Math.round(finalSec * 10)}${timingSuffix(beats, compareAt, timelineAt)}-s${Math.round(startSec * 10)}-x${exitSec ? Math.round(exitSec * 10) : 0}`,
+    fingerprint: `${spec.fingerprint ?? "raw"}-Lv13-${Math.round(finalSec * 10)}${timingSuffix(beats, compareAt, timelineAt)}-s${Math.round(startSec * 10)}-x${exitSec ? Math.round(exitSec * 10) : 0}`,
   };
   const dir = path.join(ctx.workspace, "cards");
   const file = path.join(dir, `${layerSpec.id}-${layerSpec.fingerprint}.webm`);

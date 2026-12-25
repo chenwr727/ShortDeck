@@ -256,19 +256,25 @@ const DOC_TEXTS: DocText[] = [
     file: "critic.json",
     title: { zh: "审稿与返修", en: "Review and repair" },
     description: {
-      zh: "所有风格共用。分数低于阈值会触发返修，返修提示词写得太严会把稿子改回工整。",
-      en: "Shared by all styles. Scores below the threshold trigger repair; an over-strict repair prompt makes scripts stilted again.",
+      zh: "所有风格共用。事实基准是输入里的 source（网页原文），不是写手的 draft；分数低于阈值、fidelity 低于 60、审稿在 issues 里点了事实/口径问题，都会触发返修，返修后会再审一遍（最多两轮）。返修提示词写得太严会把稿子改回工整。",
+      en: "Shared by all styles. Facts are checked against source (the fetched article), not the writer's draft. Repair triggers on a score below the threshold, fidelity under 60, or any factual issue listed in issues, and the script is reviewed again afterwards (up to two rounds). An over-strict repair prompt makes scripts stilted again.",
     },
     fields: [
       {
         key: "prompt_critic",
         label: { zh: "审稿", en: "Review" },
-        hint: { zh: "打分维度与阈值说明", en: "Scoring dimensions and thresholds" },
+        hint: {
+          zh: "输入含 source / draft / script；事实错误 fidelity 封顶 0.45 且必须返修",
+          en: "Inputs: source, draft, script; factual errors cap fidelity at 0.45 and require repair",
+        },
       },
       {
         key: "prompt_repair",
         label: { zh: "按意见返修", en: "Apply feedback" },
-        hint: { zh: "拿到意见后如何改稿", en: "How to revise given the feedback" },
+        hint: {
+          zh: "输入含 source / draft / script / issues；事实问题一律以 source 为准",
+          en: "Inputs: source, draft, script, issues; factual fixes follow source",
+        },
       },
     ],
   },

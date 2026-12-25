@@ -6,7 +6,7 @@ import { logText } from "../logs.js";
 import { chat, extractJsonObject } from "../services/llm.js";
 import { applyPromptVars, loadScenePrompt } from "../services/prompts.js";
 import { lastRenderErrorMessage, renderParagraphScene } from "../services/remotion.js";
-import { cleanCardText, compareTimes, draftInfoToSpec, resolveBeats, timelineTimes } from "./cards.js";
+import { cleanCardText, compareTimes, draftInfoToSpec, resolveBeats, resolveQuote, timelineTimes } from "./cards.js";
 import type { BeatSentence } from "./cards.js";
 import type {
   AudioWordTiming,
@@ -21,6 +21,8 @@ import type {
 /** 分镜可用模板：复用现有全屏卡片 + 两个场景专用模板 */
 export const SCENE_TEMPLATES = [
   "StatementCard",
+  "UnderlineCard",
+  "WheelCard",
   "StatCard",
   "CompareCard",
   "TimelineCard",
@@ -34,13 +36,28 @@ const SCENE_TEMPLATE_SET = new Set<string>(SCENE_TEMPLATES);
 const MAX_STATEMENT_TITLE = 18;
 const MAX_STATEMENT_SUBTITLE = 14;
 const MAX_STATEMENT_EMPHASIS = 8;
+const MAX_UNDERLINE_TITLE = 12;
+/** 原文摘录最长 52 个正文字（不含标点）：再长 1080×1920 上字号就得缩到看不清 */
+const MAX_UNDERLINE_PASSAGE = 52;
+const MIN_UNDERLINE_PASSAGE = 8;
+/** 划线重点最长 10 个正文字：要能一口气划完，不把整段都标成重点 */
+const MAX_UNDERLINE_EMPHASIS = 10;
 const MAX_FLOW_STEPS = 4;
 const MAX_FLOW_TEXT = 12;
+/** 槽轮文字：候选 3~7 项，第一项是答案（必须原样出现在本场景台词里）；每个候选最多 8 个字 */
+const MAX_WHEEL_ITEMS = 7;
+const MIN_WHEEL_ITEMS = 3;
+const MAX_WHEEL_ITEM_LENGTH = 8;
+/** 揭晓句：落定后补一句答案（可空，≤ 16 字） */
+const MAX_WHEEL_NOTE = 16;
 const MAX_SCENES = 4;
 /** 场景比第一句提前这么久出现，让画面先于声音落位 */
 export const SCENE_ENTER_LEAD_SEC = 0.12;
 const MIN_SCENE_SEC = 0.8;
-/** 场景交叉淡入时长；与 remotion/src/ParagraphScene.tsx 的 SCENE_OVERLAP_SEC 保持一致 */
+/**
+ * 历史常量：早期场景交叉淡入时长；与 remotion/src/ParagraphScene.tsx 的 SCENE_OVERLAP_SEC 保持一致。
+ * v6 起场景改为「先退场、下一场再入场」不再重叠，保留导出只为兼容旧引用。
+ */
 export const SCENE_OVERLAP_SEC = 0.35;
 /**
  * 场景渲染行为变化时 +1，让旧的分镜视频缓存失效。
@@ -50,8 +67,29 @@ export const SCENE_OVERLAP_SEC = 0.35;
  * v5：首场列表/流程首条要点提前落位；全屏对比卡两栏一起到位。
  * v6：场景切换不再重叠交叉淡入，改为先淡出到背景再淡入下一场，避免文字重影。
  * v7：要点 / 流程步骤先撑开行高再淡入文字，不再裁出半截字。
+ * v8：切场接通 enter（陈述 zoom / 对比 slide / 其余 rise），不再所有场都只做 6px 上浮；
+ *     陈述卡题字改为逐词模糊聚焦 + 上浮 + 强调线，旧的分镜视频必须重渲。
+ * v9：分镜里的数据卡柱子改为逐根生长 + 数值滚动（按场景时长压缩节奏），旧场景视频必须重渲。
+ * v10：数据卡柱子上限 4→6 根（5~6 根紧凑行距），旧的分镜场景视频必须重渲。
+ * v11：新增原文划线卡 UnderlineCard（衬线原文 + 重点短语逐字划线），旧的分镜场景视频必须重渲。
+ * v12：引文类卡支持浅色纸感主题（theme=paper 自带纸底，段落里与深色卡深浅交替），旧场景视频必须重渲。
+ * v13：陈述卡强调词的手绘标注新增 circle（圈注）/ strike（删除线），旧分镜场景视频必须重渲。
+ * v14：新增槽轮文字场景 WheelCard（候选词绕 3D 圆环减速落定到答案），旧分镜视频必须重渲。
  */
-export const SCENE_RENDER_VERSION = 7;
+export const SCENE_RENDER_VERSION = 14;
+
+/** 纸感主题的卡片自己铺纸底（覆盖段落共享的深色背景），所以这几类场景不能是 bare */
+const THEMED_SCENES = new Set<string>(["StatementCard", "UnderlineCard"]);
+
+/** 解析单张场景卡片的主题：草稿写了 dark/paper 以草稿为准，否则跟随全局 CARD_THEME 的缺省 */
+function sceneThemeOf(draft: unknown, compositionId: string, defaultTheme?: string): string | undefined {
+  const raw = typeof draft === "string" ? draft.trim().toLowerCase() : "";
+  if (raw === "paper" || raw === "dark") return raw;
+  const mode = typeof defaultTheme === "string" ? defaultTheme.trim().toLowerCase() : "";
+  if (mode === "paper") return THEMED_SCENES.has(compositionId) ? "paper" : undefined;
+  if (mode === "mixed") return compositionId === "UnderlineCard" ? "paper" : undefined;
+  return undefined;
+}
 
 /** 模型草稿字段：沿用信息卡字段名，额外支持 Statement / Flow 的字段 */
 interface SceneDraft {
@@ -61,6 +99,12 @@ interface SceneDraft {
   title?: string;
   subtitle?: string;
   emphasis?: string;
+  /** UnderlineCard：原文摘录与划线重点 */
+  passage?: string;
+  /** 主题：paper 浅色纸感（只对 StatementCard / UnderlineCard 生效），缺省跟随全局 CARD_THEME */
+  theme?: unknown;
+  /** StatementCard：强调词的手绘标注 underline（缺省）/ circle / strike */
+  annotation?: unknown;
   quote?: string;
   lineQuote?: string;
   line?: string;
@@ -80,6 +124,9 @@ interface SceneDraft {
   };
   caption?: string;
   bars?: { label?: string; value?: unknown; hint?: string }[];
+  /** WheelCard：候选词（第一项是答案）+ 落定后的揭晓句 */
+  items?: unknown;
+  note?: string;
 }
 
 export interface SceneSentenceInput {
@@ -115,6 +162,16 @@ interface SceneValidateContext {
   accent: string;
   paragraph: number;
   palette: string[];
+  /** 本段分镜的缺省主题模式（来自全局 CARD_THEME）；缺省 / dark 表示不额外指定 */
+  defaultTheme?: string;
+}
+
+/** 只给受支持的引文类卡把主题写进 spec；其它模板即便草稿写了 theme 也忽略 */
+function themeField(draft: SceneDraft, ctx: SceneValidateContext): { theme?: string } {
+  const compositionId = draft.template as string;
+  if (!THEMED_SCENES.has(compositionId)) return {};
+  const theme = sceneThemeOf(draft.theme, compositionId, ctx.defaultTheme);
+  return theme ? { theme } : {};
 }
 
 function statementSceneSpec(draft: SceneDraft, ctx: SceneValidateContext, ground: string): CardSpec | null {
@@ -128,6 +185,7 @@ function statementSceneSpec(draft: SceneDraft, ctx: SceneValidateContext, ground
     if (length < 2 || length > MAX_STATEMENT_EMPHASIS || !title.includes(emphasis)) emphasis = "";
   }
   const subtitle = cleanCardText(draft.subtitle, MAX_STATEMENT_SUBTITLE);
+  const annotation = typeof draft.annotation === "string" ? draft.annotation.trim().toLowerCase() : "";
 
   return {
     id: "",
@@ -137,6 +195,10 @@ function statementSceneSpec(draft: SceneDraft, ctx: SceneValidateContext, ground
     title,
     subtitle: subtitle || undefined,
     emphasis: emphasis || undefined,
+    ...(emphasis && (annotation === "circle" || annotation === "strike" || annotation === "underline")
+      ? { annotation }
+      : {}),
+    ...themeField(draft, ctx),
     label: "观点",
     accent: ctx.accent,
     durationSec: 0,
@@ -174,10 +236,163 @@ function flowSceneSpec(draft: SceneDraft, ctx: SceneValidateContext, ground: str
   };
 }
 
-/** 单个场景草稿校验：复用信息卡校验；Statement / Flow 走独立规则 */
+/**
+ * 在拼接台词（原文，带标点）里定位一段引用，返回原始字符下标区间 [start, end)。
+ * 比较时两边都去标点空白，所以模型摘录时漏 / 多一个逗号仍能对上，但取回来的永远是有标点的原文。
+ */
+function groundedSpan(raw: string, quote: string): { start: number; end: number } | null {
+  const needle = normalize(quote);
+  if (needle.length < 2) return null;
+  const rawChars = Array.from(raw);
+  const map: number[] = [];
+  let plain = "";
+  rawChars.forEach((char, index) => {
+    if (normalize(char)) {
+      plain += char;
+      map.push(index);
+    }
+  });
+  const at = plain.indexOf(needle);
+  if (at < 0) return null;
+  return { start: map[at]!, end: map[at + needle.length - 1]! + 1 };
+}
+
+/** 去掉末尾的逗号 / 分号 / 顿号：摘录停在半句处时不留一个吊着的标点；句号叹号问号保留 */
+function trimExcerptTail(text: string): string {
+  return text.replace(/[\s，,；;：:、]+$/u, "").trim();
+}
+
+/**
+ * 摘录的长度与收尾规则（校验与手工编辑共用一份）：
+ * - 句末标点（。！？）保留，它们本来就在原文里；只去掉吊在半句处的逗号 / 分号 / 顿号；
+ * - 超过 52 个正文字时，优先在最后一个标点处截断（至少让标点落在上限的 55% 之后），
+ *   没有标点才硬截；不足 8 个正文字则画面放不下有效内容，返回 null。
+ * 返回 null 表示这段摘录不该被采用（调用方保留旧值 / 丢弃该场）。
+ */
+function fitUnderlinePassage(raw: string): string | null {
+  let excerpt = trimExcerptTail(typeof raw === "string" ? raw.trim() : "");
+  if (!excerpt) return null;
+  let plainCount = normalize(excerpt).length;
+  if (plainCount > MAX_UNDERLINE_PASSAGE) {
+    const chars = Array.from(excerpt);
+    let count = 0;
+    let cut = chars.length;
+    for (let i = 0; i < chars.length; i++) {
+      if (normalize(chars[i] as string)) count += 1;
+      if (count > MAX_UNDERLINE_PASSAGE) {
+        cut = i;
+        break;
+      }
+    }
+    const head = chars.slice(0, cut).join("");
+    const punctuation = Math.max(...["。", "！", "？", "，", "；", "、"].map((mark) => head.lastIndexOf(mark)));
+    const trimmed = punctuation >= Math.floor(head.length * 0.55) ? head.slice(0, punctuation + 1) : head;
+    excerpt = trimExcerptTail(trimmed);
+    plainCount = normalize(excerpt).length;
+  }
+  return plainCount >= MIN_UNDERLINE_PASSAGE ? excerpt : null;
+}
+
+/**
+ * 原文划线卡校验：
+ * - passage 必须是本场景台词里原样摘出的一段（去标点比对，取回带标点的原文），改写的句子不要；
+ * - 超长时优先在标点处截断，保证画面放得下；截断后重点词若不在摘录里就清掉；
+ * - emphasis 必须是摘录里的子串（去标点比对），取回摘录里的原文写法；无效就只显示原文不划线。
+ */
+function underlineSceneSpec(draft: SceneDraft, ctx: SceneValidateContext, ground: string): CardSpec | null {
+  const rawPassage = typeof draft.passage === "string" ? draft.passage.trim() : "";
+  if (!rawPassage) return null;
+  if (ground) {
+    const span = groundedSpan(ground, rawPassage);
+    if (!span) return null;
+    // 取回带标点的原文后，长度截断 / 收尾与手工编辑走同一份规则（fitUnderlinePassage）
+    const excerpt = fitUnderlinePassage(Array.from(ground).slice(span.start, span.end).join(""));
+    if (!excerpt) return null;
+    let emphasis = "";
+    const wanted = typeof draft.emphasis === "string" ? normalize(draft.emphasis) : "";
+    if (wanted.length >= 2 && wanted.length <= MAX_UNDERLINE_EMPHASIS) {
+      const emphasisSpan = groundedSpan(excerpt, draft.emphasis ?? "");
+      if (emphasisSpan) emphasis = Array.from(excerpt).slice(emphasisSpan.start, emphasisSpan.end).join("");
+    }
+    const title = cleanCardText(draft.title, MAX_UNDERLINE_TITLE);
+    return {
+      id: "",
+      kind: "info",
+      compositionId: "UnderlineCard",
+      paragraph: ctx.paragraph,
+      title,
+      passage: excerpt,
+      emphasis: emphasis || undefined,
+      ...themeField(draft, ctx),
+      label: "原文",
+      accent: ctx.accent,
+      durationSec: 0,
+    };
+  }
+  return null;
+}
+
+/**
+ * 槽轮文字校验：
+ * - items 3~7 项，每项 1~8 个字，第一项是转到的「答案」；答案去标点后必须能在本场景台词里找到（防模型凭空编答案），
+ *   陪跑的候选不要求出现在台词里（它们只是被否定的干扰项，字幕里没念也正常）；
+ * - items 也可以写成字符串，按换行 / 空白 / 逗号 / 顿号 / 分号 / 竖线分隔（与渲染侧 wheel-kit.parseWheelItems 同一套分隔符）；
+ * - note 可空，给了就压到 16 字。
+ */
+const WHEEL_ITEM_SEPARATOR = /[\s,，、;；|]+/;
+
+/**
+ * 候选词清洗（草稿校验与手工编辑共用）：数组项或字符串都按同一组分隔符拆开，再清洗 / 去重 / 截到 7 项。
+ * 与 remotion/src/wheel-kit.ts 的 parseWheelItems 对齐：空白也算分隔符（中文候选词内部没有空格），
+ * 全角空格 \u3000 同样被 \s 覆盖；数组与字符串走到渲染侧本来就会被拼接后拆分，这里提前拆成同一结果。
+ */
+function parseWheelItems(raw: unknown): string[] {
+  const joined = Array.isArray(raw)
+    ? raw.filter((entry): entry is string => typeof entry === "string").join("\n")
+    : typeof raw === "string"
+      ? raw
+      : "";
+  const seen = new Set<string>();
+  const items: string[] = [];
+  for (const entry of joined.split(WHEEL_ITEM_SEPARATOR)) {
+    const text = cleanCardText(entry, MAX_WHEEL_ITEM_LENGTH);
+    if (!text || seen.has(normalize(text))) continue;
+    seen.add(normalize(text));
+    items.push(text);
+    if (items.length >= MAX_WHEEL_ITEMS) break;
+  }
+  return items;
+}
+
+function wheelSceneSpec(draft: SceneDraft, ctx: SceneValidateContext, ground: string): CardSpec | null {
+  const items = parseWheelItems(draft.items);
+  if (items.length < MIN_WHEEL_ITEMS) return null;
+  const answer = items[0]!;
+  // 答案必须有台词出处：去标点后是 ground 的子串（ground 已去标点）
+  if (ground && normalize(answer).length < 2) return null;
+  if (ground && !normalize(ground).includes(normalize(answer))) return null;
+  const title = cleanCardText(draft.title, MAX_STATEMENT_TITLE);
+  if (!title) return null;
+  const note = cleanCardText(draft.note, MAX_WHEEL_NOTE);
+  return {
+    id: "",
+    kind: "info",
+    compositionId: "WheelCard",
+    paragraph: ctx.paragraph,
+    title,
+    wheel: { items, ...(note ? { note } : {}) },
+    label: "一句话",
+    accent: ctx.accent,
+    durationSec: 0,
+  };
+}
+
+/** 单个场景草稿校验：复用信息卡校验；Statement / Flow / Wheel 走独立规则 */
 function validateSceneDraft(draft: SceneDraft, ctx: SceneValidateContext, ground: string): CardSpec | null {
   const template = draft.template as SceneTemplate;
   if (template === "StatementCard") return statementSceneSpec(draft, ctx, ground);
+  if (template === "UnderlineCard") return underlineSceneSpec(draft, ctx, ground);
+  if (template === "WheelCard") return wheelSceneSpec(draft, ctx, ground);
   if (template === "FlowCard") return flowSceneSpec(draft, ctx, ground);
   return draftInfoToSpec(
     draft as Parameters<typeof draftInfoToSpec>[0],
@@ -200,6 +415,8 @@ export function validateScenePlan(
   accent: string,
   paragraph: number,
   palette: string[],
+  /** 本段分镜的缺省主题（全局 CARD_THEME）：paper / mixed 时给没显式写 theme 的引文类场景补上；缺省 dark */
+  defaultTheme?: string,
 ): ParagraphScenePlan | null {
   if (!Array.isArray(rawScenes) || sentences.length === 0) return null;
   const count = sentences.length;
@@ -238,7 +455,12 @@ export function validateScenePlan(
   ranges[ranges.length - 1]!.to = count;
 
   // 2) 逐场景校验：出处必须落在它覆盖的句子里
-  const ctx: SceneValidateContext = { accent, paragraph, palette: palette.length > 0 ? palette : [accent] };
+  const ctx: SceneValidateContext = {
+    accent,
+    paragraph,
+    palette: palette.length > 0 ? palette : [accent],
+    defaultTheme,
+  };
   const scenes: ScenePlanScene[] = [];
   for (const range of ranges) {
     const slice = sentences.slice(range.from - 1, range.to);
@@ -296,6 +518,8 @@ export async function generateScenePlanForParagraph(
   sentences: SceneSentenceInput[],
   accent: string,
   palette: string[],
+  /** 全局 CARD_THEME 解析后的缺省主题；不传按 dark */
+  defaultTheme?: string,
 ): Promise<ParagraphScenePlan | null> {
   if (sentences.length === 0) return null;
   const prompts = loadScenePrompt();
@@ -319,7 +543,7 @@ export async function generateScenePlanForParagraph(
   } catch {
     return null;
   }
-  return validateScenePlan(parsed.scenes, sentences, accent, paragraph, palette);
+  return validateScenePlan(parsed.scenes, sentences, accent, paragraph, palette, defaultTheme);
 }
 
 export type SceneEnter = "rise" | "slide" | "zoom";
@@ -374,6 +598,97 @@ function localBeats(beats: CardBeat[] | undefined, sentences: BeatSentence[], du
 }
 
 /**
+ * 原文划线卡的重点短语逐字时刻：返回每个字「开始被念到」的秒数（相对场景起点），
+ * 外加最后一个字念完的时刻（作为锚点收住颜色与笔尖）。
+ *
+ * - 有 TTS 词时间：按词内字位插值，字与字之间落在真实发音区间内；
+ * - 没有词时间：按字位在句内比例插值，和 resolveQuote 的退路一致；
+ * - 都不在台词里（理论上校验已拦）返回 undefined，组件退回匀速划完。
+ * 句首时间可能为负（场景切在句子中途），统一钳到 0。
+ */
+export function underlineTimes(
+  emphasis: string | undefined,
+  sentences: BeatSentence[],
+  durationSec: number,
+  /** 本场原文摘录：同一重点词在台词里出现多次时，只在摘录所在的位置逐字划线 */
+  passage?: string,
+): { at: number; time: number }[] | undefined {
+  const needle = normalize(emphasis ?? "");
+  if (needle.length < 2 || sentences.length === 0) return undefined;
+
+  const parts: { start: number; duration: number; plain: string; words?: AudioWordTiming[] }[] = sentences.map(
+    (sentence) => ({
+      start: sentence.start,
+      duration: sentence.duration ?? 0,
+      plain: normalize(sentence.text),
+      words: sentence.words && sentence.words.length > 0 ? sentence.words : undefined,
+    }),
+  );
+  const joined = parts.map((part) => part.plain).join("");
+  /*
+   * 优先在原文摘录（passage）的窗口里定位重点词，再映射回整段分句的字位；
+   * 台词里同一词前面先出现过也不受影响。摘录对不上（手工数据 / 无 passage）时退回整段首次出现。
+   */
+  let at = -1;
+  const window = normalize(passage ?? "");
+  if (window) {
+    const inPassage = window.indexOf(needle);
+    const passageStart = joined.indexOf(window);
+    if (inPassage >= 0 && passageStart >= 0) at = passageStart + inPassage;
+  }
+  if (at < 0) at = joined.indexOf(needle);
+  if (at < 0) return undefined;
+
+  /** 正文字位在整个分句串里的偏移 → 该字「开口」或「念完」的秒数（相对场景起点，已钳到 0） */
+  const timeOfChar = (offset: number, edge: "start" | "end"): number => {
+    let base = 0;
+    for (let index = 0; index < parts.length; index++) {
+      const part = parts[index]!;
+      const length = part.plain.length;
+      if (offset < base + length) {
+        const local = offset - base;
+        if (part.words) {
+          let cursor = 0;
+          for (const word of part.words) {
+            const norm = normalize(word.text);
+            if (!norm) continue;
+            if (local < cursor + norm.length) {
+              // 词内按字位线性推进：起点在词起点，念完在词尾
+              const within = (local - cursor + (edge === "end" ? 1 : 0)) / norm.length;
+              const span = Math.max(0, word.end - word.start);
+              return Math.max(0, part.start + Math.max(0, word.start) + span * Math.min(1, within));
+            }
+            cursor += norm.length;
+          }
+        }
+        if (edge === "end" && local + 1 >= length && part.duration > 0) {
+          // 本句最后一个正文字：收在句尾
+          return Math.max(0, part.start + part.duration);
+        }
+        const per = part.duration > 0 ? part.duration / Math.max(1, length) : 0.2;
+        const within = local + (edge === "end" ? 1 : 0);
+        const bounded = part.duration > 0 ? Math.min(part.duration, within * per) : within * per;
+        return Math.max(0, part.start + bounded);
+      }
+      base += length;
+    }
+    return Math.max(0, durationSec);
+  };
+
+  const marks: { at: number; time: number }[] = [];
+  for (let k = 0; k < needle.length; k++) marks.push({ at: k, time: round2(timeOfChar(at + k, "start")) });
+  // 末字念完的收笔时刻
+  marks.push({ at: needle.length, time: round2(timeOfChar(at + needle.length - 1, "end")) });
+  // 时间单调不减：TTS 词时间偶有重叠时，后一个字不能比前一个字更早亮
+  for (let i = 1; i < marks.length; i++) {
+    const prev = marks[i - 1] as { at: number; time: number };
+    const current = marks[i] as { at: number; time: number };
+    if (current.time < prev.time) current.time = prev.time;
+  }
+  return marks;
+}
+
+/**
  * 场景主体内容第一次出现的时刻（相对本场景第一句起点）。
  *
  * 对比 / 时间线 / 流程卡的主体是分时内容而不是标题：如果场景卡在第一句起点切进来，
@@ -399,6 +714,33 @@ function contentAnchorOffset(spec: CardSpec, slice: SceneTimelineSentence[], raw
     const values = (beats ?? []).map((beat) => beat.at).filter((at) => Number.isFinite(at));
     return values.length > 0 ? Math.max(0, Math.min(...values)) : undefined;
   }
+  if (spec.compositionId === "UnderlineCard" && spec.passage) {
+    // 原文卡：等旁白开始念这段原文再切进来（没有 title 可看，提前切只会挂一个「原文」标签）
+    const passage = normalize(spec.passage);
+    if (passage.length >= 2) {
+      /*
+       * 用整段摘录定位，而不是固定前 8 个字：同一句话 / 同样开头在更早的台词里
+       * 先出现时，短前缀会把锚点算到前面那句上，场景提前切进来空等。
+       * 整段仍可能跨多句，逐句归一化后拼起来找；找不到再退回前缀，保持旧数据可用。
+       */
+      const localJoined = local.map((sentence) => normalize(sentence.text)).join("");
+      const whole = localJoined.indexOf(passage);
+      if (whole >= 0) {
+        let base = 0;
+        for (const sentence of local) {
+          const length = normalize(sentence.text).length;
+          if (whole < base + length) {
+            const duration = sentence.duration ?? 0;
+            return Math.max(0, sentence.start + (duration * (whole - base)) / Math.max(1, length));
+          }
+          base += length;
+        }
+      }
+      const prefix = passage.slice(0, 8);
+      const at = resolveQuote(prefix, local);
+      if (at !== null) return Math.max(0, at);
+    }
+  }
   return undefined;
 }
 
@@ -412,6 +754,8 @@ export function buildParagraphScene(
   sentences: SceneTimelineSentence[],
   paragraphDuration: number,
   accent: string,
+  /** 全局 CARD_THEME 缺省：草稿没写死 theme 的场景在这里按当前设置解析；缺省 / dark 即全深色 */
+  defaultTheme?: string,
 ): ResolvedScene[] {
   const rawScenes = (plan.scenes ?? []).filter((scene) => scene && scene.spec);
   if (rawScenes.length === 0 || sentences.length === 0 || !(paragraphDuration > 0)) return [];
@@ -467,12 +811,37 @@ export function buildParagraphScene(
       accent: spec.accent || accent,
       bare: true,
     };
+    /*
+     * 纸感主题的引文类卡：这一场自己铺浅色纸底盖住段落共享的深色背景，
+     * 所以不能是 bare；相邻的其它场景仍是 bare，继续透出深色光晕，深浅在同一段里交替。
+     */
+    // 渲染期按当前全局 CARD_THEME 再解析一次：旧草稿里没写死 theme 的场景也要跟着设置走，
+    // 写死的 dark / paper 仍然优先；非引文类卡永远 bare（不铺纸底）。
+    const resolvedTheme = sceneThemeOf(spec.theme, spec.compositionId, defaultTheme);
+    if (resolvedTheme === "paper" && THEMED_SCENES.has(spec.compositionId)) {
+      props.bare = false;
+      props.theme = "paper";
+    }
     if (spec.subtitle) props.subtitle = spec.subtitle;
 
     switch (spec.compositionId) {
       case "StatementCard":
         if (spec.emphasis) props.emphasis = spec.emphasis;
+        // 手绘标注：缺省 underline（组件默认，不传）；只有显式圈注 / 删除线才传
+        if (spec.emphasis && (spec.annotation === "circle" || spec.annotation === "strike")) {
+          props.annotation = spec.annotation;
+        }
         break;
+      case "UnderlineCard": {
+        if (spec.passage) props.passage = spec.passage;
+        if (spec.title) props.title = spec.title;
+        if (spec.emphasis) {
+          props.emphasis = spec.emphasis;
+          const at = underlineTimes(spec.emphasis, localSentences, durationSec, spec.passage);
+          if (at) props.underlineAt = at;
+        }
+        break;
+      }
       case "FlowCard":
         if (beats) props.beats = beats;
         break;
@@ -491,6 +860,13 @@ export function buildParagraphScene(
         if (spec.stat) props.stat = spec.stat;
         if (beats) props.beats = beats;
         break;
+      case "WheelCard": {
+        if (spec.wheel?.items?.length) {
+          props.items = spec.wheel.items;
+          if (spec.wheel.note) props.note = spec.wheel.note;
+        }
+        break;
+      }
       case "CompareCard":
       case "CompareCardStacked": {
         if (spec.compare) {
@@ -542,9 +918,11 @@ export async function ensureParagraphSceneVideo(
   source: ScenePlanSource,
   plan: ParagraphScenePlan,
   accent: string,
-  options: { seed?: number; backdrop?: SceneBackdropVariant } = {},
+  options: { seed?: number; backdrop?: SceneBackdropVariant; defaultTheme?: string } = {},
 ): Promise<{ file: string; scenes: ResolvedScene[]; backdrop: SceneBackdropVariant } | null> {
-  const scenes = buildParagraphScene(plan, source.sentences, source.duration, accent);
+  // 解析后的场景里已带生效主题（props.theme / bare），所以同一份缓存 hash 已经区分了主题；
+  // 把当前缺省模式也写进 payload，切换 CARD_THEME 必定换文件、不会复用旧设置的片段。
+  const scenes = buildParagraphScene(plan, source.sentences, source.duration, accent, options.defaultTheme);
   if (scenes.length === 0) return null;
   const backdrop = options.backdrop ?? pickSceneBackdrop(options.seed ?? 0, source.paragraph);
 
@@ -556,6 +934,7 @@ export async function ensureParagraphSceneVideo(
     fps: ctx.options.fps,
     duration: Number(source.duration.toFixed(3)),
     backdrop,
+    defaultTheme: (options.defaultTheme ?? "").trim().toLowerCase(),
     scenes,
   });
   const hash = createHash("md5").update(payload).digest("hex").slice(0, 12);
@@ -589,6 +968,8 @@ export interface SceneStatEdit {
   value?: string;
   caption?: string;
   note?: string;
+  /** 图表："" = 回头画柱状（清掉显式 chart）；"line" 折线图 / "pie" 饼图；其它值忽略 */
+  chart?: string;
 }
 
 export interface SceneCompareSideEdit {
@@ -617,6 +998,16 @@ export interface SceneEdit {
   title?: string;
   subtitle?: string;
   emphasis?: string;
+  /** UnderlineCard：原文摘录 */
+  passage?: string;
+  /** 主题：只接受 dark / paper，且只对 StatementCard / UnderlineCard 生效；其它值忽略 */
+  theme?: string;
+  /** StatementCard：强调词的手绘标注 underline / circle / strike；其它模板忽略，非法值忽略 */
+  annotation?: string;
+  /** WheelCard：新的候选词（第一项是答案，3~7 项）；可传数组或字符串（按空白 / 逗号 / 顿号 / 分号 / 竖线 / 换行切） */
+  items?: string[] | string;
+  /** WheelCard：落定后的揭晓句；空串清掉 */
+  note?: string;
   stat?: SceneStatEdit;
   compare?: SceneCompareEdit;
   timeline?: SceneTimelineEdit[];
@@ -669,16 +1060,42 @@ export function applySceneEdits(plan: ParagraphScenePlan, edits: SceneEdit[]): P
     const spec = scenes[edit.index]!.spec;
     const composition = spec.compositionId;
     const statement = composition === "StatementCard";
+    const underline = composition === "UnderlineCard";
+    if (typeof edit.theme === "string") {
+      // 只有受支持的引文类卡能改主题：空串 = 清掉显式主题，回到「跟随全局 CARD_THEME」；非法取值原样忽略
+      if (statement || underline) {
+        const raw = edit.theme.trim().toLowerCase();
+        if (!raw) delete spec.theme;
+        else if (raw === "dark" || raw === "paper") spec.theme = raw;
+      }
+    }
     if (typeof edit.title === "string") {
-      const titleMax = statement || composition === "PersonCard" || composition === "PersonCardHero" ? 18 : 14;
+      const titleMax = underline
+        ? MAX_UNDERLINE_TITLE
+        : statement || composition === "PersonCard" || composition === "PersonCardHero"
+          ? 18
+          : 14;
       const title = cleanCardText(edit.title, titleMax);
       if (title) {
         spec.title = title;
-        if (spec.emphasis && !title.includes(spec.emphasis)) spec.emphasis = undefined;
+        if (!underline && spec.emphasis && !title.includes(spec.emphasis)) {
+          spec.emphasis = undefined;
+          // 强调词不再命中标题只清 emphasis；annotation 是用户选过的标注样式，保留下来，
+          // 等重新框定命中标题的强调词后继续生效（渲染端在无 emphasis 时本就不画标注）。
+        }
       }
     }
 
     if (statement) {
+      if (typeof edit.annotation === "string") {
+        const raw = edit.annotation.trim().toLowerCase();
+        // 空串 = 清掉显式标注（回到缺省 underline）
+        if (!raw) delete spec.annotation;
+        else if (raw === "underline" || raw === "circle" || raw === "strike") {
+          // 合法取值原样记下；渲染时只有 emphasis 命中标题才会画，缺省 underline 不写也等价
+          spec.annotation = raw;
+        }
+      }
       if (typeof edit.subtitle === "string") {
         spec.subtitle = cleanCardText(edit.subtitle, MAX_STATEMENT_SUBTITLE) || undefined;
       }
@@ -689,6 +1106,52 @@ export function applySceneEdits(plan: ParagraphScenePlan, edits: SceneEdit[]): P
           emphasis && length >= 2 && length <= MAX_STATEMENT_EMPHASIS && (spec.title ?? "").includes(emphasis)
             ? emphasis
             : undefined;
+        // 强调词无效 / 被清掉时同样保留 annotation（见标题分支说明），只让渲染端暂时不画。
+      }
+    }
+
+    if (composition === "WheelCard") {
+      if (Array.isArray(edit.items) || typeof edit.items === "string") {
+        // 与草稿校验 / 渲染侧 parseWheelItems 同一套切分与清洗规则
+        const items = parseWheelItems(edit.items);
+        // 新候选数量合法才采纳；答案（第一项）与其它字段保持
+        if (items.length >= MIN_WHEEL_ITEMS && spec.wheel) spec.wheel = { ...spec.wheel, items };
+      }
+      if (typeof edit.note === "string") {
+        const note = cleanCardText(edit.note, MAX_WHEEL_NOTE);
+        if (spec.wheel) {
+          if (note) spec.wheel = { ...spec.wheel, note };
+          else {
+            // 清掉揭晓句但保留候选
+            spec.wheel = { items: spec.wheel.items };
+          }
+        }
+      }
+    }
+
+    if (underline) {
+      if (typeof edit.passage === "string") {
+        /*
+         * 手工编辑与 underlineSceneSpec 校验同一套摘录清洗：压空白 → 保留句末标点 / 去掉吊着的逗号 →
+         * 按正文字数（标点不占）在标点处截断，不补省略号、不硬切在半个字上。
+         * 清洗后为空或不足 8 个正文字时保留旧摘录（与重点词无效时保留旧值一致）。
+         */
+        const nextPassage = fitUnderlinePassage(edit.passage.replace(/\s+/g, " "));
+        if (nextPassage) spec.passage = nextPassage;
+      }
+      if (typeof edit.emphasis === "string") {
+        const next = edit.emphasis.trim();
+        const length = normalize(next).length;
+        // 与校验同一规则：去标点比对，取回摘录里的原文写法（带标点）
+        const span =
+          next && length >= 2 && length <= MAX_UNDERLINE_EMPHASIS ? groundedSpan(spec.passage ?? "", next) : null;
+        spec.emphasis = span
+          ? Array.from(spec.passage ?? "")
+              .slice(span.start, span.end)
+              .join("")
+          : undefined;
+      } else if (spec.emphasis && !groundedSpan(spec.passage ?? "", spec.emphasis)) {
+        spec.emphasis = undefined;
       }
     }
 
@@ -702,6 +1165,20 @@ export function applySceneEdits(plan: ParagraphScenePlan, edits: SceneEdit[]): P
       }
       if (typeof edit.stat.note === "string") {
         spec.stat.note = cleanCardText(edit.stat.note, 22) || undefined;
+      }
+      if (typeof edit.stat.chart === "string") {
+        const raw = edit.stat.chart.trim().toLowerCase();
+        // 空串 = 清掉显式图表（回到柱状）；饼图 ≥1 个正数点即可（单点 = 占 100% 的整圆，渲染侧支持），
+        // 折线至少 2 个正数点（单点没有趋势可画）；点数不够就清掉（与校验 / 渲染口径一致）
+        if (!raw) delete spec.stat.chart;
+        else if (raw === "line" || raw === "pie") {
+          const points = spec.stat.chart?.points ?? spec.stat.bars ?? [];
+          const minPoints = raw === "pie" ? 1 : 2;
+          const usable = points.filter((p) => p && Number.isFinite(p.value) && p.value > 0).length >= minPoints;
+          if (usable)
+            spec.stat.chart = { kind: raw, ...(spec.stat.chart?.points ? { points: spec.stat.chart.points } : {}) };
+          else delete spec.stat.chart;
+        }
       }
     }
 
@@ -815,6 +1292,8 @@ export async function generateSceneSpecForRange(
   accent: string,
   palette: string[],
   template?: string,
+  /** 全局 CARD_THEME 解析后的缺省主题；不传按 dark */
+  defaultTheme?: string,
 ): Promise<CardSpec | null> {
   if (sentences.length === 0) return null;
   const prompts = loadScenePrompt();
@@ -841,7 +1320,7 @@ export async function generateSceneSpecForRange(
   } catch {
     return null;
   }
-  const plan = validateScenePlan(parsed.scenes, sentences, accent, paragraph, palette);
+  const plan = validateScenePlan(parsed.scenes, sentences, accent, paragraph, palette, defaultTheme);
   if (!plan) return null;
   if (template) return plan.scenes.find((scene) => scene.spec.compositionId === template)?.spec ?? null;
   return plan.scenes[0]?.spec ?? null;

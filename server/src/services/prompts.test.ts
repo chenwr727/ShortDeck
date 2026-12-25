@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { loadPrompts } from "./prompts.js";
+import { loadCriticPrompts, loadPrompts } from "./prompts.js";
 
 const NAMES = { main: "阿明", guest: "阿花" };
 
@@ -49,4 +49,33 @@ test("三种风格的润色阶段仍锁定两个角色名", () => {
   }
   const { rewriter } = loadPrompts("talkshow", NAMES);
   assert.ok(rewriter.includes("全篇 speaker 固定为 阿明"));
+});
+
+test("审稿与返修都以网页原文为事实基准，而不是只对着草稿", () => {
+  const { critic, repair } = loadCriticPrompts();
+  for (const [name, text] of [
+    ["审稿", critic],
+    ["返修", repair],
+  ] as const) {
+    assert.ok(text.includes("source（网页原文，事实的唯一基准）"), `${name}没有把原文列为事实基准`);
+    assert.ok(text.includes("draft"), `${name}丢了草稿的参考作用`);
+  }
+  assert.ok(critic.includes("draft 只是写手的初稿"), "审稿没有说明草稿本身可能写错");
+  assert.ok(critic.includes("评分封顶") && critic.includes("fidelity 最多 0.45"), "审稿没有事实错误的评分封顶");
+  assert.ok(repair.includes("涉及事实问题一律以 source 原文为准，不以 draft 或 script 为准"), "返修仍以草稿为准");
+  assert.ok(repair.includes("直接删掉或改成 source 写了的说法"), "返修没有要求删除编造内容");
+});
+
+test("三种风格的写稿与润色都有事实底线，结尾不能虚构画面", () => {
+  for (const style of ["podcast", "crosstalk", "talkshow"] as const) {
+    const { writer, rewriter, planner } = loadPrompts(style, NAMES);
+    assert.ok(planner?.includes("事实底线"), `${style} 策划没有事实底线`);
+    assert.ok(writer.includes("事实底线"), `${style} 写稿没有事实底线`);
+    assert.ok(rewriter.includes("事实底线"), `${style} 润色没有事实底线`);
+    assert.ok(rewriter.includes("草稿只是初稿"), `${style} 润色仍把草稿当事实基准`);
+    assert.ok(writer.includes("不能把受访样本说成全体"), `${style} 写稿没有范围限定约束`);
+    assert.ok(rewriter.includes("不能把受访样本说成全体"), `${style} 润色没有范围限定约束`);
+  }
+  const podcast = loadPrompts("podcast", NAMES);
+  assert.ok(podcast.rewriter.includes("不能为了落点虚构人物接下来干了什么"), "播客润色没有禁止为结尾编场景");
 });

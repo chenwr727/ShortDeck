@@ -1,6 +1,8 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { AbsoluteFill, Easing, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
+import { PaperBackdrop } from "./paper-backdrop";
 import { wrapPhrase } from "./text";
+import type { CardTheme } from "./theme-kit";
 
 /** 信息层共用的视觉与动画原语 */
 
@@ -83,6 +85,11 @@ export type StageBackdropProps = {
   watermark?: string;
   /** 背景构图变体，默认 aurora（光晕 + 圆环）；段落分镜由后端按种子轮换 */
   variant?: StageBackdropVariant;
+  /**
+   * 卡片主题：缺省 / dark = 原来的深色光晕（逐像素不变）；
+   * paper = 浅色纸感底（只给原文 / 引文 / 金句类卡用），此时 variant / origin 不参与。
+   */
+  theme?: CardTheme;
 };
 
 /** 由主色派生一个稳定的小整数，同色板不同主色 / 不同视频细节略有差别 */
@@ -100,8 +107,16 @@ function stageSeed(accent: string): number {
  * 避免长时间观看时镜头一直在晃动、细线在 24fps 下爬行。
 
  */
-export const StageBackdrop: React.FC<StageBackdropProps> = ({ accent, origin, watermark, variant = "aurora" }) => {
+export const StageBackdrop: React.FC<StageBackdropProps> = ({
+  accent,
+  origin,
+  watermark,
+  variant = "aurora",
+  theme = "dark",
+}) => {
   const { width, height } = useVideoConfig();
+  // 纸感走独立底图；深色分支保持原有代码路径不变
+  if (theme === "paper") return <PaperBackdrop accent={accent} watermark={watermark} />;
   const seed = stageSeed(accent);
   const look = {
     aurora: { grid: 0.05, dots: 0.16, ring: 1, sweep: 0.7, beam: 0, scanner: 0, secondGlow: 0.75 },
@@ -339,7 +354,7 @@ export const OverlayPlate: React.FC<OverlayPlateProps> = ({
   const [fit, setFit] = useState(1);
 
   /*
-   * 内容拉满时（标题 + 说明 + 大数字 + 要点 + note + 四根柱子）板子会高过可用带，
+   * 内容拉满时（标题 + 说明 + 大数字 + 要点 + note + 六根柱子）板子会高过可用带，
    * 被 flex 压扁后文字溢出到画面顶部和字幕区。量一次实际高度，整体等比缩小。
    * transform 不改变布局高度，所以量出来的值稳定，不会来回抖。
    */

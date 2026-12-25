@@ -53,6 +53,7 @@ export function CardPlayer({ spec, width, height, fps, total, durationSec }: Pro
         subtitle: "",
         handle: spec.handle ?? "",
         accent: spec.accent,
+        theme: spec.theme ?? "dark",
         index: spec.paragraph ?? 1,
         total: Math.max(total, spec.paragraph ?? 1),
         width,

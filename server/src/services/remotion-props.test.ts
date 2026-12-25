@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clipProps } from "./remotion.js";
+import { cardClipProps, clipProps, quoteThemeOf } from "./remotion.js";
 
 const base = {
   compositionId: "CompareCard",
@@ -65,4 +65,88 @@ test("没给窗口时不产出 startSec / exitSec，组件按自己的默认值�
   const zero = clipProps({ ...base, transparent: true, startSec: 0, exitSec: 0 }, 454);
   assert.equal(zero.startSec, undefined);
   assert.equal(zero.exitSec, undefined);
+});
+
+/**
+ * 纸感主题：主题标记必须原样转发给组件，否则流程里选了 paper 也还是画成深色；
+ * 没指定 / 空串时不产出 theme，组件按缺省 dark 走原来的深色光晕。
+ */
+test("引文类卡的 theme 转发：paper 原样带给组件，缺省 / 空串不产出", () => {
+  const paper = clipProps({ ...base, compositionId: "UnderlineCard", theme: "paper" }, 240);
+  assert.equal(paper.theme, "paper");
+  const dark = clipProps({ ...base, compositionId: "StatementCard", theme: "dark" }, 240);
+  assert.equal(dark.theme, "dark");
+  for (const theme of [undefined, ""]) {
+    const props = clipProps({ ...base, compositionId: "StatementCard", theme }, 240);
+    assert.equal(props.theme, undefined);
+  }
+});
+
+/** 手绘标注：annotation 必须转发给 StatementCard，否则编辑器里选了圈注 / 删除线，成片还是只有强调线 */
+test("引文类卡的 annotation 转发：circle / strike / underline 原样带给组件，缺省不产出", () => {
+  const circle = clipProps({ ...base, compositionId: "StatementCard", annotation: "circle" }, 240);
+  assert.equal(circle.annotation, "circle");
+  const strike = clipProps({ ...base, compositionId: "StatementCard", annotation: "strike" }, 240);
+  assert.equal(strike.annotation, "strike");
+  const underline = clipProps({ ...base, compositionId: "StatementCard", annotation: "underline" }, 240);
+  assert.equal(underline.annotation, "underline");
+  const none = clipProps({ ...base, compositionId: "StatementCard" }, 240);
+  assert.equal(none.annotation, undefined);
+});
+
+/** 数据卡图表：stat 整个对象透传给组件（含 chart），折线 / 饼图的选择才能到 StatCard */
+test("数据卡 stat.chart 转发：line / pie 与 points 原样带给 StatCard，缺省不产出", () => {
+  const chart = {
+    kind: "line",
+    points: [
+      { label: "3月", value: 24, hint: "万" },
+      { label: "4月", value: 32, hint: "万" },
+    ],
+  };
+  const withChart = clipProps({ ...base, compositionId: "StatCard", stat: { value: "74万", chart } }, 240);
+  assert.deepEqual((withChart.stat as { chart?: unknown } | undefined)?.chart, chart);
+  // 缺省 chart 的旧数据卡：stat 仍是原样三字段，不凭空多出 chart（旧柱状渲染路径不变）
+  const plain = clipProps(
+    { ...base, compositionId: "StatCard", stat: { value: "32%", bars: [{ label: "A", value: 1 }] } },
+    240,
+  );
+  const stat = plain.stat as { value?: string; chart?: unknown } | undefined;
+  assert.equal(stat?.value, "32%");
+  assert.equal(stat?.chart, undefined);
+});
+
+/**
+ * 回归：renderCard 曾漏转发 hook，片头视频（TitleCard / TitleHero）拿不到第二拍，
+ * 而 renderCardStill 走 clipProps 直通、预览却是正常的 —— 成片与静帧不一致。
+ * 这里覆盖 renderCard 真正使用的 specClipOptions → clipProps 链路。
+ */
+test("片头钩子 hook 转发：renderCard 链路把 hook=true 带给 TitleHero，非片头不产出 hook", () => {
+  const hero = cardClipProps(
+    {
+      ...base,
+      compositionId: "TitleHero",
+      title: "鸡没动，钱变了",
+      subtitle: "同一只鸡，两个柜台",
+      label: "",
+      hook: true,
+    },
+    240,
+  );
+  assert.equal(hero.hook, true);
+  assert.equal(hero.compositionId, "TitleHero");
+  // 非片头卡（没传 hook）最终 props 里不能出现 hook 字段，旧模板输出不变
+  const plain = cardClipProps({ ...base, compositionId: "StatementCard", title: "答案在财报里" }, 240);
+  assert.equal("hook" in plain, false);
+  const introWithoutHook = cardClipProps({ ...base, compositionId: "TitleCard", title: "片头" }, 240);
+  assert.equal("hook" in introWithoutHook, false);
+});
+
+/** 兜底观点卡只有两档观感：paper 走浅色纸感；dark / mixed / 缺省一律深色。mixed 不是直通给组件的主题值。 */
+test("兜底观点卡主题解析：只有 paper 是纸感，mixed / dark / 缺省 / 空都归一为 dark", () => {
+  assert.equal(quoteThemeOf("paper"), "paper");
+  assert.equal(quoteThemeOf(" PAPER "), "paper");
+  assert.equal(quoteThemeOf("mixed"), "dark");
+  assert.equal(quoteThemeOf("dark"), "dark");
+  assert.equal(quoteThemeOf(""), "dark");
+  assert.equal(quoteThemeOf(undefined), "dark");
 });

@@ -35,7 +35,7 @@ export interface AppConfig {
    * 只在需要 ASS 表达不了的逐字动效时才值得开；remotion/ 缺席或失败会自动回退 ass。
    */
   SUBTITLE_RENDER: string;
-  /** 字幕动效预设：off = 静态整句出现（默认），pop = 逐词弹入（无词时间时整句弹入） */
+  /** 字幕动效预设：off = 静态整句出现（默认），pop = 逐词弹入，focus = 逐词虚焦聚焦，rise = 遮罩上升，karaoke = 卡拉 OK 填色，stamp = 关键词盖章（无词时间时整句入场） */
   SUBTITLE_MOTION: string;
   BGM_ENABLED: string;
   BGM_VOLUME: string;
@@ -82,6 +82,13 @@ export interface AppConfig {
   CHAPTER_DURATION: string;
   /** 卡片主色，AI 只在这个色板里挑 */
   CARD_ACCENT: string;
+  /**
+   * 引文类卡（原文摘录 / 金句陈述 / 兜底观点卡）的主题：
+   *   dark（默认）—— 保持深色光晕，与旧版一致；
+   *   paper —— 这三类卡全部用浅色纸感，其余数据 / 对比 / 时间线卡仍为深色；
+   *   mixed —— 原文摘录用纸感、金句陈述保持深色，同一段里深浅交替形成版式对比。
+   */
+  CARD_THEME: string;
   SPEAKER_MAIN: string;
   SPEAKER_GUEST: string;
 }
@@ -136,6 +143,7 @@ export const DEFAULTS: AppConfig = {
   OUTRO_HANDLE: "",
   CHAPTER_DURATION: "2",
   CARD_ACCENT: "#ff5a3c",
+  CARD_THEME: "dark",
   SPEAKER_MAIN: "小简",
   SPEAKER_GUEST: "老陈",
 };
@@ -248,11 +256,25 @@ export function visualMode(cfg: AppConfig): VisualMode {
   return raw === "remotion" || raw === "material" || raw === "hybrid" ? raw : "hybrid";
 }
 
-export type SubtitleMotion = "off" | "pop";
+export type SubtitleMotion = "off" | "pop" | "focus" | "rise" | "karaoke" | "stamp";
+
+const SUBTITLE_MOTIONS: readonly SubtitleMotion[] = ["pop", "focus", "rise", "karaoke", "stamp"];
 
 /** 解析字幕动效预设；未知值按 off（静态字幕）处理 */
 export function subtitleMotion(cfg: AppConfig): SubtitleMotion {
-  return (cfg.SUBTITLE_MOTION ?? "").trim().toLowerCase() === "pop" ? "pop" : "off";
+  const raw = (cfg.SUBTITLE_MOTION ?? "").trim().toLowerCase();
+  return (SUBTITLE_MOTIONS as readonly string[]).includes(raw) ? (raw as SubtitleMotion) : "off";
+}
+
+export type CardThemeMode = "dark" | "paper" | "mixed";
+
+/**
+ * 解析引文类卡的主题开关；未知值按 dark（与旧版完全一致）。
+ * 这是「缺省值」：分镜草稿里显式写了 theme 的场景以草稿为准。
+ */
+export function cardTheme(cfg: AppConfig): CardThemeMode {
+  const raw = (cfg.CARD_THEME ?? "").trim().toLowerCase();
+  return raw === "paper" || raw === "mixed" ? raw : "dark";
 }
 
 export function joinApiPath(baseUrl: string, apiPath: string): string {

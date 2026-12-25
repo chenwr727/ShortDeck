@@ -1,6 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
-import { autoSubtitleFontSize, cardAccentPalette, loadConfig, visualMode, type AppConfig } from "../config.js";
+import {
+  autoSubtitleFontSize,
+  cardAccentPalette,
+  cardTheme,
+  loadConfig,
+  visualMode,
+  type AppConfig,
+} from "../config.js";
 import { newWorkspace } from "../paths.js";
 import { persistConfirmed, runScriptStages, sentenceCount } from "../pipeline/script.js";
 import { runTtsStage, transcriptFingerprint } from "../pipeline/tts.js";
@@ -835,8 +842,9 @@ class TaskManager {
     if (sentences.length === 0) return null;
 
     const description = this.paragraphDescription(paragraph);
-    const palette = cardAccentPalette(loadConfig());
-    return generateScenePlanForParagraph(ctx, paragraph, description, sentences, accent, palette);
+    const cfg = loadConfig();
+    const palette = cardAccentPalette(cfg);
+    return generateScenePlanForParagraph(ctx, paragraph, description, sentences, accent, palette, cardTheme(cfg));
   }
 
   /**
@@ -1101,7 +1109,8 @@ class TaskManager {
         const ctx = this.makeCtx(controller, "material");
         if (!ctx) throw userError("badState", 500);
         const accent = cardsAccentOf(state);
-        const palette = cardAccentPalette(loadConfig());
+        const cfg = loadConfig();
+        const palette = cardAccentPalette(cfg);
         const spec = await generateSceneSpecForRange(
           ctx,
           paragraph,
@@ -1110,6 +1119,7 @@ class TaskManager {
           accent,
           palette,
           template || undefined,
+          cardTheme(cfg),
         );
         if (!spec) return null;
         const nextScenes = existing.scenes.map((entry, index) =>

@@ -302,9 +302,19 @@ export interface SceneEditPayload {
   title?: string;
   subtitle?: string;
   emphasis?: string;
+  /** UnderlineCard：原文摘录 */
+  passage?: string;
+  /** 引文类卡主题：dark / paper（StatementCard、UnderlineCard） */
+  theme?: string;
+  /** StatementCard 强调词的手绘标注：underline 缺省 / circle 圈注 / strike 删除线（"" = 回到缺省） */
+  annotation?: string;
+  /** WheelCard：新的候选词（第一项是答案，3~7 项）与揭晓句（"" = 清掉） */
+  items?: string[];
+  note?: string;
   role?: string;
   line?: string;
-  stat?: { value?: string; caption?: string; note?: string };
+  /** 图表："" 清掉显式图表回到柱状 / "line" 折线图 / "pie" 饼图 */
+  stat?: { value?: string; caption?: string; note?: string; chart?: string };
   compare?: {
     left?: { name?: string; stance?: string; note?: string };
     right?: { name?: string; stance?: string; note?: string };

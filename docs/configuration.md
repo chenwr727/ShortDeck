@@ -29,7 +29,7 @@
 | 画面 | `TRANSITION_DURATION` | 段落转场秒数，默认 0.5；设为 0 关闭转场 |
 | 画面 | `TRANSITION_STYLE` | `mixed`（默认）按段落轮换转场，`fade` 统一淡入淡出 |
 | 字幕 | `SUBTITLE_FONT_SIZE` | 字幕字号（px），默认 0 = 按画面宽度自动换算（1080 宽约 64px，720 宽约 43px）；标题按 1.4 倍放大 |
-| 字幕 | `SUBTITLE_MOTION` | 字幕动效：`off`（默认，整句静态出现）/ `pop`（按词级时间逐词弹入；ass 与 remotion 两种字幕渲染都生效，没有词时间时整句弹入） |
+| 字幕 | `SUBTITLE_MOTION` | 字幕动效：`off`（默认，整句静态出现）/ `pop`（按词级时间逐词弹入）/ `focus`（按词级时间逐词从虚焦聚焦到清晰）/ `rise`（整条字幕从遮罩下方升入，约 0.34 秒）/ `karaoke`（按词级时间把每个词从白扫成主色）/ `stamp`（关键词念到时从 1.48 倍压回原尺寸显形为主色）；ass 与 remotion 两种字幕渲染都生效，没有词时间时整句入场 |
 | 画面 | `VIDEO_FADE_IN` / `VIDEO_FADE_OUT` | 成片开头/结尾淡入淡出秒数：`VIDEO_FADE_IN` 默认 0.5，`VIDEO_FADE_OUT` 默认 0（不淡出，避免最后一帧淡成黑屏，需要淡出收尾时再自行设秒数）。有片头卡时开头不做淡入，首帧直接是片头封面；开了结尾淡出会把字幕一起带出，没有片尾卡时末段自动垫一段与淡出等长的尾巴，淡出不压在最后一句上 |
 | BGM | `BGM_ENABLED` | 是否混入背景音乐，默认 1；填 0 不混入背景音乐（音效另由 `SFX_ENABLED` 控制） |
 | BGM | `BGM_VOLUME` | BGM 音量，默认 0.1（1 = 原音量） |
@@ -40,6 +40,7 @@
 | 片尾 | `OUTRO_DURATION` / `OUTRO_TITLE` / `OUTRO_HANDLE` | 片尾卡片秒数（0 = 不加）、标题文案、账号名（留空不显示） |
 | 过场 | `CHAPTER_DURATION` | 过场卡秒数（0 = 不出，默认 2），从第 2 段起最多 6 张 |
 | 版式 | `CARD_ACCENT` | 卡片主色，默认 `#ff5a3c`；AI 只能在这个色板（主色 + 5 个预设）里挑 |
+| 版式 | `CARD_THEME` | 引文类卡（原文摘录 `UnderlineCard`、金句陈述 `StatementCard`、兜底观点卡 `QuoteCard`）的底色：`dark`（默认，保持深色光晕）/ `paper`（三类都用浅色纸感）/ `mixed`（原文摘录用纸感、陈述与兜底卡保持深色，深浅混排）；未知值按 `dark`。分镜草稿里单个场景显式写的 `theme` 优先于这里。数据卡 / 对比卡 / 时间线卡 / 流程卡 / 人物卡 / 清单卡始终深色，不受影响 |
 
 ## 成片页可按任务覆盖
 
@@ -68,7 +69,7 @@
 | `SHORTDECK_OPEN_DEVTOOLS=1` | 开发态自动打开 DevTools |
 | `SHORTDECK_LOG_LEVEL` | 后端日志级别，默认 `info` |
 | `SHORTDECK_CACHE_MAX_MB` | 素材缓存上限（MB），默认 2048，超出按最久未用淘汰 |
-| `SHORTDECK_SCRIPT_REVIEW=0` | 关闭剧本审稿与返修（默认开启，每条多一次模型调用） |
-| `SHORTDECK_SCRIPT_REVIEW_THRESHOLD` | 审稿通过分，0~1，默认 0.82 |
+| `SHORTDECK_SCRIPT_REVIEW=0` | 关闭剧本审稿与返修（默认开启；审稿至少一次模型调用，返修后还会再审，最多两轮返修） |
+| `SHORTDECK_SCRIPT_REVIEW_THRESHOLD` | 审稿通过分，0~1，默认 0.82。另有两道事实闸门：审稿的 fidelity 低于 0.6，或 issues 里出现事实/口径/编造类问题，总分达标也会返修 |
 
 提示词覆盖层机制见 [prompts.md](prompts.md)。

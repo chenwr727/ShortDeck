@@ -47,6 +47,10 @@ interface ClipOptions {
   bgImage?: string;
   /** 排版变体：hero / compact / stacked / split，缺省用组件默认排版 */
   variant?: string;
+  /** 引文类卡的主题：paper 浅色纸感；缺省 / 空 = 深色光晕（仅 StatementCard / UnderlineCard / QuoteCard 读取） */
+  theme?: string;
+  /** StatementCard：强调词的手绘标注 underline（缺省）/ circle / strike */
+  annotation?: string;
   /** 逐条上屏的要点，at 是相对本段起点的秒数 */
   beats?: { text: string; at: number }[];
   /** CompareCard：左右栏各自的出现时刻（秒），缺省走固定错位 */
@@ -57,6 +61,8 @@ interface ClipOptions {
   startSec?: number;
   /** 只对透明层生效：整张卡在段内第几秒前淡出退场（缺省留到段尾） */
   exitSec?: number;
+  /** 片头（TitleCard / TitleHero）：副标题的钩子第二拍，第 0 帧仍与静态封面一致 */
+  hook?: boolean;
   /** 只出透明信息层（VP9 alpha），给 ffmpeg overlay 用 */
   transparent?: boolean;
   width: number;
@@ -277,12 +283,16 @@ export function clipProps(options: ClipOptions, durationInFrames: number): Recor
   if (options.stat !== undefined) props.stat = options.stat;
   if (options.bgImage !== undefined) props.bgImage = options.bgImage;
   if (options.variant !== undefined) props.variant = options.variant;
+  if (options.theme) props.theme = options.theme;
+  if (options.annotation) props.annotation = options.annotation;
   if (options.avatar !== undefined) props.avatar = options.avatar;
   if (options.beats && options.beats.length > 0) props.beats = options.beats;
   if (options.compareAt) props.compareAt = options.compareAt;
   if (options.timelineAt) props.timelineAt = options.timelineAt;
   if (options.startSec) props.startSec = options.startSec;
   if (options.exitSec && options.exitSec > 0) props.exitSec = options.exitSec;
+  // 片头才有的钩子第二拍：默认不产出，非片头模板拿到也不认识
+  if (options.hook) props.hook = true;
   if (options.transparent) props.transparent = true;
 
   return props;
@@ -394,7 +404,7 @@ export function renderChapter(
 
 /** 兜底设计卡：没有合适素材时用一句观点撑住画面 */
 export function renderQuote(
-  options: Omit<CardOptions, "title"> & { quote: string; accent?: string },
+  options: Omit<CardOptions, "title"> & { quote: string; accent?: string; theme?: string },
 ): Promise<boolean> {
   return renderClip({
     ...options,
@@ -403,7 +413,14 @@ export function renderQuote(
     quote: options.quote,
     label: "观点",
     accent: options.accent,
+    // 观感只有两档：paper 是浅色纸感，其余（含全局 CARD_THEME=mixed）一律深色
+    theme: quoteThemeOf(options.theme),
   });
+}
+
+/** 兜底观点卡的生效主题：只有 paper 走浅色纸感，缺省 / dark / mixed 都走深色 */
+export function quoteThemeOf(theme: string | undefined): "paper" | "dark" {
+  return typeof theme === "string" && theme.trim().toLowerCase() === "paper" ? "paper" : "dark";
 }
 
 /** 段落分镜里的一个场景：时间相对段首，props 是该场景卡片的渲染参数 */
@@ -411,6 +428,8 @@ export interface ParagraphSceneSpec {
   compositionId: string;
   startSec: number;
   durationSec: number;
+  /** 本场入场变体（rise / slide / zoom），由 scenes.ts 的 sceneEnterFor 指派；缺省由前端兜底 */
+  enter?: "rise" | "slide" | "zoom";
   props: Record<string, unknown>;
 }
 
@@ -529,6 +548,10 @@ export interface SpecCardOptions extends CardOptions {
   bgImage?: string;
   /** 排版变体，与 ClipOptions 同义 */
   variant?: string;
+  /** 引文类卡的主题：paper 浅色纸感；缺省 / 空 = 深色光晕 */
+  theme?: string;
+  /** StatementCard：强调词的手绘标注 underline（缺省）/ circle / strike */
+  annotation?: string;
   /** 逐条上屏的要点与对比栏时间，已在合成阶段按分句时间解析好 */
   beats?: { text: string; at: number }[];
   compareAt?: { left: number; right: number };
@@ -538,10 +561,17 @@ export interface SpecCardOptions extends CardOptions {
   startSec?: number;
   /** 只对透明层生效：整张卡在段内第几秒前淡出退场 */
   exitSec?: number;
+  /** 片头（TitleCard / TitleHero）：副标题的钩子第二拍，第 0 帧仍与静态封面一致 */
+  hook?: boolean;
 }
 
-export function renderCard(options: SpecCardOptions): Promise<boolean> {
-  return renderClip({
+/**
+ * SpecCardOptions → ClipOptions 的逐字段转发。单独抽成纯函数是为了让单测能直接核对
+ * 「卡片 → clipProps」这一层没有吞字段（renderCard 不落盘、不起渲染进程也能验证）。
+ * 新增卡片字段时必须同时加到这里，否则视频会静默丢效果、静帧却可能有。
+ */
+export function specClipOptions(options: SpecCardOptions): ClipOptions {
+  return {
     compositionId: options.compositionId,
     title: options.title,
     subtitle: options.subtitle,
@@ -560,19 +590,32 @@ export function renderCard(options: SpecCardOptions): Promise<boolean> {
     stat: options.stat,
     bgImage: options.bgImage,
     variant: options.variant,
+    theme: options.theme,
+    annotation: options.annotation,
     avatar: options.avatar,
     beats: options.beats,
     compareAt: options.compareAt,
     timelineAt: options.timelineAt,
     startSec: options.startSec,
     exitSec: options.exitSec,
+    // 片头钩子第二拍：renderCard 曾漏掉这一项，导致片头视频只有静态标题、静帧预览却正常
+    hook: options.hook,
     width: options.width,
     height: options.height,
     fps: options.fps,
     durationSec: options.durationSec,
     output: options.output,
     signal: options.signal,
-  });
+  };
+}
+
+/** 最终交给 Remotion 的卡片 props（specClipOptions → clipProps 纯链路，供回归测试使用） */
+export function cardClipProps(options: SpecCardOptions, durationInFrames: number): Record<string, unknown> {
+  return clipProps(specClipOptions(options), durationInFrames);
+}
+
+export function renderCard(options: SpecCardOptions): Promise<boolean> {
+  return renderClip(specClipOptions(options));
 }
 
 /** 字幕层的一条 cue，lines 已由后端按 libass 规则折好 */
@@ -583,6 +626,8 @@ export interface SubtitleLayerCue {
   style: "Subtitle" | "Title";
   /** 与卡片要点联动的待高亮关键词 */
   highlight?: string[];
+  /** 词级时间锚点：去标点正文字位 → 绝对秒数（已含时间轴偏移）；动效与关键词到点高亮共用 */
+  marks?: { at: number; time: number }[];
 }
 
 /** 与 ASS 样式同名同单位，方便两条渲染路径共用一份参数 */
@@ -605,7 +650,7 @@ export interface SubtitleLayerOptions extends SubtitleLayerStyle {
   cues: SubtitleLayerCue[];
   /** 卡片联动高亮主色（#rrggbb）；缺省不高亮 */
   accent?: string;
-  /** 字幕动效：off / pop */
+  /** 字幕动效：off / pop / focus / rise / karaoke / stamp */
   motion?: string;
   width: number;
   height: number;

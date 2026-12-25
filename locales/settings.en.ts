@@ -26,6 +26,12 @@ export const settings = {
   "cards.outroHandle": "Outro handle",
   "cards.outroHandle.desc": "Leave blank to hide",
   "cards.outroTitle": "Outro title",
+  "cards.theme": "Quote card theme",
+  "cards.theme.dark": "Dark glow",
+  "cards.theme.desc":
+    "Background for passage excerpts, statement cards and the fallback quote card; data, compare and timeline cards stay dark",
+  "cards.theme.mixed": "Mixed light/dark",
+  "cards.theme.paper": "Light paper",
   "err.colorHex": "Use a #rrggbb colour",
   "err.integer": "Whole numbers only",
   "err.invalid": "Some fields are invalid — jumped to the first one",
@@ -115,9 +121,13 @@ export const settings = {
   "subtitle.render.remotion": "remotion (transparent overlay, slow)",
   "subtitle.motion": "Subtitle motion",
   "subtitle.motion.desc":
-    "pop reveals subtitles word by word using word timestamps (whole line pops in without them); works for both ass and remotion rendering",
+    "pop reveals subtitles word by word, focus pulls each word from blur to sharp, rise lifts the line through a mask, karaoke sweeps a fill across each word and stamp pops keywords in like a seal, all on word timestamps (whole line enters without them); works for both ass and remotion rendering",
   "subtitle.motion.off": "off (static)",
   "subtitle.motion.pop": "pop (word-by-word pop-in)",
+  "subtitle.motion.focus": "focus (word-by-word blur focus)",
+  "subtitle.motion.rise": "rise (mask rise)",
+  "subtitle.motion.karaoke": "karaoke (word-by-word fill)",
+  "subtitle.motion.stamp": "stamp (keyword seal pop)",
   "subtitle.seed": "Look seed",
   "subtitle.seed.desc":
     "Leave blank to derive from the title. Each topic gets its own look, and reruns of the same one stay identical",

@@ -1,4 +1,19 @@
-import { AbsoluteFill, Easing, Sequence, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, Sequence, useCurrentFrame, useVideoConfig } from "remotion";
+import {
+  groupSubtitleLines,
+  highlightedSubtitleColour,
+  karaokeFill,
+  karaokeTimeline,
+  mixHex,
+  SUBTITLE_ASS_FONT_SCALE,
+  SUBTITLE_RISE_LINE_EM,
+  subtitleRiseGeometry,
+  subtitleRiseLayout,
+  subtitleRiseProgress,
+  subtitleStampStyle,
+  subtitleWordStyle,
+} from "./subtitle-motion";
+import type { SubtitleMark } from "./subtitle-motion";
 
 /**
  * 一条已折好的字幕。
@@ -12,13 +27,15 @@ export type SubtitleLayerCue = {
   style: "Subtitle" | "Title";
   /** 与卡片要点联动的待高亮关键词 */
   highlight?: string[];
+  /** 词级时间锚点（去标点正文字位 → 绝对秒数）；只在有词时间的字幕上出现 */
+  marks?: SubtitleMark[];
 };
 
 export type SubtitleLayerProps = {
   cues: SubtitleLayerCue[];
   /** 卡片联动高亮主色（#rrggbb） */
   accent?: string;
-  /** 字幕动效：off / pop（整条 cue 弹入） */
+  /** 字幕动效：off / pop（逐词弹入）/ focus（逐词虚焦聚焦）/ rise（遮罩上升）/ karaoke（卡拉 OK 填色）/ stamp（关键词盖章）；与 ASS 路径同名同义 */
   motion?: string;
   width: number;
   height: number;
@@ -51,13 +68,13 @@ const CLEAR = { backgroundColor: "transparent" } as const;
  * CSS 的 72px 则接近全角 72px。实测该比例在 40~128 号区间恒定，故直接线性换算。
  * 不换算的话整片字幕会宽出约 1.33 倍，直接溢出画面。
  */
-const ASS_FONT_SCALE = 0.75;
+const ASS_FONT_SCALE = SUBTITLE_ASS_FONT_SCALE;
 
 /**
  * 行距基于 ASS 原始字号：libass 的基线步进约等于字号本身（实测两行块高 126px / 72 ≈ 1.75，
  * 减去单行墨迹后每行步进 ≈ 0.875 em）。这里把步进换算成相对 CSS 字号的倍数。
  */
-const ASS_LINE_STEP_EM = 1.17;
+const ASS_LINE_STEP_EM = SUBTITLE_RISE_LINE_EM;
 
 type CueStyle = {
   /** 已换算成 CSS 像素的字号 */
@@ -121,72 +138,50 @@ function textStyle(s: CueStyle, fontName: string) {
   };
 }
 
-/** 与服务端 subtitle.ts 的 MARK_SKIP 一致：标点空白不参与关键词匹配 */
-const HIGHLIGHT_SKIP = /[\s，,。.！!？?；;：:、“”‘’"'（）()《》〈〉【】…—\-·~\\]/;
-
-/** 逐行算出关键词命中区间（忽略标点空白，允许跨行命中） */
-function highlightRangesByLine(lines: string[], patterns: string[]): { start: number; end: number }[][] {
-  const charsByLine = lines.map((line) => Array.from(line));
-  const positions: { line: number; col: number }[] = [];
-  let normalized = "";
-  charsByLine.forEach((chars, line) => {
-    chars.forEach((ch, col) => {
-      if (HIGHLIGHT_SKIP.test(ch)) return;
-      normalized += ch;
-      positions.push({ line, col });
-    });
-  });
-
-  const ranges = charsByLine.map(() => [] as { start: number; end: number }[]);
-  for (const pattern of patterns) {
-    const needle = Array.from(pattern)
-      .filter((ch) => !HIGHLIGHT_SKIP.test(ch))
-      .join("");
-    if (needle.length < 2) continue;
-    let from = 0;
-    while (from <= normalized.length - needle.length) {
-      const at = normalized.indexOf(needle, from);
-      if (at < 0) break;
-      const first = positions[at];
-      const after = positions[at + needle.length - 1];
-      if (first && after) {
-        for (let line = first.line; line <= after.line; line++) {
-          const start = line === first.line ? first.col : 0;
-          const end = line === after.line ? after.col + 1 : charsByLine[line]!.length;
-          if (end > start) ranges[line]!.push({ start, end });
-        }
-      }
-      from = at + needle.length;
-    }
-  }
-
-  return ranges.map((list) => {
-    list.sort((a, b) => a.start - b.start || b.end - a.end);
-    const merged: { start: number; end: number }[] = [];
-    for (const range of list) {
-      const last = merged[merged.length - 1];
-      if (last && range.start <= last.end) last.end = Math.max(last.end, range.end);
-      else merged.push({ ...range });
-    }
-    return merged;
-  });
-}
-
 const Cue: React.FC<{ cue: SubtitleLayerCue; props: SubtitleLayerProps }> = ({ cue, props: p }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const s = styleOf(cue, p);
   const title = cue.style === "Title";
   const highlightAccent = !title && cue.highlight && cue.highlight.length > 0 ? p.accent : undefined;
-  const rangesByLine = highlightAccent ? highlightRangesByLine(cue.lines, cue.highlight ?? []) : null;
-  const pop = p.motion === "pop";
-  const popIn = pop
-    ? interpolate(frame, [0, Math.max(1, Math.round(0.16 * fps))], [0, 1], {
-        extrapolateLeft: "clamp",
-        extrapolateRight: "clamp",
-        easing: Easing.out(Easing.cubic),
-      })
-    : 1;
+  // 动效与 ASS 路径一样只作用于正文（字幕）样式；标题样式保持静态
+  const motion = title ? "off" : (p.motion ?? "off");
+  // 词时间不只在动效时有用：关键词到点才变主色也靠它（与 ASS 的 applyAssHighlight 一致）
+  const marks = cue.marks && cue.marks.length > 0 ? cue.marks : undefined;
+  const hasHighlight = Boolean(highlightAccent && cue.highlight && cue.highlight.length > 0);
+  // stamp 只盖关键词本字（标点静态），其余动效保留「标点跟随前一个词」的高亮；bounds 把过期词锚点夹回落定
+  const groupedLines = groupSubtitleLines(
+    cue.lines,
+    marks,
+    hasHighlight ? cue.highlight : undefined,
+    { start: cue.start, end: cue.end },
+    motion === "stamp",
+  );
+  const frameRelMs = (frame / Math.max(1, fps)) * 1000;
+  const animated =
+    motion === "pop" || motion === "focus" || motion === "rise" || motion === "karaoke" || motion === "stamp";
+  // karaoke：所有词最终都会扫成主色，所以整句都用主色（无需再分关键词）
+  const karaokeAccent = motion === "karaoke" && highlightAccent ? highlightAccent : undefined;
+  const karaokeSpans = motion === "karaoke" ? karaokeTimeline(groupedLines, cue.start, cue.end) : null;
+  /*
+   * stamp：一个关键词短语可能被词时间拆成几段（如「817台」拆成「817」和「台」），
+   * 整枚印章必须同一刻盖下（ASS 路径也是整个命中区间一起缩放），所以同一行里连续的命中文段
+   * 共用第一段的起点时刻。
+   */
+  const stampOnsets: (number | undefined)[][][] = groupedLines.map((line) => {
+    let runOnset: number | undefined;
+    return line.map((group) =>
+      group.tones.map((tone) => {
+        if (!tone.hl) {
+          runOnset = undefined;
+          return undefined;
+        }
+        const own = tone.hlStart !== undefined ? tone.hlStart - cue.start : undefined;
+        if (runOnset === undefined) runOnset = own;
+        return runOnset;
+      }),
+    );
+  });
 
   // Alignment 2 = 底边居中，MarginV 是文字块底边到画面底边的距离
   // Alignment 5 = 顶边居中，MarginV 换成到顶边的距离
@@ -206,44 +201,88 @@ const Cue: React.FC<{ cue: SubtitleLayerCue; props: SubtitleLayerProps }> = ({ c
         justifyContent: "center",
         alignItems: title ? "flex-start" : "flex-end",
         ...position,
-        ...(pop
-          ? {
-              opacity: popIn,
-              transform: `scale(${(0.92 + 0.08 * popIn).toFixed(4)})`,
-              transformOrigin: title ? "center top" : "center bottom",
-            }
-          : {}),
       }}
     >
       <div style={{ width: available, textAlign: "center", ...textStyle(s, p.fontName) }}>
-        {cue.lines.map((line, i) => {
-          const ranges = rangesByLine?.[i];
-          if (!highlightAccent || !ranges || ranges.length === 0) return <div key={i}>{line}</div>;
-          const chars = Array.from(line);
-          const segments: { text: string; hl: boolean }[] = [];
-          let cursor = 0;
-          for (const range of ranges) {
-            const start = Math.max(cursor, Math.min(chars.length, range.start));
-            const end = Math.max(start, Math.min(chars.length, range.end));
-            if (start > cursor) segments.push({ text: chars.slice(cursor, start).join(""), hl: false });
-            if (end > start) segments.push({ text: chars.slice(start, end).join(""), hl: true });
-            cursor = end;
+        {(() => {
+          // 无动效、无高亮：保持原样直接输出整行文本
+          if (!animated && !hasHighlight) {
+            return cue.lines.map((line, i) => <div key={i}>{line}</div>);
           }
-          if (cursor < chars.length) segments.push({ text: chars.slice(cursor).join(""), hl: false });
-          return (
+          if (motion === "rise") {
+            /*
+             * rise：整块文字从遮罩下方升入。只有一层 translateY，且在遮罩内部的整块文字上；
+             * 遮罩本身固定不动（之前外层和内层各 translate 一次，位移翻倍、遮罩也跟着走，等于没裁）。
+             * 几何与 ASS 的 \move/\clip 同式（subtitleRiseGeometry，单位脚本 px），这里乘 0.75 换成 CSS px。
+             */
+            const progress = subtitleRiseProgress(frame, fps);
+            const geo = subtitleRiseGeometry(
+              cue.lines.length,
+              p.subtitleSize,
+              Math.max(0, s.outline),
+              Math.max(0, s.shadow),
+            );
+            const css = SUBTITLE_ASS_FONT_SCALE;
+            const shift = geo.drop * css * (1 - progress);
+            // 遮罩上下余量：上 = 落定块顶之上 0.25em + 描边；下 = 0.35em + 描边 + 阴影 + 取整余量
+            const padTop = (geo.clipTopOffset - geo.lines * SUBTITLE_RISE_LINE_EM * geo.size) * css;
+            const padBottom = geo.clipBottomOffset * css;
+            const layout = subtitleRiseLayout(cue.lines.length, shift, s.fontSize * s.lineHeight, padTop, padBottom);
+            const lines = cue.lines.map((line, i) => <div key={i}>{line}</div>);
+            return (
+              <div style={layout.mask}>
+                <div style={layout.settled ? undefined : layout.inner}>{lines}</div>
+              </div>
+            );
+          }
+          return groupedLines.map((groups, i) => (
             <div key={i}>
-              {segments.map((segment, j) =>
-                segment.hl ? (
-                  <span key={j} style={{ color: highlightAccent }}>
-                    {segment.text}
+              {groups.map((group, j) => {
+                // 没有词时间时整行共用一个起点（相对 cue 起点 0s），与 ASS 的整句入场一致
+                const relStartSec = group.start !== undefined ? group.start - cue.start : 0;
+                const wordStyle = subtitleWordStyle(motion, frame, relStartSec, fps);
+                return (
+                  <span key={j} style={wordStyle ?? undefined}>
+                    {group.tones.map((tone, k) => {
+                      if (karaokeAccent) {
+                        // karaoke：按该词的扫描区间把白色线性填成主色；扫过的字由 fill === 1 直接给主色
+                        const span = karaokeSpans?.[i]?.[j] ?? { from: cue.start, to: cue.end };
+                        const fill = karaokeFill(frame, fps, span.from - cue.start, span.to - cue.start);
+                        return (
+                          <span
+                            key={k}
+                            style={
+                              fill >= 1 ? { color: karaokeAccent } : { color: mixHex("#ffffff", karaokeAccent, fill) }
+                            }
+                          >
+                            {tone.text}
+                          </span>
+                        );
+                      }
+                      if (motion === "stamp" && tone.hl && highlightAccent) {
+                        // stamp：关键词盖章——念到前不可见，念到后从放大压回原尺寸显形为主色（同一关键词短语共用起点）
+                        const hlRelSec = stampOnsets[i]?.[j]?.[k];
+                        return (
+                          <span key={k} style={{ ...subtitleStampStyle(frame, hlRelSec, fps), color: highlightAccent }}>
+                            {tone.text}
+                          </span>
+                        );
+                      }
+                      if (!tone.hl || !highlightAccent) return <span key={k}>{tone.text}</span>;
+                      const hlRelMs = tone.hlStart !== undefined ? (tone.hlStart - cue.start) * 1000 : undefined;
+                      const colour = highlightedSubtitleColour(highlightAccent, frameRelMs, hlRelMs);
+                      return (
+                        <span key={k} style={{ color: colour }}>
+                          {tone.text}
+                        </span>
+                      );
+                    })}
                   </span>
-                ) : (
-                  <span key={j}>{segment.text}</span>
-                ),
-              )}
+                );
+              })}
             </div>
-          );
-        })}
+          ));
+        })()}
       </div>
     </div>
   );

@@ -14,14 +14,39 @@ const segmentit =
     : ((segmentitModule as unknown as { default?: typeof segmentitModule }).default ?? segmentitModule);
 const jieba = segmentit.useDefault(new segmentit.Segment());
 
-/** jieba 分词，并把被切开的数字+单位重新粘起来（29块 + 9 → 29块9） */
+/**
+ * jieba 分词，并把被切开的数字+单位重新粘起来（29块 + 9 → 29块9）。
+ *
+ * jieba 的 simple 模式会把空白吞掉；这里先把空白单独切出来，再贴到前一个词的末尾，
+ * 所以每个 token 拼回去与原文逐字一致（含空格、换行、全角空格），折行时空白跟着前一个词走，
+ * 不会凭空消失，也不会跑到行首。只有不含空白的文本与旧实现完全一致。
+ */
 function tokensOf(text: string): string[] {
   const tokens: string[] = [];
-  for (const token of jieba.doSegment(text, { simple: true })) {
-    if (!token) continue;
-    const prev = tokens.at(-1);
-    if (prev && joinsToken(prev, token)) tokens[tokens.length - 1] = prev + token;
-    else tokens.push(token);
+  let leading = "";
+  for (const part of text.match(/\s+|\S+/g) ?? []) {
+    if (/^\s+$/.test(part)) {
+      if (tokens.length > 0) tokens[tokens.length - 1] += part;
+      else leading += part;
+      continue;
+    }
+    const before = tokens.length;
+    for (const token of jieba.doSegment(part, { simple: true })) {
+      if (!token) continue;
+      const prev = tokens.at(-1);
+      // 只在本段非空白文本内部做数字 / 后缀 / 字母数字粘连，不跨过空白
+      if (tokens.length > before && prev !== undefined && joinsToken(prev, token)) {
+        tokens[tokens.length - 1] = prev + token;
+      } else {
+        tokens.push(token);
+      }
+    }
+    // 分词器把某个片段整个丢掉时兜底保留（保证不丢字）
+    if (tokens.length === before) tokens.push(part);
+  }
+  if (leading) {
+    if (tokens.length > 0) tokens[0] = leading + tokens[0];
+    else tokens.push(leading);
   }
   return tokens;
 }
@@ -45,23 +70,40 @@ function joinsToken(left: string, right: string): boolean {
   return false;
 }
 
-/** 按词装行：每个 token 不拆，放不下就换行；超长 token 只能硬切 */
+/**
+ * 按词装行：每个 token 不拆，放不下就换行；只有比整行还长的 token 才硬切（英文长单词也只有这时才切开）。
+ * token 自带的空白（词尾空格）原样留在行尾，不裁剪——行与行拼回去与原文逐字一致，
+ * UnderlineCard 才能按长度把每一行对回原文字符下标。只有单个 token 本身超过行宽才可能超过预算。
+ */
 function packTokens(tokens: string[], perLine: number): string[] {
+  const budget = Math.max(1, Math.floor(perLine));
   const lines: string[] = [];
   let line = "";
 
   for (const token of tokens) {
     if (!token) continue;
     const chars = Array.from(token);
-    if (chars.length > perLine) {
+    if (chars.length > budget) {
       if (line) {
         lines.push(line);
         line = "";
       }
-      for (let i = 0; i < chars.length; i += perLine) lines.push(chars.slice(i, i + perLine).join(""));
+      // 超长词：先把词尾空白摘出来，按预算硬切词本身，再把空白挂回最后一块
+      const word = token.replace(/\s+$/, "");
+      const trailing = token.slice(word.length);
+      const wordChars = Array.from(word);
+      if (wordChars.length === 0) {
+        // 纯空白串比整行还长（极端情况）：同样按预算切块
+        for (let i = 0; i < chars.length; i += budget) lines.push(chars.slice(i, i + budget).join(""));
+        continue;
+      }
+      const pieces: string[] = [];
+      for (let i = 0; i < wordChars.length; i += budget) pieces.push(wordChars.slice(i, i + budget).join(""));
+      pieces[pieces.length - 1] += trailing;
+      lines.push(...pieces);
       continue;
     }
-    if (line && Array.from(line + token).length > perLine) {
+    if (line && Array.from(line + token).length > budget) {
       lines.push(line);
       line = token;
     } else {
@@ -70,7 +112,7 @@ function packTokens(tokens: string[], perLine: number): string[] {
   }
   if (line) lines.push(line);
 
-  return balanceTokens(lines.map((l) => l.trim()).filter(Boolean));
+  return balanceTokens(lines);
 }
 
 /** 末行只剩一两个词时，从上一行末尾挪一个词下来，避免孤字吊尾 */
@@ -78,21 +120,24 @@ function balanceTokens(lines: string[]): string[] {
   if (lines.length < 2) return lines;
   const last = lines.at(-1) ?? "";
   const prev = lines.at(-2) ?? "";
-  const lastWidth = Array.from(last.replace(/[，。、；：！？]/g, "")).length;
-  if (!last || lastWidth >= (Array.from(prev).length + lastWidth) * 0.34) return lines;
+  // 行尾空白是原文的一部分（留给上一行），不参与「末行是否太短」的宽度估算
+  const lastWidth = Array.from(last.replace(/[，。、；：！？\s]/g, "")).length;
+  const prevWidth = Array.from(prev.replace(/\s+$/, "")).length;
+  if (!last || lastWidth >= (prevWidth + lastWidth) * 0.34) return lines;
 
   const prevTokens = tokensOf(prev);
   if (prevTokens.length < 2) return lines;
   const moved = prevTokens.pop() as string;
-  if (Array.from(moved).length > 4) return lines;
+  // 词尾空白跟着词一起挪走，不算进词长（否则带空格的英文短词永远挪不动）
+  if (Array.from(moved.replace(/\s+$/, "")).length > 4) return lines;
   lines[lines.length - 2] = prevTokens.join("");
   lines[lines.length - 1] = moved + last;
   return lines;
 }
 
-/** 按词断行，英文、数字和中文词都不从中间切 */
+/** 按词断行，英文、数字和中文词都不从中间切（除非单个词比整行还长）；空格保留在词尾，拼回去与原文一致 */
 function breakLines(text: string, perLine: number): string[] {
-  return packTokens(tokensOf(text), perLine).slice(0, 5);
+  return packTokens(tokensOf(text), perLine);
 }
 
 /** 标点优先断行：顺着逗号等标点断，每行一个完整小句；小句超宽再按词装 */
@@ -143,6 +188,93 @@ function evenSplit(text: string, perLine: number): string[] {
   return packTokens(tokensOf(text), perLine);
 }
 
+/** 折行后的一行及其在原文里的字符区间（下标基于 Array.from(text)） */
+export type PhraseLine = {
+  /** 行文本（含行尾空白时也是原文的一部分） */
+  line: string;
+  /** 起始字符下标（含） */
+  start: number;
+  /** 结束字符下标（不含） */
+  end: number;
+};
+
+/**
+ * 把折行结果对回原文字符区间：wrapPhrase 保留原文的每个字符（含空格），按行长度顺序切回即可。
+ * 若传入的 lines 与原文拼不回一致（例如外部手写的断行），按 perLine 做定宽兜底切分，
+ * 保证任何一行都不超过预算、顺序与原文一致——绝不回退成整段不折行的一块。
+ */
+export function layoutPhrase(text: string, perLine: number, lines: string[] = wrapPhrase(text, perLine)): PhraseLine[] {
+  const chars = Array.from(text);
+  const out: PhraseLine[] = [];
+  let cursor = 0;
+  for (const line of lines) {
+    const len = Array.from(line).length;
+    out.push({ line, start: cursor, end: Math.min(chars.length, cursor + len) });
+    cursor += len;
+  }
+  if (cursor === chars.length && out.every((item) => chars.slice(item.start, item.end).join("") === item.line)) {
+    return out;
+  }
+  // 兜底：定宽硬切，每行 ≤ perLine，覆盖全文且不重叠
+  const budget = Math.max(1, Math.floor(perLine));
+  const fallback: PhraseLine[] = [];
+  for (let i = 0; i < chars.length; i += budget) {
+    const end = Math.min(chars.length, i + budget);
+    fallback.push({ line: chars.slice(i, end).join(""), start: i, end });
+  }
+  return fallback;
+}
+
+/** 与后端 scenes.ts 的 normalize 同一组字符：数「正文字数」时不计标点与空白 */
+const PLAIN_STRIP = /[\s，,。.！!？?；;：:、“”‘’"'（）()《》〈〉【】…—\-·~]/u;
+
+function isPlainChar(char: string): boolean {
+  return !PLAIN_STRIP.test(char);
+}
+
+/** UnderlineCard 逐字划线需要的高亮映射：重点短语在原文里的字符区间 + 正文字符序号 */
+export type UnderlineEmphasis = {
+  /** 重点短语是否在原文里找到（且非空） */
+  has: boolean;
+  /** 重点短语起始字符下标（含） */
+  start: number;
+  /** 结束字符下标（不含） */
+  end: number;
+  /** 重点短语之前（不含）出现的正文字数：第 k 个正文字的划线序号 = plainAfter[abs] - plainBefore */
+  plainBefore: number;
+  /** 重点短语里的正文字数（标点、空白不计）；也是划线进度 1 对应的笔尖终点 */
+  plainCount: number;
+  /** plainAfter[i] = 连第 i 个字符在内已经出现的正文字数 */
+  plainAfter: number[];
+  /** 全文正文字数 */
+  plainTotal: number;
+};
+
+/**
+ * 计算 UnderlineCard 的高亮 / 逐字变色映射。下标全部基于 Array.from(text)，
+ * 空白与标点不占正文字数：英文 / 带空格的摘录里，「AI 时代」的序号是连续的 1..4，不会被空格撑开。
+ */
+export function underlineEmphasis(text: string, emphasis: string): UnderlineEmphasis {
+  const chars = Array.from(text);
+  const plainAfter: number[] = [];
+  let plainTotal = 0;
+  for (const char of chars) {
+    if (isPlainChar(char)) plainTotal += 1;
+    plainAfter.push(plainTotal);
+  }
+  const rawAt = emphasis ? text.indexOf(emphasis) : -1;
+  const start = rawAt >= 0 ? Array.from(text.slice(0, rawAt)).length : -1;
+  const length = rawAt >= 0 ? Array.from(emphasis).length : 0;
+  const has = start >= 0 && length > 0;
+  const end = has ? start + length : -1;
+  const plainBefore = has && start > 0 ? plainAfter[start - 1]! : 0;
+  let plainCount = 0;
+  if (has) {
+    for (let i = start; i < end; i++) if (isPlainChar(chars[i]!)) plainCount += 1;
+  }
+  return { has, start, end, plainBefore, plainCount, plainAfter, plainTotal };
+}
+
 /** 中文数字，与量词连写时视为整体 */
 const CN_DIGITS = new Set(Array.from("零一二三四五六七八九十百千万亿两半"));
 
@@ -156,6 +288,14 @@ export function wrapTitle(text: string, perLine: number): string[] {
 
   const total = first.reduce((sum, line) => sum + Array.from(line).length, 0);
   const ideal = Math.ceil(total / first.length);
+
+  // 含空白（英文 / 中英混排）：空格已随前一个词装行，不能再按字符挪字凑匀
+  // （字符级挪动会把空格挤到行首、把单词拆开）。只按词重排到平均行宽；拼回去与原文逐字一致。
+  if (/\s/.test(text)) {
+    if (ideal >= perLine) return first;
+    const second = breakLines(text, ideal);
+    return second.length >= 2 ? second : first;
+  }
 
   const picked =
     ideal >= perLine

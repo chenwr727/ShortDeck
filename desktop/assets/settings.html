@@ -1312,6 +1312,10 @@
               options: [
                 { value: "off", labelKey: "subtitle.motion.off" },
                 { value: "pop", labelKey: "subtitle.motion.pop" },
+                { value: "focus", labelKey: "subtitle.motion.focus" },
+                { value: "rise", labelKey: "subtitle.motion.rise" },
+                { value: "karaoke", labelKey: "subtitle.motion.karaoke" },
+                { value: "stamp", labelKey: "subtitle.motion.stamp" },
               ],
             },
             {
@@ -1356,6 +1360,17 @@
                   titleKey: "cards.accent",
                   descKey: "cards.accent.desc",
                   kind: "color",
+                },
+                {
+                  key: "CARD_THEME",
+                  titleKey: "cards.theme",
+                  descKey: "cards.theme.desc",
+                  kind: "select",
+                  options: [
+                    { value: "dark", labelKey: "cards.theme.dark" },
+                    { value: "paper", labelKey: "cards.theme.paper" },
+                    { value: "mixed", labelKey: "cards.theme.mixed" },
+                  ],
                 },
               ],
             },

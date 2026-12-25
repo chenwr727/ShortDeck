@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DEFAULTS, type AppConfig } from "../config.js";
-import type { AudioManifest, Transcript } from "../types.js";
+import type { AudioManifest, CardSpec, Transcript } from "../types.js";
 import {
   buildCards,
   cardDefaults,
@@ -13,6 +13,7 @@ import {
   introSubtitle,
   MIN_CHAPTER_PARAGRAPH_SEC,
   MIN_INTRO_HOLD_SEC,
+  normalizeCard,
   softenGrowthClaim,
   MAX_CHAPTER_CARDS,
 } from "./cards.js";
@@ -325,4 +326,67 @@ test("章节卡只插在够长的段落前（>=10 秒），且总数不超过上
   const many = audioOfDurations(Array.from({ length: 12 }, () => 15));
   assert.deepEqual(chapterParagraphs(many, 12), [2, 3, 4, 5, 6, 7]);
   assert.equal(chapterParagraphs(many, 12).length, MAX_CHAPTER_CARDS);
+});
+
+test("纸感主题：卡片指纹把 theme 算进去（换主题必须重渲），normalizeCard 只留 dark / paper", () => {
+  const base: CardSpec = {
+    id: "card-1",
+    kind: "info",
+    compositionId: "UnderlineCard",
+    title: "交出去的十年",
+    passage: "十二年了，就交付二十台。",
+    emphasis: "二十台",
+    label: "原文",
+    accent: "#ff5a3c",
+    durationSec: 4,
+  };
+  const fp = (spec: CardSpec) => cardFingerprint(spec, 1080, 1920, 24);
+  const dark = fp({ ...base, theme: "dark" });
+  const paper = fp({ ...base, theme: "paper" });
+  assert.notEqual(dark, paper);
+  // 没有 theme 字段与显式 dark 的指纹一致（缺省 = 深色，旧缓存只要版本号没升就是同一张卡）
+  assert.equal(fp(base), fp({ ...base, theme: "dark" }));
+
+  // normalizeCard：paper 保留；非法值被清掉；没有 theme 时不会凭空多出字段
+  const normalized = normalizeCard({ ...base, theme: " PAPER " }, DEFAULTS, 1080, 1920, 24);
+  assert.equal(normalized.theme, "paper");
+  assert.equal(normalized.fingerprint, fp({ ...base, theme: "paper" }));
+  const bogus = normalizeCard({ ...base, theme: "light" }, DEFAULTS, 1080, 1920, 24);
+  assert.equal(bogus.theme, undefined);
+  assert.equal("theme" in bogus, false);
+  assert.equal(bogus.fingerprint, fp(base));
+  const plain = normalizeCard(base, DEFAULTS, 1080, 1920, 24);
+  assert.equal("theme" in plain, false);
+});
+
+test("手绘标注：卡片指纹把 circle / strike 算进去，缺省与 underline 指纹一致；normalizeCard 只留三种合法值", () => {
+  const base: CardSpec = {
+    id: "card-1",
+    kind: "info",
+    compositionId: "StatementCard",
+    title: "真正的危机不是失业",
+    emphasis: "不是失业",
+    subtitle: "是能力停止增值",
+    label: "观点",
+    accent: "#ff5a3c",
+    durationSec: 4,
+  };
+  const fp = (spec: CardSpec) => cardFingerprint(spec, 1080, 1920, 24);
+  // 缺省 / underline 都是旧版强调线，指纹一致；circle / strike 换画面必须换指纹
+  assert.equal(fp(base), fp({ ...base, annotation: "underline" }));
+  assert.notEqual(fp(base), fp({ ...base, annotation: "circle" }));
+  assert.notEqual(fp(base), fp({ ...base, annotation: "strike" }));
+  assert.notEqual(fp({ ...base, annotation: "circle" }), fp({ ...base, annotation: "strike" }));
+
+  const normalized = normalizeCard({ ...base, annotation: " CIRCLE " }, DEFAULTS, 1080, 1920, 24);
+  assert.equal(normalized.annotation, "circle");
+  assert.equal(normalized.fingerprint, fp({ ...base, annotation: "circle" }));
+  const underline = normalizeCard({ ...base, annotation: "underline" }, DEFAULTS, 1080, 1920, 24);
+  assert.equal(underline.annotation, "underline");
+  assert.equal(underline.fingerprint, fp(base));
+  const bogus = normalizeCard({ ...base, annotation: "marker" }, DEFAULTS, 1080, 1920, 24);
+  assert.equal(bogus.annotation, undefined);
+  assert.equal("annotation" in bogus, false);
+  const plain = normalizeCard(base, DEFAULTS, 1080, 1920, 24);
+  assert.equal("annotation" in plain, false);
 });

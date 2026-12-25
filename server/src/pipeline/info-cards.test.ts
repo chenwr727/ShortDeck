@@ -332,10 +332,11 @@ test("数据卡的柱子过滤掉非正数与空标签", () => {
   assert.equal(spec.stat.bars[1]?.label, "债券");
 });
 
-test("柱子超过 4 根：尾部合并成「其他」，不静默丢弃", () => {
+test("柱子超过 6 根：尾部合并成「其他」，不静默丢弃", () => {
   /*
-   * 旁白可能念了 6 个数。以前直接 slice(0,4) 把后两根扔掉 ——
-   * 画面只有 4 根，也没交代剩下两项去哪了，数据卡的可信度就没了。
+   * 旁白可能念了 8 个数。以前直接 slice 把后面的扔掉 ——
+   * 画面放不下，也没交代剩下两项去哪了，数据卡的可信度就没了。
+   * 现在画 6 根：前 5 根明细，第 6 根是尾部合计。
    */
   const spec = draftInfoToSpec(
     {
@@ -349,6 +350,8 @@ test("柱子超过 4 根：尾部合并成「其他」，不静默丢弃", () =>
           { label: "现金", value: 14 },
           { label: "债券", value: 9 },
           { label: "黄金", value: 7 },
+          { label: "保险", value: 6 },
+          { label: "信托", value: 4 },
           { label: "其他资产", value: 5 },
         ],
       },
@@ -358,15 +361,17 @@ test("柱子超过 4 根：尾部合并成「其他」，不静默丢弃", () =>
     2,
   );
   const bars = spec?.stat?.bars ?? [];
-  assert.equal(bars.length, 4, "最多 4 根");
-  // 前 3 根保留明细，第 4 根是尾部合计：债券 9 + 黄金 7 + 其他资产 5 = 21
+  assert.equal(bars.length, 6, "最多 6 根");
+  // 前 5 根保留明细，第 6 根是尾部合计：保险 6 + 信托 4 + 其他资产 5 = 15
   assert.equal(bars[0]?.label, "股票");
   assert.equal(bars[1]?.label, "房产");
   assert.equal(bars[2]?.label, "现金");
+  assert.equal(bars[3]?.label, "债券");
+  assert.equal(bars[4]?.label, "黄金");
   // 条数写进 label；hint 是拼在数值后的单位，不能放「3 项合计」
-  assert.equal(bars[3]?.label, "其他（3 项）");
-  assert.equal(bars[3]?.value, 21);
-  assert.equal(bars[3]?.hint, undefined);
+  assert.equal(bars[5]?.label, "其他（3 项）");
+  assert.equal(bars[5]?.value, 15);
+  assert.equal(bars[5]?.hint, undefined);
 });
 
 test("合并柱子时单位留在 hint，不会拼出「102 项合计」", () => {
@@ -382,6 +387,8 @@ test("合并柱子时单位留在 hint，不会拼出「102 项合计」", () =>
           { label: "C", value: 30, hint: "万" },
           { label: "D", value: 40, hint: "万" },
           { label: "E", value: 50, hint: "万" },
+          { label: "F", value: 60, hint: "万" },
+          { label: "G", value: 70, hint: "万" },
         ],
       },
     },
@@ -390,10 +397,10 @@ test("合并柱子时单位留在 hint，不会拼出「102 项合计」", () =>
     2,
   );
   const bars = spec?.stat?.bars ?? [];
-  assert.equal(bars.length, 4);
-  assert.equal(bars[3]?.label, "其他（2 项）");
-  assert.equal(bars[3]?.value, 90);
-  assert.equal(bars[3]?.hint, "万");
+  assert.equal(bars.length, 6);
+  assert.equal(bars[5]?.label, "其他（2 项）");
+  assert.equal(bars[5]?.value, 130);
+  assert.equal(bars[5]?.hint, "万");
 });
 
 test("标题与大数字同词时真的清空标题，不再兜底回大数字", () => {
@@ -432,6 +439,36 @@ test("柱子正好 4 根：原样保留，不生成「其他」", () => {
   const bars = spec?.stat?.bars ?? [];
   assert.equal(bars.length, 4);
   assert.equal(bars[3]?.label, "债券");
+});
+
+test("柱子正好 6 根：六根全部按明细展示，最后一根保留原标题、不生成「其他」", () => {
+  const six = [
+    { label: "股票", value: 32 },
+    { label: "房产", value: 28 },
+    { label: "现金", value: 14 },
+    { label: "债券", value: 9 },
+    { label: "黄金", value: 7 },
+    { label: "保险", value: 6 },
+  ];
+  const spec = draftInfoToSpec({ template: "StatCard", stat: { value: "32%", bars: six } }, ACCENT, 5, 2);
+  const bars = spec?.stat?.bars ?? [];
+  assert.equal(bars.length, 6);
+  assert.deepEqual(
+    bars.map((bar) => bar.label),
+    ["股票", "房产", "现金", "债券", "黄金", "保险"],
+  );
+  assert.equal(bars[5]?.value, 6);
+  // 7 根时才开始合并：只合并最后两根，前 5 根仍是明细
+  const seven = draftInfoToSpec(
+    { template: "StatCard", stat: { value: "32%", bars: [...six, { label: "信托", value: 4 }] } },
+    ACCENT,
+    5,
+    2,
+  );
+  const merged = seven?.stat?.bars ?? [];
+  assert.equal(merged.length, 6);
+  assert.equal(merged[5]?.label, "其他（2 项）");
+  assert.equal(merged[5]?.value, 10);
 });
 
 /** 柱子的两个来源问题：bars 放在卡片顶层，或 value 写成中文数字 */
@@ -1758,4 +1795,538 @@ test("resolveQuote：词文本拼不回正文且长度不同时退回字位估�
   ];
   // 退回旧逻辑：去标点正文「涨了40%很猛」共 7 字，「很猛」在第 5 字 → 1 + 4 × 5/7
   assert.equal(resolveQuote("很猛", sentences), 3.86);
+});
+
+test("数据卡图表：chart.kind=line/pie 保留并清洗 points（标签、数值、单位）；缺省 points 复用 bars；非法 kind 丢弃", () => {
+  const line = draftInfoToSpec(
+    {
+      template: "StatCard",
+      title: "营收一路走高",
+      stat: {
+        value: "74万",
+        chart: {
+          kind: "line",
+          points: [
+            { label: "3月", value: 24, hint: "万" },
+            { label: "4月", value: "32", hint: "万" },
+            { label: "5月", value: 29.5, hint: "万" },
+          ],
+        },
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.equal(line?.stat?.chart?.kind, "line");
+  assert.deepEqual(
+    line?.stat?.chart?.points?.map((p) => [p.label, p.value, p.hint]),
+    [
+      ["3月", 24, "万"],
+      ["4月", 32, "万"],
+      ["5月", 29.5, "万"],
+    ],
+  );
+  // 饼图：百分比合计 100
+  const pie = draftInfoToSpec(
+    {
+      template: "StatCard",
+      title: "时间都去哪了",
+      stat: {
+        value: "42%",
+        chart: {
+          kind: "PIE",
+          points: [
+            { label: "专注工作", value: 42, hint: "%" },
+            { label: "开会", value: 26, hint: "%" },
+            { label: "规划", value: 18, hint: "%" },
+            { label: "琐事", value: 14, hint: "%" },
+          ],
+        },
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.equal(pie?.stat?.chart?.kind, "pie");
+  assert.equal(pie?.stat?.chart?.points?.length, 4);
+  assert.equal(pie?.stat?.chart?.points?.[0]?.label, "专注工作");
+
+  // points 缺省 → 复用 bars
+  const reuse = draftInfoToSpec(
+    {
+      template: "StatCard",
+      title: "用户结构",
+      stat: {
+        value: "32%",
+        bars: [
+          { label: "股票", value: 32, hint: "%" },
+          { label: "房产", value: 28, hint: "%" },
+        ],
+        chart: { kind: "pie" },
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.equal(reuse?.stat?.chart?.kind, "pie");
+  assert.deepEqual(
+    reuse?.stat?.chart?.points?.map((p) => p.label),
+    ["股票", "房产"],
+  );
+  assert.equal(reuse?.stat?.chart?.points?.[0]?.value, 32);
+
+  // 非法 kind → 不画图表，柱子仍照旧
+  const bogus = draftInfoToSpec(
+    {
+      template: "StatCard",
+      title: "用户结构",
+      stat: {
+        value: "32%",
+        bars: [
+          { label: "股票", value: 32 },
+          { label: "房产", value: 28 },
+        ],
+        chart: { kind: "donut" },
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.equal(bogus?.stat?.chart, undefined);
+  assert.equal(bogus?.stat?.bars?.length, 2);
+});
+
+test("数据卡图表：量纲不一致 / 单位混用（万 / 元）/ 点太少时不画图（只留大数字与原有柱子）；超上限截前 6 个", () => {
+  const base = {
+    template: "StatCard" as const,
+    title: "数据",
+    stat: {
+      value: "32%",
+      bars: [
+        { label: "股票", value: 32 },
+        { label: "房产", value: 28 },
+      ],
+    },
+  };
+  // 单位混用（万 / 元）→ 图表不画
+  const mixed = draftInfoToSpec(
+    {
+      ...base,
+      stat: {
+        ...base.stat,
+        chart: {
+          kind: "line",
+          points: [
+            { label: "A", value: 3, hint: "万" },
+            { label: "B", value: 4, hint: "元" },
+            { label: "C", value: 5, hint: "元" },
+          ],
+        },
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.equal(mixed?.stat?.chart, undefined);
+  assert.equal(mixed?.stat?.bars?.length, 2);
+  // 只有一个有效点 → 不画折线
+  const single = draftInfoToSpec(
+    {
+      ...base,
+      stat: {
+        ...base.stat,
+        chart: {
+          kind: "line",
+          points: [
+            { label: "A", value: 3 },
+            { label: "B", value: 0 },
+            { label: "C", value: -2 },
+          ],
+        },
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.equal(single?.stat?.chart, undefined);
+  // 超过 6 个点 → 保留前 6 个（与柱子上限一致）
+  const many = Array.from({ length: 9 }, (_, i) => ({ label: `M${i + 1}`, value: 10 + i }));
+  const capped = draftInfoToSpec(
+    { ...base, stat: { ...base.stat, chart: { kind: "line", points: many } } },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.equal(capped?.stat?.chart?.points?.length, 6);
+  assert.deepEqual(
+    capped?.stat?.chart?.points?.map((p) => p.label),
+    ["M1", "M2", "M3", "M4", "M5", "M6"],
+  );
+  // 量级差 100 倍以上 → 不画图（短的那根会小到看不见）
+  const skew = draftInfoToSpec(
+    {
+      ...base,
+      stat: {
+        ...base.stat,
+        chart: {
+          kind: "pie",
+          points: [
+            { label: "A", value: 1000 },
+            { label: "B", value: 5 },
+          ],
+        },
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.equal(skew?.stat?.chart, undefined);
+  // 缺 label 的点被丢掉
+  const noLabel = draftInfoToSpec(
+    {
+      ...base,
+      stat: {
+        ...base.stat,
+        chart: {
+          kind: "pie",
+          points: [
+            { label: "", value: 50 },
+            { label: "B", value: 30 },
+            { label: "C", value: 20 },
+          ],
+        },
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.deepEqual(
+    noLabel?.stat?.chart?.points?.map((p) => p.label),
+    ["B", "C"],
+  );
+});
+
+test("数据卡图表：超过 6 个点时先截前 6 个再校验，第 7 个及以后的离群值 / 混用单位不会把整张图丢掉", () => {
+  const base = {
+    template: "StatCard" as const,
+    title: "数据",
+    stat: {
+      value: "32%",
+      bars: [
+        { label: "股票", value: 32 },
+        { label: "房产", value: 28 },
+      ],
+    },
+  };
+  // 前 6 个点合法，第 7 个是另一个量纲（元）+ 负面值 → 只保留前 6，不该整张图消失
+  const outlierTail = draftInfoToSpec(
+    {
+      ...base,
+      stat: {
+        ...base.stat,
+        chart: {
+          kind: "line",
+          points: [
+            { label: "M1", value: 10, hint: "万" },
+            { label: "M2", value: 12, hint: "万" },
+            { label: "M3", value: 14, hint: "万" },
+            { label: "M4", value: 16, hint: "万" },
+            { label: "M5", value: 18, hint: "万" },
+            { label: "M6", value: 20, hint: "万" },
+            { label: "M7", value: 999999, hint: "元" },
+            { label: "M8", value: -5 },
+          ],
+        },
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.equal(outlierTail?.stat?.chart?.kind, "line");
+  assert.deepEqual(
+    outlierTail?.stat?.chart?.points?.map((p) => p.label),
+    ["M1", "M2", "M3", "M4", "M5", "M6"],
+  );
+  // 无效点（缺 label / 0 / 负数）在截断前就被过滤：第 7 个有效点之后才截断
+  const invalidBeforeValid = draftInfoToSpec(
+    {
+      ...base,
+      stat: {
+        ...base.stat,
+        chart: {
+          kind: "pie",
+          points: [
+            { label: "", value: 99 },
+            { label: "A", value: 10 },
+            { label: "B", value: 20 },
+            { label: "C", value: 30 },
+            { label: "D", value: 40 },
+            { label: "E", value: 50 },
+            { label: "F", value: 60 },
+            { label: "G", value: 70 },
+          ],
+        },
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.equal(invalidBeforeValid?.stat?.chart?.points?.length, 6);
+  assert.deepEqual(
+    invalidBeforeValid?.stat?.chart?.points?.map((p) => p.label),
+    ["A", "B", "C", "D", "E", "F"],
+  );
+});
+
+test("数据卡图表：单位必须完全一致——有单位与没单位混用（万 / 空）折线与饼图都不画；量级差 100 倍只拦饼图，折线按数据范围自适应照画", () => {
+  const base = {
+    template: "StatCard" as const,
+    title: "数据",
+    stat: {
+      value: "32%",
+      bars: [
+        { label: "股票", value: 32 },
+        { label: "房产", value: 28 },
+      ],
+    },
+  };
+  // 有单位 + 没单位混用：旧实现 filter(Boolean) 会丢掉空 hint，只看到 1 种单位而误放行
+  for (const kind of ["line", "pie"] as const) {
+    const mixedHint = draftInfoToSpec(
+      {
+        ...base,
+        stat: {
+          ...base.stat,
+          chart: {
+            kind,
+            points: [
+              { label: "A", value: 30, hint: "万" },
+              { label: "B", value: 40 },
+            ],
+          },
+        },
+      },
+      ACCENT,
+      5,
+      2,
+    );
+    assert.equal(mixedHint?.stat?.chart, undefined, `${kind}: 有单位与无单位混用应整图不画`);
+    assert.equal(mixedHint?.stat?.bars?.length, 2);
+    // 全部没写单位：同一量纲，可以画
+    const allUnitless = draftInfoToSpec(
+      {
+        ...base,
+        stat: {
+          ...base.stat,
+          chart: {
+            kind,
+            points: [
+              { label: "A", value: 30 },
+              { label: "B", value: 40 },
+            ],
+          },
+        },
+      },
+      ACCENT,
+      5,
+      2,
+    );
+    assert.equal(allUnitless?.stat?.chart?.kind, kind, `${kind}: 全部无单位应保留`);
+    // 单位一致（都是 万）：可以画
+    const allHinted = draftInfoToSpec(
+      {
+        ...base,
+        stat: {
+          ...base.stat,
+          chart: {
+            kind,
+            points: [
+              { label: "A", value: 30, hint: "万" },
+              { label: "B", value: 40, hint: "万" },
+            ],
+          },
+        },
+      },
+      ACCENT,
+      5,
+      2,
+    );
+    assert.equal(allHinted?.stat?.chart?.kind, kind, `${kind}: 单位一致应保留`);
+  }
+  // 1000 / 5 的真实跨度：折线纵轴按数据范围自适应、不要求零起点 → 照画，不因量级差整张丢掉
+  const lineSpread = draftInfoToSpec(
+    {
+      ...base,
+      stat: {
+        ...base.stat,
+        chart: {
+          kind: "line",
+          points: [
+            { label: "A", value: 1000 },
+            { label: "B", value: 5 },
+          ],
+        },
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.equal(lineSpread?.stat?.chart?.kind, "line");
+  assert.deepEqual(
+    lineSpread?.stat?.chart?.points?.map((p) => p.value),
+    [1000, 5],
+  );
+  // 同一组数据画饼图仍拦截（小扇区几乎不可见、占比易误导），只留大数字 / 柱子
+  const pieSpread = draftInfoToSpec(
+    {
+      ...base,
+      stat: {
+        ...base.stat,
+        chart: {
+          kind: "pie",
+          points: [
+            { label: "A", value: 1000 },
+            { label: "B", value: 5 },
+          ],
+        },
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.equal(pieSpread?.stat?.chart, undefined);
+  assert.equal(pieSpread?.stat?.bars?.length, 2);
+});
+
+test("数据卡图表：饼图允许单个正数点（占 100% 的整圆，与渲染侧 chartMinPoints 一致）；折线单点仍不画", () => {
+  const base = {
+    template: "StatCard" as const,
+    title: "数据",
+    stat: {
+      value: "100%",
+      bars: [{ label: "唯一来源", value: 100, hint: "%" }],
+    },
+  };
+  // 饼图：显式 points 只有 1 个正数点 → 保留为 kind=pie，点原样带单位
+  const pieSingle = draftInfoToSpec(
+    {
+      ...base,
+      stat: {
+        ...base.stat,
+        chart: { kind: "pie", points: [{ label: "唯一来源", value: 100, hint: "%" }] },
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.equal(pieSingle?.stat?.chart?.kind, "pie");
+  assert.deepEqual(
+    pieSingle?.stat?.chart?.points?.map((p) => [p.label, p.value, p.hint]),
+    [["唯一来源", 100, "%"]],
+  );
+  // 饼图：points 缺省、只有一个有效柱（其余为 0 / 负数 / 缺 label）→ 过滤后仍剩 1 个正数点 → 保留
+  const pieFromBars = draftInfoToSpec(
+    {
+      ...base,
+      stat: {
+        value: "100%",
+        bars: [
+          { label: "唯一来源", value: 100, hint: "%" },
+          { label: "为零", value: 0, hint: "%" },
+          { label: "", value: 50, hint: "%" },
+        ] as { label: string; value: number; hint?: string }[],
+        chart: { kind: "pie" },
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.equal(pieFromBars?.stat?.chart?.kind, "pie");
+  assert.deepEqual(
+    pieFromBars?.stat?.chart?.points?.map((p) => p.label),
+    ["唯一来源"],
+  );
+  // 折线：同样的单个有效点没有趋势可画 → 整张图不画（只留大数字 / 柱子）
+  const lineSingle = draftInfoToSpec(
+    {
+      ...base,
+      stat: {
+        ...base.stat,
+        chart: { kind: "line", points: [{ label: "唯一来源", value: 100, hint: "%" }] },
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.equal(lineSingle?.stat?.chart, undefined);
+  // 原来的一组 bars 也只有 1 根（单柱不构成对比，柱子同样不画），大数字仍在
+  assert.equal(lineSingle?.stat?.bars, undefined);
+  assert.equal(lineSingle?.stat?.value, "100%");
+  // 一个正数点都没有：饼图也不成立
+  const pieNone = draftInfoToSpec(
+    {
+      ...base,
+      stat: {
+        value: "0%",
+        bars: [{ label: "为零", value: 0, hint: "%" }],
+        chart: { kind: "pie" },
+      },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.equal(pieNone?.stat?.chart, undefined);
+});
+
+test("数据卡图表进指纹：同一组数字换 kind（柱状 / 折线 / 饼图）必须换指纹；chart 参与第 27 版指纹的对象比较", () => {
+  const bars = [
+    { label: "A", value: 10 },
+    { label: "B", value: 20 },
+    { label: "C", value: 30 },
+  ];
+  const base = draftInfoToSpec({ template: "StatCard", title: "趋势", stat: { value: "30", bars } }, ACCENT, 5, 2)!;
+  const line = draftInfoToSpec(
+    { template: "StatCard", title: "趋势", stat: { value: "30", bars, chart: { kind: "line" } } },
+    ACCENT,
+    5,
+    2,
+  )!;
+  const pie = draftInfoToSpec(
+    { template: "StatCard", title: "趋势", stat: { value: "30", bars, chart: { kind: "pie" } } },
+    ACCENT,
+    5,
+    2,
+  )!;
+  const fp = (spec: typeof base) => cardFingerprint(spec, 1080, 1920, 24);
+  assert.notEqual(fp(base), fp(line));
+  assert.notEqual(fp(base), fp(pie));
+  assert.notEqual(fp(line), fp(pie));
+  // 同输入两次生成指纹一致（确定性）
+  assert.equal(
+    fp(line),
+    fp(
+      draftInfoToSpec(
+        { template: "StatCard", title: "趋势", stat: { value: "30", bars, chart: { kind: "line" } } },
+        ACCENT,
+        5,
+        2,
+      )!,
+    ),
+  );
 });
