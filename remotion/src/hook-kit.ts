@@ -75,14 +75,10 @@ function readNumberToken(chars: string[], from: number): { end: number; kind: Ho
     if (CN_MAGNITUDE.test(chars[i] ?? "")) {
       // 数量级（3万 / 1.2亿）：后面还可跟一个量词（3万个）
       i += 1;
-      endsWithMagnitude = true;
       if (/[个家台件只条张位名]/.test(chars[i] ?? "")) i += 1;
       return { end: i, kind: "number", cn: false };
     }
-    if (UNITS_SINGLE.test(chars[i] ?? "")) {
-      i += 1;
-      hasUnit = true;
-    }
+    if (UNITS_SINGLE.test(chars[i] ?? "")) i += 1;
     return { end: i, kind: "number", cn: false };
   } else {
     // 中文数词：数字与数量级交错，最多 6 字（一亿两千万 / 三千万 / 二十万）
@@ -250,7 +246,11 @@ export type HookChunk = {
 
 const HOOK_EMOJI = /\p{Extended_Pictographic}/u;
 const HOOK_ZWJ = "\u200d";
-const HOOK_MODIFIER = /[\ufe00-\ufe0f\u{1f3fb}-\u{1f3ff}\u20e3]/u;
+/** 变体选择符（FE00–FE0F）、肤色修饰（1F3FB–1F3FF）与组合用 keycap（20E3）都算前一个 emoji 的附属，不成块 */
+function isHookModifier(cp: string): boolean {
+  const code = cp.codePointAt(0) ?? 0;
+  return (code >= 0xfe00 && code <= 0xfe0f) || (code >= 0x1f3fb && code <= 0x1f3ff) || code === 0x20e3;
+}
 const HOOK_FLAG = /[\u{1f1e6}-\u{1f1ff}]/u;
 const HOOK_WORD = /[\p{Script=Latin}\p{N}]/u;
 
@@ -292,7 +292,7 @@ export function hookChunks(hook: string): HookChunk[] {
     if (HOOK_EMOJI.test(cp) || (cp.codePointAt(0) ?? 0) >= 0x1f000) {
       let end = i + 1;
       const modifiers = () => {
-        while (end < points.length && HOOK_MODIFIER.test(points[end]!)) end += 1;
+        while (end < points.length && isHookModifier(points[end]!)) end += 1;
       };
       modifiers();
       while (end + 1 < points.length && points[end] === HOOK_ZWJ) {

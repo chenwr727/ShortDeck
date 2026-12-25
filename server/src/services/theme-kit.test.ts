@@ -22,10 +22,8 @@ const paperPalette = kit.paperPalette as (accent?: string) => {
 };
 const contrastRatio = kit.contrastRatio as (foreground: string, background: string) => number;
 const mixColor = kit.mixColor as (a: string, b: string, t: number) => string;
-const PAPER_CONTRAST_REF = kit.PAPER_CONTRAST_REF as string;
 const PAPER_INK = kit.PAPER_INK as string;
 const PAPER_INK_SOFT = kit.PAPER_INK_SOFT as string;
-const PAPER_TOP = kit.PAPER_TOP as string;
 const PAPER_BOTTOM = kit.PAPER_BOTTOM as string;
 const PAPER_GRAIN_URI = kit.PAPER_GRAIN_URI as string;
 

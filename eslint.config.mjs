@@ -16,6 +16,8 @@ export default tseslint.config(
       "desktop/assets/**",
       // 渲染期临时目录：Remotion 的 webpack 产物与 Chrome profile，不是源码
       "**/.tmp-*/**",
+      // 根目录下的 .tmp-* 临时脚本 / 截图（同 .gitignore 的 .tmp-*，不是源码）
+      ".tmp-*",
     ],
   },
   js.configs.recommended,
