@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cardTheme, DEFAULTS, subtitleMotion, visualMode } from "./config.js";
+import { animationStyle, cardTheme, DEFAULTS, subtitleMotion, visualMode } from "./config.js";
 
 test("VISUAL_MODE 解析：默认 hybrid，未知值回退 hybrid", () => {
   assert.equal(DEFAULTS.VISUAL_MODE, "hybrid");
@@ -41,4 +41,16 @@ test("CARD_THEME 解析：默认 dark（与旧版一致），paper / mixed 生�
   assert.equal(cardTheme({ ...DEFAULTS, CARD_THEME: "light" }), "dark");
   assert.equal(cardTheme({ ...DEFAULTS, CARD_THEME: "" }), "dark");
   assert.equal(cardTheme({ ...DEFAULTS, CARD_THEME: undefined as unknown as string }), "dark");
+});
+
+test("ANIMATION_STYLE 解析：默认 standard（旧观感不变），calm / lively 生效，未知值回落 standard", () => {
+  assert.equal(DEFAULTS.ANIMATION_STYLE, "standard");
+  assert.equal(animationStyle({ ...DEFAULTS, ANIMATION_STYLE: "calm" }), "calm");
+  assert.equal(animationStyle({ ...DEFAULTS, ANIMATION_STYLE: " CALM " }), "calm");
+  assert.equal(animationStyle({ ...DEFAULTS, ANIMATION_STYLE: "lively" }), "lively");
+  assert.equal(animationStyle({ ...DEFAULTS, ANIMATION_STYLE: " Lively " }), "lively");
+  assert.equal(animationStyle({ ...DEFAULTS, ANIMATION_STYLE: "standard" }), "standard");
+  assert.equal(animationStyle({ ...DEFAULTS, ANIMATION_STYLE: "fast" }), "standard");
+  assert.equal(animationStyle({ ...DEFAULTS, ANIMATION_STYLE: "" }), "standard");
+  assert.equal(animationStyle({ ...DEFAULTS, ANIMATION_STYLE: undefined as unknown as string }), "standard");
 });

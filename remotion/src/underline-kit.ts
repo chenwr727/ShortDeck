@@ -1,3 +1,5 @@
+import { motionProfile, scaleDuration } from "./motion-profile";
+
 /*
  * 原文划线卡的纯函数：把「重点短语逐字念到的时刻」换算成划线笔尖的进度。
  * 不依赖 remotion / react，服务端单测可直接 import 验证锚点、钳制与兜底节奏；
@@ -61,6 +63,7 @@ export function underlineFront(
   fps: number,
   plainCount: number,
   durationInFrames: number,
+  animationStyle?: string,
 ): number {
   const count = Math.max(1, Math.floor(plainCount));
   const safeFps = Math.max(1, fps);
@@ -68,8 +71,11 @@ export function underlineFront(
   const anchors = normalizeAnchors(marks, count, safeFps, totalFrames);
 
   if (anchors.length === 0) {
+    // 兜底节奏（无词时间）属于入场动效，按档位缩放；有词时间的逐字划线跟旁白走，不缩放
+    const profile = motionProfile(animationStyle);
     const start = Math.min(Math.round(safeFps * UNDERLINE_FALLBACK_DELAY_SEC), Math.floor(totalFrames * 0.24));
-    const wanted = Math.max(6, Math.round(safeFps * UNDERLINE_FALLBACK_SWEEP_SEC));
+    const baseWanted = Math.max(6, Math.round(safeFps * UNDERLINE_FALLBACK_SWEEP_SEC));
+    const wanted = profile.style === "standard" ? baseWanted : scaleDuration(baseWanted, profile, 6);
     const end = Math.max(start + 6, Math.min(start + wanted, Math.round(totalFrames * 0.62)));
     // 匀速：手写感来自笔尖持续往前推，不是先快后慢地弹出来
     return clamp01((frame - start) / Math.max(1, end - start));

@@ -446,3 +446,28 @@ test("没有转场时 tailHold 同样生效，且只影响末段", () => {
   near(plans[1]?.padTail ?? -1, 0.5);
   near(plans[1]?.duration ?? -1, 1.3);
 });
+
+test("动效档位进入成片指纹：非 standard 必须重合成，standard 与缺省一致", () => {
+  const ctx = {
+    input: "主题",
+    options: { width: 1080, height: 1920 },
+    workspace: path.join(os.tmpdir(), "aisv-ws"),
+    signal: new AbortController().signal,
+    log: () => {},
+    markStage: () => {},
+  } as unknown as TaskContext;
+  const base = { TRANSITION_DURATION: "0.5", CAMERA_MOTION: "6", COLOR_GRADE: "5" } as unknown as AppConfig;
+  const transcript = transcriptOf([{ speaker: "小简", contents: ["第一句"] }]);
+  const audio = audioOf([2]);
+  const material = {
+    source: "pexels",
+    items: [{ id: 1, paragraph: 1, url: "https://example.com/a.mp4", duration: 4, searchTerms: [] }],
+  } as unknown as MaterialManifest;
+  const fp = (patch: Record<string, unknown>) =>
+    composeFingerprint(ctx, transcript, audio, material, null, { ...base, ...patch } as unknown as AppConfig, 24);
+  const plain = fp({});
+  assert.equal(fp({ ANIMATION_STYLE: "standard" }), plain, "standard 档位不应改变旧成片指纹");
+  assert.notEqual(fp({ ANIMATION_STYLE: "calm" }), plain, "切到 calm 后旧成片必须重合成");
+  assert.notEqual(fp({ ANIMATION_STYLE: "lively" }), plain, "切到 lively 后旧成片必须重合成");
+  assert.notEqual(fp({ ANIMATION_STYLE: "calm" }), fp({ ANIMATION_STYLE: "lively" }));
+});

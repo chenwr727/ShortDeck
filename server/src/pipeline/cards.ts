@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { bool, cardAccentPalette, loadConfig, numberOrZero, type AppConfig } from "../config.js";
+import { animationStyle, bool, cardAccentPalette, loadConfig, numberOrZero, type AppConfig } from "../config.js";
 import { CARD_TEMPLATES, defaultTemplate, isTemplateFor } from "../card-templates.js";
 import { ensureDir } from "../paths.js";
 import { chat, extractJsonObject } from "../services/llm.js";
@@ -813,6 +813,8 @@ export function cardFingerprint(spec: CardSpec, width: number, height: number, f
     spec.theme === "paper" ? "paper" : "",
     // 只有非缺省的标注方式才换画面：缺省 / underline 都是旧版手绘强调线，指纹一致
     spec.annotation === "circle" || spec.annotation === "strike" ? spec.annotation : "",
+    // 只有非 standard 的动效档位才换画面：standard 与旧版逐帧一致、指纹不变，旧缓存继续命中
+    spec.animationStyle === "calm" || spec.animationStyle === "lively" ? spec.animationStyle : "",
     spec.durationSec.toFixed(3),
     `${width}x${height}@${fps}`,
     /*
@@ -888,6 +890,9 @@ function normalizeSpec(spec: CardSpec, cfg: AppConfig, width: number, height: nu
       normalized.annotation = annotation;
     }
   }
+  // 动效强度档：由全局 ANIMATION_STYLE 解析后写进 spec（旧草稿没有这个字段，统一补上），
+  // 参与指纹——切到 calm / lively 后旧卡片视频、静帧与信息层都不会被复用
+  normalized.animationStyle = animationStyle(cfg);
   normalized.fingerprint = cardFingerprint(normalized, width, height, fps);
   return normalized;
 }
@@ -1941,6 +1946,16 @@ interface InfoCardProps {
   theme?: string;
   /** StatementCard 手绘标注：underline 缺省 / circle / strike */
   annotation?: string;
+  /** 动效强度档：calm / standard / lively；缺省按全局 ANIMATION_STYLE */
+  animationStyle?: string;
+}
+
+/**
+ * 渲染时实际生效的动效档位：spec 上已由 normalizeCard 写入全局档位；
+ * 旧任务读回的 spec 可能没有该字段，兜底回落到当前全局设置，保证切换档位后旧任务也生效。
+ */
+function specAnimationStyle(spec: CardSpec): string {
+  return spec.animationStyle ?? animationStyle(loadConfig());
 }
 
 /** 信息卡专属字段摊平成渲染参数，视频与静帧共用 */
@@ -1963,6 +1978,7 @@ function infoCardProps(spec: CardSpec): InfoCardProps {
   if (spec.bgImage !== undefined) out.bgImage = spec.bgImage;
   if (spec.theme !== undefined) out.theme = spec.theme;
   if (spec.annotation !== undefined) out.annotation = spec.annotation;
+  out.animationStyle = specAnimationStyle(spec);
   return out;
 }
 
@@ -2071,12 +2087,15 @@ export async function ensureCardVideo(
   const beats = resolveBeats(spec.beats, sentences ?? [], finalSec);
   const compareAt = compareTimes(spec.compare, sentences ?? [], finalSec);
   const timelineAt = timelineTimes(spec.timeline, sentences ?? []);
+  // 旧 spec 没有 animationStyle 时用当前全局档位；同时进临时指纹，避免切档后命中旧的缓存文件名
+  const animStyle = specAnimationStyle(spec);
   // 时长变了产物就不一样：把它并进指纹，避免命中旧的短卡
   const renderSpec: CardSpec = {
     ...spec,
+    animationStyle: animStyle,
     durationSec: finalSec,
     fingerprint: durationSec
-      ? `${spec.fingerprint ?? "raw"}-d${Math.round(finalSec * 10)}${timingSuffix(beats, compareAt, timelineAt)}`
+      ? `${spec.fingerprint ?? "raw"}${animStyle === "standard" ? "" : `-${animStyle}`}-d${Math.round(finalSec * 10)}${timingSuffix(beats, compareAt, timelineAt)}`
       : spec.fingerprint,
   };
   const { video } = cardFiles(ctx.workspace, renderSpec);
@@ -2153,15 +2172,16 @@ async function renderCardStillNow(ctx: TaskContext, spec: CardSpec, total: numbe
   const compareAt =
     spec.compare && spec.compare.left && spec.compare.right ? { left: 0, right: 0.15 * spec.durationSec } : undefined;
 
+  const stillSpec: CardSpec = { ...spec, animationStyle: specAnimationStyle(spec) };
   const ok = await renderCardStill({
-    compositionId: spec.compositionId,
+    compositionId: stillSpec.compositionId,
     title: spec.title,
     subtitle: spec.subtitle,
     label: spec.label,
     handle: spec.handle,
     accent: spec.accent,
     ...(spec.kind === "intro" ? { hook: true } : {}),
-    ...infoCardProps(spec),
+    ...infoCardProps(stillSpec),
     beats,
     compareAt,
     /*
@@ -2692,8 +2712,9 @@ export async function ensureCardLayer(
    */
   const layerSpec: CardSpec = {
     ...spec,
+    animationStyle: specAnimationStyle(spec),
     durationSec: finalSec,
-    fingerprint: `${spec.fingerprint ?? "raw"}-Lv13-${Math.round(finalSec * 10)}${timingSuffix(beats, compareAt, timelineAt)}-s${Math.round(startSec * 10)}-x${exitSec ? Math.round(exitSec * 10) : 0}`,
+    fingerprint: `${spec.fingerprint ?? "raw"}${specAnimationStyle(spec) === "standard" ? "" : `-${specAnimationStyle(spec)}`}-Lv13-${Math.round(finalSec * 10)}${timingSuffix(beats, compareAt, timelineAt)}-s${Math.round(startSec * 10)}-x${exitSec ? Math.round(exitSec * 10) : 0}`,
   };
   const dir = path.join(ctx.workspace, "cards");
   const file = path.join(dir, `${layerSpec.id}-${layerSpec.fingerprint}.webm`);

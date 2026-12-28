@@ -1,4 +1,5 @@
-import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
+import { fadeSpring } from "./card-kit";
 import { wrapTitle } from "./text";
 import { HookSubtitle } from "./hook-subtitle";
 
@@ -15,11 +16,21 @@ export type TitleCardProps = {
   durationInFrames: number;
   /** 片头副标题的钩子第二拍：副标题里的数字 / 对立短语由白转主色并划出下划线；第 0 帧与静态一致 */
   hook?: boolean;
+  /** 动效强度档：calm / standard / lively；缺省 standard */
+  animationStyle?: string;
 };
 
 const FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif';
 
-export const TitleCard: React.FC<TitleCardProps> = ({ title, subtitle, label, accent = "#ff5a3c", bgImage, hook }) => {
+export const TitleCard: React.FC<TitleCardProps> = ({
+  title,
+  subtitle,
+  label,
+  accent = "#ff5a3c",
+  bgImage,
+  hook,
+  animationStyle,
+}) => {
   const frame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
 
@@ -39,8 +50,8 @@ export const TitleCard: React.FC<TitleCardProps> = ({ title, subtitle, label, ac
   const accentDelay = Math.round(entrance * 0.6);
   const accentIn = Math.max(8, Math.round(entrance * 0.3));
 
-  const fadeIn = spring({ frame, fps, config: { damping: 200 }, durationInFrames: Math.round(entrance * 0.6) });
-  const accentGrow = spring({ frame: frame - accentDelay, fps, config: { damping: 200 }, durationInFrames: accentIn });
+  const fadeIn = fadeSpring(frame, fps, 0, Math.round(entrance * 0.6), animationStyle);
+  const accentGrow = fadeSpring(frame, fps, accentDelay, accentIn, animationStyle);
 
   // 整段保持静态构图，只推进底部进度条，避免满屏文字持续缩放
   const progress = interpolate(frame, [0, durationInFrames], [0, 1], { extrapolateRight: "clamp" });
@@ -217,6 +228,7 @@ export const TitleCard: React.FC<TitleCardProps> = ({ title, subtitle, label, ac
                 accent={accent}
                 fontSize={Math.round(width * 0.036)}
                 enabled={Boolean(hook)}
+                animationStyle={animationStyle}
               />
             </div>
           ) : null}

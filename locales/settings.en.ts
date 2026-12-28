@@ -128,6 +128,12 @@ export const settings = {
   "subtitle.motion.rise": "rise (mask rise)",
   "subtitle.motion.karaoke": "karaoke (word-by-word fill)",
   "subtitle.motion.stamp": "stamp (keyword seal pop)",
+  "subtitle.animationStyle": "Motion intensity",
+  "subtitle.animationStyle.desc":
+    "Only changes how fast and how far entrances and transitions travel (subtitle entrances, card and title entrances, stat bar and chart starts, scene changes, intro and outro entrances). Voice-aligned effects (karaoke sweep, keyword colour change, word-by-word underline, on-screen trigger times) are not scaled",
+  "subtitle.animationStyle.calm": "calm (slower, lighter, less bounce)",
+  "subtitle.animationStyle.standard": "standard (default)",
+  "subtitle.animationStyle.lively": "lively (faster, bigger, more bounce)",
   "subtitle.seed": "Look seed",
   "subtitle.seed.desc":
     "Leave blank to derive from the title. Each topic gets its own look, and reruns of the same one stay identical",

@@ -32,6 +32,8 @@ export type ListCardProps = {
   startSec?: number;
   /** 不画自带背景，交给 ParagraphScene 统一铺 StageBackdrop */
   bare?: boolean;
+  /** 动效强度档：calm / standard / lively；缺省 standard */
+  animationStyle?: string;
   width: number;
   height: number;
   fps: number;
@@ -50,6 +52,7 @@ export const ListCard: React.FC<ListCardProps> = ({
   exitSec,
   startSec = 0,
   bare = false,
+  animationStyle,
   width,
   height,
 }) => {
@@ -69,9 +72,9 @@ export const ListCard: React.FC<ListCardProps> = ({
    * 负帧下 spring 取 0，板子与文字在轮到之前完全不可见。
    */
   const startAt = overlay && startSec > 0 ? Math.round(startSec * fps) : 0;
-  const plateIn = springIn(frame, fps, startAt + startFrame, "float");
-  const titleIn = springIn(frame, fps, startAt + startFrame);
-  const ruleIn = springIn(frame, fps, startAt + startFrame, "linear");
+  const plateIn = springIn(frame, fps, startAt + startFrame, "float", animationStyle);
+  const titleIn = springIn(frame, fps, startAt + startFrame, "spring", animationStyle);
+  const ruleIn = springIn(frame, fps, startAt + startFrame, "linear", animationStyle);
   // 离场：文字 / 板子先淡，压暗罩后揭；没有 exitSec 时恒为 1
   const fade = exitFades(frame, fps, exitSec);
 
@@ -87,7 +90,7 @@ export const ListCard: React.FC<ListCardProps> = ({
             fontSize: titleSize,
             fontWeight: 700,
             lineHeight: 1.25,
-            ...riseIn(titleIn, 16),
+            ...riseIn(titleIn, 16, animationStyle),
           }}
         >
           {title}
@@ -111,6 +114,7 @@ export const ListCard: React.FC<ListCardProps> = ({
         room={bodyWidth}
         gapTop={Math.round(width * (overlay ? 0.042 : 0.06))}
         delaySec={startAt / fps}
+        animationStyle={animationStyle}
       />
     </>
   );
@@ -133,7 +137,15 @@ export const ListCard: React.FC<ListCardProps> = ({
               }}
             />
           ) : null}
-          <OverlayPlate accent={accent} progress={plateIn} exit={fade} width={width} height={height} label={label}>
+          <OverlayPlate
+            accent={accent}
+            progress={plateIn}
+            exit={fade}
+            width={width}
+            height={height}
+            label={label}
+            animationStyle={animationStyle}
+          >
             {body}
           </OverlayPlate>
         </>

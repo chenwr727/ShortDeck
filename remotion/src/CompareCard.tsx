@@ -9,6 +9,7 @@ import {
   snapPx,
   springIn,
 } from "./card-kit";
+import { motionProfile, scaleOffset } from "./motion-profile";
 import { wrapPhrase } from "./text";
 
 /**
@@ -54,6 +55,8 @@ export type CompareCardProps = {
   transparent?: boolean;
   /** 不画自带背景，交给 ParagraphScene 统一铺 StageBackdrop */
   bare?: boolean;
+  /** 动效强度档：calm / standard / lively；缺省 standard */
+  animationStyle?: string;
   width: number;
   height: number;
   fps: number;
@@ -78,7 +81,24 @@ const Column: React.FC<{
   columnWidth: number;
   /** 堆叠排版用更小的字号基准；字号统一由 stanceFontSize 算，不在这里重算 */
   stacked?: boolean;
-}> = ({ name, note, color, align, appear, width, stanceLines, overlay, columnWidth, stacked = false }) => {
+  /** 动效强度档：缺省 standard */
+  animationStyle?: string;
+}> = ({
+  name,
+  note,
+  color,
+  align,
+  appear,
+  width,
+  stanceLines,
+  overlay,
+  columnWidth,
+  stacked = false,
+  animationStyle,
+}) => {
+  const profile = motionProfile(animationStyle);
+  const slideX = profile.style === "standard" ? (overlay ? 44 : 18) : scaleOffset(overlay ? 44 : 18, profile);
+  const slideY = profile.style === "standard" ? (overlay ? 14 : 6) : scaleOffset(overlay ? 14 : 6, profile);
   const baseNameSize = Math.round(width * (stacked ? (overlay ? 0.038 : 0.042) : overlay ? 0.042 : 0.048));
   /*
    * 栏名必须收进栏宽：模型常给「保密协议与专利布局」这类 7~9 字的名字，
@@ -103,7 +123,7 @@ const Column: React.FC<{
         textAlign: align,
         // 左右两栏各从自己一侧轻微滑入，强化「一边 vs 另一边」的对照感；全屏场景滑动幅度收小
         opacity: appear,
-        transform: `translate(${snapPx((1 - appear) * (overlay ? 44 : 18) * (align === "left" ? -1 : 1))}px, ${snapPx((1 - appear) * (overlay ? 14 : 6))}px)`,
+        transform: `translate(${snapPx((1 - appear) * slideX * (align === "left" ? -1 : 1))}px, ${snapPx((1 - appear) * slideY)}px)`,
       }}
     >
       <div style={{ color, fontSize: nameSize, fontWeight: 600, letterSpacing: "0.04em", whiteSpace: "nowrap" }}>
@@ -194,6 +214,7 @@ export const CompareCard: React.FC<CompareCardProps> = ({
   transparent = false,
   exitSec,
   bare = false,
+  animationStyle,
 }) => {
   const rawFrame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -242,11 +263,11 @@ export const CompareCard: React.FC<CompareCardProps> = ({
   const frame = rawFrame - startAt;
   if (overlay && rawFrame < startAt) return null;
 
-  const titleIn = springIn(frame, fps, startFrame);
-  const leftIn = springIn(frame, fps, leftDelay);
-  const rightIn = springIn(frame, fps, rightDelay);
-  const divider = springIn(frame, fps, Math.max(leftDelay, rightDelay), "linear");
-  const plateIn = springIn(frame, fps, startFrame, "float");
+  const titleIn = springIn(frame, fps, startFrame, "spring", animationStyle);
+  const leftIn = springIn(frame, fps, leftDelay, "spring", animationStyle);
+  const rightIn = springIn(frame, fps, rightDelay, "spring", animationStyle);
+  const divider = springIn(frame, fps, Math.max(leftDelay, rightDelay), "linear", animationStyle);
+  const plateIn = springIn(frame, fps, startFrame, "float", animationStyle);
   // 离场按段内原始帧算：frame 已扣过 startAt；文字 / 板子先淡，压暗罩后揭
   const fade = exitFades(rawFrame, fps, exitSec);
 
@@ -259,7 +280,7 @@ export const CompareCard: React.FC<CompareCardProps> = ({
             fontSize: Math.round(width * 0.032),
             letterSpacing: "0.16em",
             marginBottom: Math.round(width * (overlay ? 0.05 : 0.08)),
-            ...riseIn(titleIn, 14),
+            ...riseIn(titleIn, 14, animationStyle),
           }}
         >
           {title}
@@ -284,6 +305,7 @@ export const CompareCard: React.FC<CompareCardProps> = ({
             columnWidth={columnWidth}
             overlay={overlay}
             stacked
+            animationStyle={animationStyle}
           />
 
           <div
@@ -307,6 +329,7 @@ export const CompareCard: React.FC<CompareCardProps> = ({
             columnWidth={columnWidth}
             overlay={overlay}
             stacked
+            animationStyle={animationStyle}
           />
         </div>
       ) : (
@@ -321,6 +344,7 @@ export const CompareCard: React.FC<CompareCardProps> = ({
             stanceLines={leftLines}
             columnWidth={columnWidth}
             overlay={overlay}
+            animationStyle={animationStyle}
           />
 
           {/* 中缝：一条渐隐竖线，把两边隔开又不显生硬 */}
@@ -353,6 +377,7 @@ export const CompareCard: React.FC<CompareCardProps> = ({
             stanceLines={rightLines}
             columnWidth={columnWidth}
             overlay={overlay}
+            animationStyle={animationStyle}
           />
         </div>
       )}
@@ -378,7 +403,15 @@ export const CompareCard: React.FC<CompareCardProps> = ({
               }}
             />
           ) : null}
-          <OverlayPlate accent={accent} progress={plateIn} exit={fade} width={width} height={height} label={label}>
+          <OverlayPlate
+            accent={accent}
+            progress={plateIn}
+            exit={fade}
+            width={width}
+            height={height}
+            label={label}
+            animationStyle={animationStyle}
+          >
             {body}
           </OverlayPlate>
         </>

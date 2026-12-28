@@ -21,6 +21,8 @@ export type UnderlineCardProps = {
   theme?: CardTheme;
   /** 不画自带背景，交给 ParagraphScene 统一铺 StageBackdrop */
   bare?: boolean;
+  /** 动效强度档：calm / standard / lively；缺省 standard */
+  animationStyle?: string;
   width: number;
   height: number;
   fps: number;
@@ -56,6 +58,7 @@ export const UnderlineCard: React.FC<UnderlineCardProps> = ({
   accent = "#ff5a3c",
   theme = "dark",
   bare = false,
+  animationStyle,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
@@ -83,11 +86,13 @@ export const UnderlineCard: React.FC<UnderlineCardProps> = ({
   const lines = wrapPhrase(source, perLine);
   const lineHeight = 1.52;
 
-  const front = hasEmphasis ? underlineFront(underlineAt, frame, fps, emphasisPlain, durationInFrames) : 0;
+  const front = hasEmphasis
+    ? underlineFront(underlineAt, frame, fps, emphasisPlain, durationInFrames, animationStyle)
+    : 0;
 
-  const eyebrowIn = springIn(frame, fps, 0, "linear");
-  const ornamentIn = springIn(frame, fps, 2, "linear");
-  const titleIn = springIn(frame, fps, 3, "linear");
+  const eyebrowIn = springIn(frame, fps, 0, "linear", animationStyle);
+  const ornamentIn = springIn(frame, fps, 2, "linear", animationStyle);
+  const titleIn = springIn(frame, fps, 3, "linear", animationStyle);
   const lineDelay = 4;
 
   /*
@@ -123,7 +128,7 @@ export const UnderlineCard: React.FC<UnderlineCardProps> = ({
               alignItems: "center",
               gap: Math.round(width * 0.018),
               marginBottom: Math.round(width * 0.04),
-              ...riseIn(eyebrowIn, 10),
+              ...riseIn(eyebrowIn, 10, animationStyle),
             }}
           >
             <div
@@ -157,7 +162,7 @@ export const UnderlineCard: React.FC<UnderlineCardProps> = ({
               letterSpacing: "-0.01em",
               lineHeight: 1.35,
               marginBottom: Math.round(width * 0.042),
-              ...riseIn(titleIn, 12),
+              ...riseIn(titleIn, 12, animationStyle),
             }}
           >
             {title}
@@ -184,7 +189,7 @@ export const UnderlineCard: React.FC<UnderlineCardProps> = ({
         <div style={{ width: "100%", marginTop: Math.round(width * 0.02) }}>
           {layouts.map((layout) => {
             const lineChars = chars.slice(layout.start, layout.end);
-            const lineIn = springIn(frame, fps, lineDelay + layout.lineIndex * 4, "linear");
+            const lineIn = springIn(frame, fps, lineDelay + layout.lineIndex * 4, "linear", animationStyle);
             let firstEmph = -1;
             let lastEmph = -1;
             const spans = lineChars.map((char, i) => {
@@ -262,7 +267,7 @@ export const UnderlineCard: React.FC<UnderlineCardProps> = ({
                   textShadow: palette
                     ? `0 ${Math.round(width * 0.004)}px ${Math.round(width * 0.014)}px ${palette.shadow}`
                     : `0 ${Math.round(width * 0.006)}px ${Math.round(width * 0.03)}px rgba(0,0,0,0.45)`,
-                  ...riseIn(lineIn, 16),
+                  ...riseIn(lineIn, 16, animationStyle),
                 }}
               >
                 {spans}

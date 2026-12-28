@@ -15,6 +15,7 @@ import {
   type ChartSchedule,
   type StatChartPoint,
 } from "./chart-kit";
+import { motionProfile } from "./motion-profile";
 
 export type StatChartProps = {
   kind: "line" | "pie";
@@ -31,6 +32,8 @@ export type StatChartProps = {
   durationInFrames: number;
   /** 顶部是否还有要点行（有的话绘图区略矮，给文字留位置） */
   compact?: boolean;
+  /** 动效强度档：calm / standard / lively；缺省 standard */
+  animationStyle?: string;
 };
 
 const FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif';
@@ -81,11 +84,12 @@ export const StatChart: React.FC<StatChartProps> = ({
   startFrame,
   durationInFrames,
   compact,
+  animationStyle,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const u = width / 1080;
-  const schedule: ChartSchedule = fitChartSchedule(fps, startFrame, durationInFrames);
+  const schedule: ChartSchedule = fitChartSchedule(fps, startFrame, durationInFrames, animationStyle);
   const axisIn = easeOut((frame - schedule.axisFrame) / Math.max(1, Math.round(0.22 * fps)));
   const reveal = chartReveal(frame, schedule);
 
@@ -99,6 +103,7 @@ export const StatChart: React.FC<StatChartProps> = ({
         fps={fps}
         schedule={schedule}
         axisIn={axisIn}
+        animationStyle={animationStyle}
       />
     );
   return (
@@ -112,6 +117,7 @@ export const StatChart: React.FC<StatChartProps> = ({
       axisIn={axisIn}
       reveal={reveal}
       compact={compact}
+      animationStyle={animationStyle}
     />
   );
 };
@@ -126,7 +132,8 @@ const LineChartBlock: React.FC<{
   axisIn: number;
   reveal: number;
   compact?: boolean;
-}> = ({ points, accent, u, frame, fps, schedule, axisIn, reveal, compact }) => {
+  animationStyle?: string;
+}> = ({ points, accent, u, frame, fps, schedule, axisIn, reveal, compact, animationStyle }) => {
   const innerW = 864 * u;
   const leftAxis = 92 * u;
   const rightPad = 30 * u;
@@ -149,7 +156,7 @@ const LineChartBlock: React.FC<{
   );
   const last = placed[placed.length - 1]!;
   const lastAppear = chartPointFrame(placed.length - 1, fps, schedule);
-  const lastPop = chartPointPop(frame, lastAppear, fps);
+  const lastPop = chartPointPop(frame, lastAppear, fps, animationStyle);
   const badgeText = `${last.value}${unit}`;
   const badgeW = (textUnits(badgeText) * 40 + 46) * u;
   // 徽标以末点为中心；贴到右边界时往左收，别被画布裁掉
@@ -229,7 +236,7 @@ const LineChartBlock: React.FC<{
 
         {/* 数据点：到各自时刻从 0 弹出（带一点回弹），白芯 + 主色粗描边 */}
         {placed.map((p, i) => {
-          const pop = chartPointPop(frame, chartPointFrame(i, fps, schedule), fps);
+          const pop = chartPointPop(frame, chartPointFrame(i, fps, schedule), fps, animationStyle);
           if (pop <= 0) return null;
           const peak = i === placed.length - 1;
           return (
@@ -302,7 +309,8 @@ const PieChartBlock: React.FC<{
   fps: number;
   schedule: ChartSchedule;
   axisIn: number;
-}> = ({ points, accent, u, frame, fps, schedule, axisIn }) => {
+  animationStyle?: string;
+}> = ({ points, accent, u, frame, fps, schedule, axisIn, animationStyle }) => {
   const size = 368 * u;
   const center = 180;
   const radius = 154;
@@ -313,7 +321,12 @@ const PieChartBlock: React.FC<{
   const unit = commonUnit(points);
   // 数值本身就是百分比（单位 % 且合计约 100）时，占比与原始值相同，不必重复写一遍
   const rawIsPercent = unit === "%" && Math.abs(total - 100) < 0.6;
-  const legendIn = easeOut((frame - schedule.revealStart) / Math.max(1, Math.round(0.26 * fps)));
+  const profile = motionProfile(animationStyle);
+  const legendFrames =
+    profile.style === "standard"
+      ? Math.max(1, Math.round(0.26 * fps))
+      : Math.max(1, Math.round(0.26 * fps * profile.time));
+  const legendIn = easeOut((frame - schedule.revealStart) / legendFrames);
 
   return (
     <div

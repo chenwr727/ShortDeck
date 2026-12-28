@@ -150,3 +150,25 @@ test("兜底观点卡主题解析：只有 paper 是纸感，mixed / dark / 缺�
   assert.equal(quoteThemeOf(""), "dark");
   assert.equal(quoteThemeOf(undefined), "dark");
 });
+
+/** 动效档位：不只进成片，还要一路转到 Remotion 组件的 props 里，否则切档后画面不变 */
+test("动效档位 animationStyle：renderCard 链路转发给组件，缺省不产出该字段", () => {
+  const vivid = cardClipProps(
+    { ...base, compositionId: "StatementCard", title: "真正的问题", animationStyle: "lively" },
+    240,
+  );
+  assert.equal(vivid.animationStyle, "lively");
+  const plain = cardClipProps({ ...base, compositionId: "StatementCard", title: "真正的问题" }, 240);
+  assert.equal("animationStyle" in plain, false);
+  // 片头 / 片尾 / 兜底观点卡同样走 ClipOptions 直通
+  const intro = clipProps(
+    { ...base, compositionId: "TitleCard", title: "片头", label: "", animationStyle: "calm" },
+    240,
+  );
+  assert.equal(intro.animationStyle, "calm");
+  const quote = clipProps(
+    { ...base, compositionId: "QuoteCard", title: "观点", quote: "观点", theme: "dark", animationStyle: "lively" },
+    240,
+  );
+  assert.equal(quote.animationStyle, "lively");
+});

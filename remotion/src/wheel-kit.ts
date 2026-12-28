@@ -10,6 +10,8 @@
  * 在弹簧减速时把答案项点亮成主色，全部落定后静止。全部由帧驱动，无 CSS transition / 随机数。
  */
 
+import { motionProfile } from "./motion-profile";
+
 /** 弹簧参数照搬官方：质量 10、阻尼 200、刚度 200 —— 过阻尼，转起来「呼呼」减速但不回弹 */
 export const WHEEL_SPRING = { mass: 10, damping: 200, stiffness: 200 } as const;
 /** 弹簧持续时间占场景总帧数的比例（官方 durationInFrames × 0.75），留 25% 给落定后的清晰停留 */
@@ -267,10 +269,22 @@ export function wheelItemColor(accent: string, highlight: number): string {
   return `rgb(${mix[0]}, ${mix[1]}, ${mix[2]})`;
 }
 
-/** 落定帧：弹簧持续时长结束时（场景时长的 75%），之后画面不变 */
-export function wheelLandFrame(durationInFrames: number): number {
+/**
+ * 槽轮弹簧的持续帧数：默认占场景 75%。
+ * 档位按 time 缩放（calm 转得更久、lively 更快），并封顶到场景的 88%，
+ * 保证 calm 档下仍有落定后的清晰停留；碗纯函数，轮播组件与单测共用。
+ */
+export function wheelDuration(durationInFrames: number, animationStyle?: string): number {
   const total = Math.max(1, Math.round(durationInFrames));
-  return Math.max(1, Math.round(total * WHEEL_DURATION_RATIO));
+  const base = Math.max(1, Math.round(total * WHEEL_DURATION_RATIO));
+  const profile = motionProfile(animationStyle);
+  if (profile.style === "standard") return base;
+  return Math.max(1, Math.min(Math.round(base * profile.time), Math.round(total * 0.88)));
+}
+
+/** 落定帧：弹簧持续时长结束时（场景时长的 75%），之后画面不变 */
+export function wheelLandFrame(durationInFrames: number, animationStyle?: string): number {
+  return wheelDuration(durationInFrames, animationStyle);
 }
 
 /** 候选词长度统一后，槽轮字号按最长的一项收进可用宽度 */

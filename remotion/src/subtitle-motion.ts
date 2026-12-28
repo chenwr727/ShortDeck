@@ -12,6 +12,8 @@
  *   入场类动效直接落定，卡拉 OK 从句首开始扫，绝不因锚点漂移而整句不可见。
  */
 
+import { motionProfile, scaleDuration, soften, type MotionProfile } from "./motion-profile";
+
 /** 与服务端 subtitle.ts 的 MARK_SKIP 一致：标点空白不参与关键词匹配 */
 const SKIP = /[\s，,。.！!？?；;：:、“”‘’"'（）()《》〈〉【】…—\-·~\\]/;
 
@@ -287,18 +289,25 @@ export type SubtitleWordStyle = {
  * - 透明度 = clamp01(raw / 0.35)，前 35% 线性到 1，此后恒为 1；到 35% 时模糊还剩 6 × 0.65³ ≈ 1.65 脚本 px；
  * - 缩放 = 0.94 + 0.06 × easeOutCubic(raw)。
  */
-export function subtitleFocusCurve(raw: number): {
+export function subtitleFocusCurve(
+  raw: number,
+  animationStyle?: string,
+): {
   opacity: number;
   blurScriptPx: number;
   scale: number;
   progress: number;
 } {
+  const profile = motionProfile(animationStyle);
   const t = clamp01(raw);
   const progress = easeOutCubic(t);
+  const plain = profile.amplitude === 1;
+  const blurFrom = soften(SUBTITLE_FOCUS_BLUR_SCRIPT_PX, 0, profile);
+  const scaleFrom = soften(0.94, 1, profile);
   return {
     opacity: clamp01(t / SUBTITLE_FOCUS_OPACITY_PORTION),
-    blurScriptPx: SUBTITLE_FOCUS_BLUR_SCRIPT_PX * (1 - progress),
-    scale: 0.94 + 0.06 * progress,
+    blurScriptPx: plain ? SUBTITLE_FOCUS_BLUR_SCRIPT_PX * (1 - progress) : blurFrom * (1 - progress),
+    scale: plain ? 0.94 + 0.06 * progress : scaleFrom + (1 - scaleFrom) * progress,
     progress,
   };
 }
@@ -316,21 +325,24 @@ export function subtitleWordStyle(
   frame: number,
   relStartSec: number,
   fps: number,
+  animationStyle?: string,
 ): SubtitleWordStyle | null {
   if (motion !== "pop" && motion !== "focus") return null;
+  const profile = motionProfile(animationStyle);
   const safeFps = Math.max(1, fps);
   // 负数代表「开拍前已经念过」（锚点被夹回落定），不能当成 0 从头演一遍
   if (Number.isFinite(relStartSec) && relStartSec < 0) return { display: "inline-block" };
   const start = Number.isFinite(relStartSec) ? Math.max(0, relStartSec) : 0;
   const startFrame = Math.round(start * safeFps);
   const durationMs = motion === "pop" ? SUBTITLE_POP_MS : SUBTITLE_FOCUS_MS;
-  const durationFrames = Math.max(1, Math.round((durationMs / 1000) * safeFps));
+  const durationFrames = scaleDuration(Math.round((durationMs / 1000) * safeFps), profile);
   const raw = clamp01((frame - startFrame) / durationFrames);
   const progress = easeOutCubic(raw);
   if (progress >= 1) return { display: "inline-block" };
 
   if (motion === "pop") {
-    const scale = 0.88 + 0.12 * progress;
+    const from = soften(0.88, 1, profile);
+    const scale = profile.amplitude === 1 ? 0.88 + 0.12 * progress : from + (1 - from) * progress;
     return {
       display: "inline-block",
       opacity: progress,
@@ -341,7 +353,7 @@ export function subtitleWordStyle(
   }
 
   // 对焦感：先在前 35% 显形，模糊半径全程三次缓出收干，落定与透明度到位不同步
-  const curve = subtitleFocusCurve(raw);
+  const curve = subtitleFocusCurve(raw, animationStyle);
   const radius = curve.blurScriptPx * SUBTITLE_ASS_FONT_SCALE;
   return {
     display: "inline-block",
@@ -380,6 +392,7 @@ export function subtitleRiseGeometry(
   size: number,
   outlineScriptPx = 0,
   shadowScriptPx = 0,
+  animationStyle?: string,
 ): SubtitleRiseGeometry {
   const n = Math.max(1, Math.floor(lines));
   const s = Math.max(1, size);
@@ -393,6 +406,8 @@ export function subtitleRiseGeometry(
   const clipBottomOffset = SUBTITLE_RISE_PAD_EM * s + outline + shadow + 0.02 * s;
   // 首帧：整块顶边（含描边）必须在遮罩下沿之下。落定块顶 = yEnd − block − 0.25em − outline（相对锚点）；
   // 首帧块顶 = yEnd + drop − block − outline > yEnd + clipBottomOffset。
+  // rise 只缩时长、不缩位移量：drop 必须保证首帧整块文字仍在遮罩外，缩了幅度就会在首帧漏出半截字
+  void animationStyle;
   const drop = block + clipBottomOffset + outline + 0.02 * s;
   return { lines: n, size: s, drop, clipTopOffset, clipBottomOffset };
 }
@@ -473,9 +488,9 @@ export function highlightedSubtitleColour(accent: string, frameRelMs: number, hl
 }
 
 /** rise：整条字幕的遮罩上升进度 0..1（340ms 三次缓出，落定后恒为 1）；frame 是相对 cue 起点的帧号 */
-export function subtitleRiseProgress(frame: number, fps: number): number {
+export function subtitleRiseProgress(frame: number, fps: number, animationStyle?: string): number {
   const safeFps = Math.max(1, fps);
-  const frames = Math.max(1, Math.round((SUBTITLE_RISE_MS / 1000) * safeFps));
+  const frames = scaleDuration(Math.round((SUBTITLE_RISE_MS / 1000) * safeFps), motionProfile(animationStyle));
   return easeOutCubic(clamp01(frame / frames));
 }
 
@@ -557,19 +572,29 @@ export type SubtitleStampStyle = {
  * @param frame 相对 cue 起点的帧号
  * @param relStartSec 关键词开始被念到的时刻（相对 cue 起点，秒）；undefined 或 <= 40ms 直接落定
  */
-export function subtitleStampStyle(frame: number, relStartSec: number | undefined, fps: number): SubtitleStampStyle {
+export function subtitleStampStyle(
+  frame: number,
+  relStartSec: number | undefined,
+  fps: number,
+  animationStyle?: string,
+): SubtitleStampStyle {
   if (relStartSec === undefined || !Number.isFinite(relStartSec) || relStartSec * 1000 <= 40) {
     return { display: "inline-block" };
   }
   // 负数 = 锚点晚于 cue.end 被夹回落定，直接以终态出现
   if (relStartSec < 0) return { display: "inline-block" };
+  const profile: MotionProfile = motionProfile(animationStyle);
   const safeFps = Math.max(1, fps);
   const startFrame = Math.round(Math.max(0, relStartSec) * safeFps);
-  const durationFrames = Math.max(1, Math.round((SUBTITLE_STAMP_MS / 1000) * safeFps));
+  const durationFrames = scaleDuration(Math.round((SUBTITLE_STAMP_MS / 1000) * safeFps), profile);
   const raw = clamp01((frame - startFrame) / durationFrames);
   const progress = easeOutCubic(raw);
   if (progress >= 1) return { display: "inline-block" };
-  const scale = SUBTITLE_STAMP_FROM_SCALE + (1 - SUBTITLE_STAMP_FROM_SCALE) * progress;
+  const from = soften(SUBTITLE_STAMP_FROM_SCALE, 1, profile);
+  const scale =
+    profile.amplitude === 1
+      ? SUBTITLE_STAMP_FROM_SCALE + (1 - SUBTITLE_STAMP_FROM_SCALE) * progress
+      : from + (1 - from) * progress;
   return {
     display: "inline-block",
     opacity: raw <= 0 ? 0 : progress,

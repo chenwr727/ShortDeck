@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { motionProfile, scaleDuration, soften } from "./motion-profile.js";
 
 export interface SubtitleCue {
   text: string;
@@ -784,11 +785,21 @@ function applyAssWordMotion(
  * 动效字幕 pop：词未念到时透明且略缩小，念到那一刻在 160ms 内放大到原尺寸并淡入。
  * 没有词时间时整句一起弹入；关键词高亮仍按原有时间在同一词块里切主色。
  */
-export function applyAssPop(layoutText: string, cue: CueLike, patterns: string[], accentHex?: string): string {
+export function applyAssPop(
+  layoutText: string,
+  cue: CueLike,
+  patterns: string[],
+  accentHex?: string,
+  animationStyleValue?: string,
+): string {
+  const profile = motionProfile(animationStyleValue);
   const colour = hexToAssColour(accentHex ?? "") ?? "&H3C5AFF&";
+  // 档位只改入场自身的时长与起始缩放；standard 下仍是 88 / 160，与旧版逐字符一致
+  const fromScale = Math.round(soften(88, 100, profile));
+  const durationMs = scaleDuration(160, profile);
   return applyAssWordMotion(layoutText, cue, patterns, colour, (relMs) => {
     if (relMs < 0) return "\\alpha&H00&\\fscx100\\fscy100";
-    return `\\alpha&HFF&\\fscx88\\fscy88\\t(${relMs},${relMs + 160},\\alpha&H00&\\fscx100\\fscy100)`;
+    return `\\alpha&HFF&\\fscx${fromScale}\\fscy${fromScale}\\t(${relMs},${relMs + durationMs},\\alpha&H00&\\fscx100\\fscy100)`;
   });
 }
 
@@ -808,20 +819,24 @@ export const SUBTITLE_FOCUS_OPACITY_PORTION = 0.35;
 const assNum = (value: number): string => String(Number(value.toFixed(2)));
 
 /** focus 单个词的入口标签序列；relMs < 0 表示锚点过期，直接落定（不透明、无模糊、原尺寸） */
-export function assFocusEntry(relMs: number): string {
+export function assFocusEntry(relMs: number, animationStyleValue?: string): string {
   if (relMs < 0) return "\\alpha&H00&\\blur0\\fscx100\\fscy100";
+  const profile = motionProfile(animationStyleValue);
+  const blurFrom = soften(SUBTITLE_FOCUS_BLUR, 0, profile);
+  const scaleFrom = soften(94, 100, profile);
+  const durationMs = scaleDuration(SUBTITLE_FOCUS_MS, profile);
   const t = Math.max(0, Math.round(relMs));
-  const parts: string[] = [`\\alpha&HFF&\\blur${SUBTITLE_FOCUS_BLUR}\\fscx94\\fscy94`];
-  const alphaEnd = t + Math.round(SUBTITLE_FOCUS_MS * SUBTITLE_FOCUS_OPACITY_PORTION);
+  const parts: string[] = [`\\alpha&HFF&\\blur${assNum(blurFrom)}\\fscx${assNum(scaleFrom)}\\fscy${assNum(scaleFrom)}`];
+  const alphaEnd = t + Math.round(durationMs * SUBTITLE_FOCUS_OPACITY_PORTION);
   parts.push(`\\t(${t},${alphaEnd},\\alpha&H00&)`);
   // 折线的节点：三次缓出到第 i/N 个时间处，blur/scale 分别走了多少
   const nodes = Array.from({ length: SUBTITLE_FOCUS_STAGES + 1 }, (_, i) => {
     const raw = i / SUBTITLE_FOCUS_STAGES;
     const progress = 1 - Math.pow(1 - raw, 3);
     return {
-      at: t + Math.round(SUBTITLE_FOCUS_MS * raw),
-      blur: SUBTITLE_FOCUS_BLUR * (1 - progress),
-      scale: 94 + 6 * progress,
+      at: t + Math.round(durationMs * raw),
+      blur: blurFrom * (1 - progress),
+      scale: scaleFrom + (100 - scaleFrom) * progress,
     };
   });
   for (let i = 1; i < nodes.length; i++) {
@@ -840,9 +855,15 @@ export function assFocusEntry(relMs: number): string {
  * 念到后在 280ms 内按三条曲线落到清晰（半透明先在前 35% 显形，模糊与缩放全程三次缓出，不回弹）。
  * 没有词时间时整句一起聚焦；关键词高亮仍按原有时间在同一词块里切主色。
  */
-export function applyAssFocus(layoutText: string, cue: CueLike, patterns: string[], accentHex?: string): string {
+export function applyAssFocus(
+  layoutText: string,
+  cue: CueLike,
+  patterns: string[],
+  accentHex?: string,
+  animationStyleValue?: string,
+): string {
   const colour = hexToAssColour(accentHex ?? "") ?? "&H3C5AFF&";
-  return applyAssWordMotion(layoutText, cue, patterns, colour, assFocusEntry);
+  return applyAssWordMotion(layoutText, cue, patterns, colour, (relMs) => assFocusEntry(relMs, animationStyleValue));
 }
 
 /**
@@ -867,6 +888,7 @@ export function applyAssRise(
     subtitleOutline?: number;
     subtitleShadow?: number;
   },
+  animationStyleValue?: string,
 ): string {
   const colour = hexToAssColour(accentHex ?? "") ?? "&H3C5AFF&";
   const lines = Math.max(1, layoutText.split("\\N").length);
@@ -887,7 +909,9 @@ export function applyAssRise(
   const clipTop = Math.floor(yEnd - clipTopOffset);
   const clipBottom = Math.floor(yEnd + clipBottomOffset);
   const startY = Math.ceil(yEnd + drop);
-  const head = `\\move(${cx},${startY},${cx},${yEnd},0,${SUBTITLE_RISE_MS})\\clip(0,${clipTop},${Math.round(box.width)},${clipBottom})`;
+  // 只缩时长，不缩位移：drop 是「首帧整块（含描边）都在遮罩外」的下界，缩了就会漏出半截字
+  const durationMs = scaleDuration(SUBTITLE_RISE_MS, motionProfile(animationStyleValue));
+  const head = `\\move(${cx},${startY},${cx},${yEnd},0,${durationMs})\\clip(0,${clipTop},${Math.round(box.width)},${clipBottom})`;
 
   const ranges = patterns.length > 0 ? findHighlightRanges(layoutText, patterns) : [];
   if (ranges.length === 0) return `{${head}}${layoutText}`;
@@ -987,12 +1011,20 @@ export function applyAssKaraoke(
  * 没有词时间或关键词就在句首时直接以主色出现；没有关键词时整条字幕保持静态白色。
  * 缩放只作用于关键词字形，相邻文字会随之让位再回位，属正常的逐帧重排。
  */
-export function applyAssStamp(layoutText: string, cue: CueLike, patterns: string[], accentHex?: string): string {
+export function applyAssStamp(
+  layoutText: string,
+  cue: CueLike,
+  patterns: string[],
+  accentHex?: string,
+  animationStyleValue?: string,
+): string {
   if (patterns.length === 0) return layoutText;
   const ranges = findHighlightRanges(layoutText, patterns);
   if (ranges.length === 0) return layoutText;
   const colour = hexToAssColour(accentHex ?? "") ?? "&H3C5AFF&";
-  const fromScale = Math.round(SUBTITLE_STAMP_FROM_SCALE * 100);
+  const profile = motionProfile(animationStyleValue);
+  const fromScale = Math.round(soften(SUBTITLE_STAMP_FROM_SCALE * 100, 100, profile));
+  const durationMs = scaleDuration(SUBTITLE_STAMP_MS, profile);
   /*
    * 只盖关键词本字：findHighlightRanges 会把命中末尾之后的标点/空白一并包进来（静态高亮想连标点一起变色）。
    * stamp 若缩放/隐藏整个区间，标点会先消失、跟着放大再回弹，明显不是印章。这里把每个命中区间
@@ -1040,7 +1072,7 @@ export function applyAssStamp(layoutText: string, cue: CueLike, patterns: string
       // 只藏主色填充（\1a），描边与阴影始终可见；位移动画也只动 1a / fscx / fscy，落定后逐项复位
       out +=
         `{\\1c${colour}\\1a&HFF&\\fscx${fromScale}\\fscy${fromScale}` +
-        `\\t(${relMs},${relMs + SUBTITLE_STAMP_MS},\\1a&H00&\\fscx100\\fscy100)}` +
+        `\\t(${relMs},${relMs + durationMs},\\1a&H00&\\fscx100\\fscy100)}` +
         text +
         `{\\1c&HFFFFFF&\\1a&H00&\\fscx100\\fscy100}`;
     }
@@ -1144,6 +1176,7 @@ export function buildAss(
   o: AssOptions,
   highlightAccent?: string,
   motion: SubtitleMotion = "off",
+  animationStyleValue: string = "standard",
 ): string {
   const header = [
     "[Script Info]",
@@ -1169,15 +1202,15 @@ export function buildAss(
     let decorated = laid;
     if (cue.style === "Subtitle") {
       if (motion === "pop") {
-        decorated = applyAssPop(laid, cue, patterns, highlightAccent);
+        decorated = applyAssPop(laid, cue, patterns, highlightAccent, animationStyleValue);
       } else if (motion === "focus") {
-        decorated = applyAssFocus(laid, cue, patterns, highlightAccent);
+        decorated = applyAssFocus(laid, cue, patterns, highlightAccent, animationStyleValue);
       } else if (motion === "rise") {
-        decorated = applyAssRise(laid, cue, patterns, highlightAccent, o);
+        decorated = applyAssRise(laid, cue, patterns, highlightAccent, o, animationStyleValue);
       } else if (motion === "karaoke") {
         decorated = applyAssKaraoke(laid, cue, highlightAccent);
       } else if (motion === "stamp") {
-        decorated = applyAssStamp(laid, cue, patterns, highlightAccent);
+        decorated = applyAssStamp(laid, cue, patterns, highlightAccent, animationStyleValue);
       } else if (highlightAccent && patterns.length > 0) {
         decorated = applyAssHighlight(laid, patterns, highlightAccent, cue);
       }

@@ -122,6 +122,12 @@ export const settings = {
   "subtitle.motion.rise": "rise（遮罩上升）",
   "subtitle.motion.karaoke": "karaoke（卡拉 OK 填色）",
   "subtitle.motion.stamp": "stamp（关键词盖章）",
+  "subtitle.animationStyle": "动效强度",
+  "subtitle.animationStyle.desc":
+    "只管入场 / 切场本身的快慢与幅度（字幕入场、卡片与题字入场、数据卡柱子和图表的起势、段落切场、片头片尾入场）；与语音对齐的动效（卡拉 OK 扫描、关键词变色、逐字划线、上屏触发时刻）不随之改变",
+  "subtitle.animationStyle.calm": "calm（从容：更慢、更轻、回弹更少）",
+  "subtitle.animationStyle.standard": "standard（标准：默认）",
+  "subtitle.animationStyle.lively": "lively（活泼：更快、更大幅度）",
   "subtitle.seed": "外观种子",
   "subtitle.seed.desc": "留空按标题自动派生。不同选题自动不同观感，同一条重跑结果一致",
   "subtitle.titleDuration": "片头 / 标题时长",

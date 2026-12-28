@@ -7,6 +7,8 @@
  * 让「最高的一项」不必只靠颜色也能一眼看到。全程不回弹，落定后静止可读。
  */
 
+import { motionProfile, scaleStagger } from "./motion-profile";
+
 /** 大数字滚动（startFrame+4 ~ startFrame+28 帧）与落定缩放收完之后，柱子才动 */
 export const STAT_BAR_FIRST_DELAY_SEC = 1.25;
 export const STAT_BAR_STAGGER_SEC = 0.2;
@@ -126,6 +128,7 @@ export function fitStatBarSchedules(
   fps: number,
   startFrame = 0,
   totalFrames?: number,
+  animationStyle?: string,
 ): StatBarSchedule[] {
   const n = Math.max(0, Math.floor(count));
   if (n === 0) return [];
@@ -136,9 +139,14 @@ export function fitStatBarSchedules(
 
   const total = Math.max(1, Math.round(totalFrames));
   const lastFrame = total - 1;
+  const profile = motionProfile(animationStyle);
   const firstWanted = Math.round(STAT_BAR_FIRST_DELAY_SEC * safeFps);
-  const fillWanted = Math.max(2, Math.round(STAT_BAR_FILL_SEC * safeFps));
-  const staggerWanted = Math.max(1, Math.round(STAT_BAR_STAGGER_SEC * safeFps));
+  // 档位只缩放「每根柱子自身」的填充时长与错峰（入场动效）；第一根柱子的触发时刻（等大数字落定 1.25s）
+  // 与旁白对齐，不缩放。standard 下数值与旧版完全一致。
+  const baseFill = Math.max(2, Math.round(STAT_BAR_FILL_SEC * safeFps));
+  const baseStagger = Math.max(1, Math.round(STAT_BAR_STAGGER_SEC * safeFps));
+  const fillWanted = profile.style === "standard" ? baseFill : Math.max(2, Math.round(baseFill * profile.time));
+  const staggerWanted = profile.style === "standard" ? baseStagger : Math.max(1, scaleStagger(baseStagger, profile));
   const leadWanted = Math.max(1, Math.round(STAT_BAR_LABEL_LEAD_SEC * safeFps));
   const appearWanted = barAppearFrames(safeFps);
   // 最早开始：大数字滚动（start+4..start+28）与落定缩放（start+4..start+30）收完，绝不抢跑

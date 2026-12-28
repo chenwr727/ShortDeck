@@ -42,6 +42,8 @@ export type TitleLinesProps = {
   accentText?: string;
   accentColor?: string;
   options?: BlurFocusOptions;
+  /** 动效强度档：calm / standard / lively；缺省 standard */
+  animationStyle?: string;
   /** 是否给强调文案画一条手绘感的强调线（主色，落笔后保持静止） */
   marker?: boolean;
   /**
@@ -213,6 +215,7 @@ export const TitleLines: React.FC<TitleLinesProps> = ({
   accentText,
   accentColor = "#ff5a3c",
   options,
+  animationStyle,
   marker = false,
   annotation = "underline",
   annotationSeed = 1,
@@ -246,7 +249,7 @@ export const TitleLines: React.FC<TitleLinesProps> = ({
     for (const glyph of glyphs) count = Math.max(count, glyph.slot + 1);
     return count;
   }, 0);
-  const schedule = titleSchedule(wordCount, fps, { ...options, startFrame, durationInFrames });
+  const schedule = titleSchedule(wordCount, fps, { ...options, startFrame, durationInFrames, animationStyle });
   const rise = options?.rise ?? 22;
   const blur = options?.blur ?? 10;
   // 强调线起笔比最后一个词清晰落定略早，看起来像被念到 / 写完时才划上；
@@ -258,10 +261,17 @@ export const TitleLines: React.FC<TitleLinesProps> = ({
       : startFrame > 0
         ? Math.max(startFrame, lastEnd - Math.round(fps * 0.18))
         : undefined;
-  const underlineTiming = annotationTiming("underline", lastEnd, fps, durationInFrames, underlineOverride);
+  const underlineTiming = annotationTiming(
+    "underline",
+    lastEnd,
+    fps,
+    durationInFrames,
+    underlineOverride,
+    animationStyle,
+  );
   const markerProgress = sketchProgress(frame, underlineTiming.start, underlineTiming.duration);
   const annotationTimingFor = (which: AnnotationKind) =>
-    annotationTiming(which, lastEnd, fps, durationInFrames, markerStartFrame);
+    annotationTiming(which, lastEnd, fps, durationInFrames, markerStartFrame, animationStyle);
   const fontSize = typeof lineStyle?.fontSize === "number" ? lineStyle.fontSize : 96;
 
   return (
@@ -300,7 +310,8 @@ export const TitleLines: React.FC<TitleLinesProps> = ({
                 delay: startFrame,
                 duration: 10,
               };
-              const style = blurFocusStyle(frame, slot, rise, blur);
+              // 传入基础 rise / blur，由 blurFocusStyle 按档位缩放幅度（standard 下原样使用）
+              const style = blurFocusStyle(frame, slot, rise, blur, animationStyle);
               const key = `l${lineIndex}-g${glyphIndex}`;
               if (renderWord) return renderWord(glyph, style, key);
               return (
@@ -358,11 +369,23 @@ export const TitleWords: React.FC<{
   options?: BlurFocusOptions;
   accentText?: string;
   accentColor?: string;
-}> = ({ text, frame, fps, durationInFrames, startFrame = 0, options, accentText, accentColor = "#ff5a3c" }) => {
+  /** 动效强度档：calm / standard / lively；缺省 standard */
+  animationStyle?: string;
+}> = ({
+  text,
+  frame,
+  fps,
+  durationInFrames,
+  startFrame = 0,
+  options,
+  accentText,
+  accentColor = "#ff5a3c",
+  animationStyle,
+}) => {
   const lines = text ? [text] : [];
   const glyphs = buildTitleLines(lines, accentText ?? "")[0] ?? [];
   const wordCount = glyphs.reduce((max, glyph) => Math.max(max, glyph.slot + 1), 0);
-  const schedule = titleSchedule(wordCount, fps, { ...options, startFrame, durationInFrames });
+  const schedule = titleSchedule(wordCount, fps, { ...options, startFrame, durationInFrames, animationStyle });
   return (
     <span style={{ display: "inline" }}>
       {glyphs.map((glyph, index) => {
@@ -370,7 +393,7 @@ export const TitleWords: React.FC<{
           delay: startFrame,
           duration: 10,
         };
-        const style = blurFocusStyle(frame, slot, options?.rise ?? 22, options?.blur ?? 10);
+        const style = blurFocusStyle(frame, slot, options?.rise ?? 22, options?.blur ?? 10, animationStyle);
         return (
           <span key={`w-${index}`} style={{ ...style, ...(glyph.accent ? { color: accentColor } : null) }}>
             {glyph.text}

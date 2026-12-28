@@ -51,6 +51,8 @@ interface ClipOptions {
   theme?: string;
   /** StatementCard：强调词的手绘标注 underline（缺省）/ circle / strike */
   annotation?: string;
+  /** 动效强度档：calm / standard / lively；缺省按 standard（与旧版一致） */
+  animationStyle?: string;
   /** 逐条上屏的要点，at 是相对本段起点的秒数 */
   beats?: { text: string; at: number }[];
   /** CompareCard：左右栏各自的出现时刻（秒），缺省走固定错位 */
@@ -285,6 +287,7 @@ export function clipProps(options: ClipOptions, durationInFrames: number): Recor
   if (options.variant !== undefined) props.variant = options.variant;
   if (options.theme) props.theme = options.theme;
   if (options.annotation) props.annotation = options.annotation;
+  if (options.animationStyle) props.animationStyle = options.animationStyle;
   if (options.avatar !== undefined) props.avatar = options.avatar;
   if (options.beats && options.beats.length > 0) props.beats = options.beats;
   if (options.compareAt) props.compareAt = options.compareAt;
@@ -367,6 +370,8 @@ export interface CardOptions {
   fps: number;
   durationSec: number;
   output: string;
+  /** 动效强度档：calm / standard / lively；缺省按 standard */
+  animationStyle?: string;
   signal?: AbortSignal;
 }
 
@@ -438,6 +443,8 @@ export interface ParagraphSceneRenderOptions {
   accent?: string;
   /** 背景构图变体：aurora / grid / rings / beam */
   backdropVariant?: string;
+  /** 动效强度档：calm / standard / lively；缺省按 standard */
+  animationStyle?: string;
   width: number;
   height: number;
   fps: number;
@@ -465,6 +472,7 @@ export async function renderParagraphScene(options: ParagraphSceneRenderOptions)
       scenes: options.scenes,
       accent: options.accent ?? "#ff5a3c",
       backdropVariant: options.backdropVariant ?? "aurora",
+      animationStyle: options.animationStyle ?? "standard",
       width: options.width,
       height: options.height,
       fps: options.fps,
@@ -552,6 +560,8 @@ export interface SpecCardOptions extends CardOptions {
   theme?: string;
   /** StatementCard：强调词的手绘标注 underline（缺省）/ circle / strike */
   annotation?: string;
+  /** 动效强度档：calm / standard / lively；缺省按 standard */
+  animationStyle?: string;
   /** 逐条上屏的要点与对比栏时间，已在合成阶段按分句时间解析好 */
   beats?: { text: string; at: number }[];
   compareAt?: { left: number; right: number };
@@ -592,6 +602,7 @@ export function specClipOptions(options: SpecCardOptions): ClipOptions {
     variant: options.variant,
     theme: options.theme,
     annotation: options.annotation,
+    animationStyle: options.animationStyle,
     avatar: options.avatar,
     beats: options.beats,
     compareAt: options.compareAt,
@@ -652,6 +663,8 @@ export interface SubtitleLayerOptions extends SubtitleLayerStyle {
   accent?: string;
   /** 字幕动效：off / pop / focus / rise / karaoke / stamp */
   motion?: string;
+  /** 动效强度档：calm / standard / lively；缺省按 standard */
+  animationStyle?: string;
   width: number;
   height: number;
   fps: number;
@@ -679,6 +692,7 @@ export async function renderSubtitleLayer(options: SubtitleLayerOptions): Promis
       cues: options.cues,
       accent: options.accent,
       motion: options.motion ?? "off",
+      animationStyle: options.animationStyle ?? "standard",
       width: options.width,
       height: options.height,
       fps: options.fps,

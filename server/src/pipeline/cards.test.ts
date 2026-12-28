@@ -390,3 +390,35 @@ test("手绘标注：卡片指纹把 circle / strike 算进去，缺省与 under
   const plain = normalizeCard(base, DEFAULTS, 1080, 1920, 24);
   assert.equal("annotation" in plain, false);
 });
+
+test("动效档位：非 standard 档位进卡片指纹，缺省 / standard 指纹与旧版一致；normalizeCard 写入全局档位", () => {
+  const base: CardSpec = {
+    id: "card-1",
+    kind: "info",
+    compositionId: "StatementCard",
+    title: "真正的危机不是失业",
+    subtitle: "是能力停止增值",
+    label: "观点",
+    accent: "#ff5a3c",
+    durationSec: 4,
+  };
+  const fp = (spec: CardSpec) => cardFingerprint(spec, 1080, 1920, 24);
+  // standard（缺省）与旧版完全一致；calm / lively 换观感，指纹必须不同
+  assert.equal(fp(base), fp({ ...base, animationStyle: "standard" }));
+  assert.notEqual(fp(base), fp({ ...base, animationStyle: "calm" }));
+  assert.notEqual(fp(base), fp({ ...base, animationStyle: "lively" }));
+  assert.notEqual(fp({ ...base, animationStyle: "calm" }), fp({ ...base, animationStyle: "lively" }));
+
+  // 缺省全局 standard：normalizeCard 写入 standard，指纹仍与旧版一致
+  const standard = normalizeCard(base, DEFAULTS, 1080, 1920, 24);
+  assert.equal(standard.animationStyle, "standard");
+  assert.equal(standard.fingerprint, fp(base));
+  // 全局切到 lively：normalizeCard 写入 lively，指纹随之变化，旧缓存不复用
+  const lively = normalizeCard(base, { ...DEFAULTS, ANIMATION_STYLE: "lively" }, 1080, 1920, 24);
+  assert.equal(lively.animationStyle, "lively");
+  assert.equal(lively.fingerprint, fp({ ...base, animationStyle: "lively" }));
+  assert.notEqual(lively.fingerprint, standard.fingerprint);
+  // 非法值回落 standard
+  const bogus = normalizeCard(base, { ...DEFAULTS, ANIMATION_STYLE: "warp" }, 1080, 1920, 24);
+  assert.equal(bogus.animationStyle, "standard");
+});

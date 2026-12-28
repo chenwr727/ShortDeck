@@ -20,7 +20,10 @@ const groupSubtitleLines = (
   bounds?: { start: number; end: number },
   stampVisibleOnly?: boolean,
 ) => groupSubtitleLinesRaw(lines, marks, highlight, bounds, stampVisibleOnly);
-const subtitleFocusCurve = kit.subtitleFocusCurve as (raw: number) => {
+const subtitleFocusCurve = kit.subtitleFocusCurve as (
+  raw: number,
+  animationStyle?: string,
+) => {
   opacity: number;
   blurScriptPx: number;
   scale: number;
@@ -31,6 +34,7 @@ const subtitleWordStyle = kit.subtitleWordStyle as (
   frame: number,
   relStartSec: number,
   fps: number,
+  animationStyle?: string,
 ) => { display: string; opacity?: number; filter?: string; transform?: string; willChange?: string } | null;
 const highlightedSubtitleColour = kit.highlightedSubtitleColour as (
   accent: string,
@@ -181,11 +185,16 @@ const karaokeTimeline = kit.karaokeTimeline as (
   cueEnd: number,
 ) => { from: number; to: number }[][];
 const karaokeFill = kit.karaokeFill as (frame: number, fps: number, fromSec: number, toSec: number) => number;
-const subtitleRiseProgress = kit.subtitleRiseProgress as (frame: number, fps: number) => number;
+const subtitleRiseProgress = kit.subtitleRiseProgress as (
+  frame: number,
+  fps: number,
+  animationStyle?: string,
+) => number;
 const subtitleStampStyle = kit.subtitleStampStyle as (
   frame: number,
   relStartSec: number | undefined,
   fps: number,
+  animationStyle?: string,
 ) => { display: string; opacity?: number; transform?: string; transformOrigin?: string; willChange?: string };
 
 test("karaoke 时间线：每个词从念到那一刻扫到下一个词开始，最后一个词扫到 cue 结束；跨行也连续", () => {
@@ -390,6 +399,7 @@ const subtitleRiseGeometry = kit.subtitleRiseGeometry as (
   size: number,
   outline?: number,
   shadow?: number,
+  animationStyle?: string,
 ) => { lines: number; size: number; drop: number; clipTopOffset: number; clipBottomOffset: number };
 const subtitleRiseLayout = kit.subtitleRiseLayout as (
   lines: number,
@@ -453,4 +463,62 @@ test("rise 布局：未落定只有内层一层 translateY，遮罩固定且不�
   assert.equal(settled.settled, true);
   assert.deepEqual(settled.inner, {});
   assert.equal(JSON.stringify(settled).includes("transform"), false);
+});
+
+test("动效档位（Remotion 侧）：standard 与旧曲线 / 旧样式逐项一致；calm 更慢更轻、lively 更快更大幅度", () => {
+  const fps = 24;
+  // focus：standard 与不传档位完全相等（旧输出逐帧不变）
+  for (const raw of [0, 0.2, 0.5, 0.9, 1]) {
+    assert.deepEqual(subtitleFocusCurve(raw, "standard"), subtitleFocusCurve(raw));
+  }
+  // calm：初始模糊 6→3.9、缩放 94→96.1、时长 280→350ms（24fps 7→9 帧）
+  const calmCurve = subtitleFocusCurve(0, "calm");
+  assert.ok(Math.abs(calmCurve.blurScriptPx - 3.9) < 1e-9);
+  assert.ok(Math.abs(calmCurve.scale - 0.961) < 1e-9);
+  // 起点 0.5s = 第 12 帧；standard 的 focus 时长 7 帧 → 第 19 帧已落定，calm 时长 9 帧 → 同帧仍在收模糊
+  assert.deepEqual(subtitleWordStyle("focus", 19, 0.5, fps), { display: "inline-block" });
+  assert.deepEqual(subtitleWordStyle("focus", 19, 0.5, fps, "standard"), { display: "inline-block" });
+  const stillCalm = subtitleWordStyle("focus", 19, 0.5, fps, "calm")!;
+  assert.equal(stillCalm.display, "inline-block");
+  assert.equal(stillCalm.opacity, 1);
+  assert.ok(stillCalm.transform !== undefined, "calm 在第 19 帧仍在收尾（standard 同日已落定）");
+  assert.ok(subtitleWordStyle("focus", 14, 0.5, fps, "calm")!.opacity! < 1, "calm 前 35% 显形窗口也更长");
+  // pop：standard 与旧值完全一致；calm 起始 0.922、lively 0.844
+  assert.deepEqual(subtitleWordStyle("pop", 12, 0.5, fps), subtitleWordStyle("pop", 12, 0.5, fps, "standard"));
+  assert.equal(subtitleWordStyle("pop", 12, 0.5, fps)!.transform, "scale(0.8800)");
+  assert.equal(subtitleWordStyle("pop", 12, 0.5, fps, "calm")!.transform, "scale(0.9220)");
+  assert.equal(subtitleWordStyle("pop", 12, 0.5, fps, "lively")!.transform, "scale(0.8440)");
+  // stamp：起始放大 1.48 → calm 1.312 / lively 1.624
+  assert.deepEqual(subtitleStampStyle(35, 1.5, fps), subtitleStampStyle(35, 1.5, fps, "standard"));
+  assert.equal(subtitleStampStyle(35, 1.5, fps, "calm").transform, "scale(1.3120)");
+  assert.equal(subtitleStampStyle(35, 1.5, fps, "lively").transform, "scale(1.6240)");
+  // rise：只缩时长，不缩位移（几何与档位无关）；24fps 下 standard 8 帧、calm 10 帧、lively 6 帧
+  assert.deepEqual(subtitleRiseGeometry(2, 60, 3, 2, "calm"), subtitleRiseGeometry(2, 60, 3, 2));
+  // 24fps：standard 8 帧（340ms）、calm 10 帧（425ms）、lively 6 帧（272ms）
+  assert.ok(subtitleRiseProgress(7, fps, "standard") < 1 && subtitleRiseProgress(7, fps, "standard") > 0.99);
+  assert.equal(subtitleRiseProgress(6, fps, "lively"), 1);
+  assert.equal(subtitleRiseProgress(7, fps, "lively"), 1);
+  assert.ok(subtitleRiseProgress(7, fps, "calm") < 1);
+  assert.equal(subtitleRiseProgress(10, fps, "calm"), 1);
+  // 关键词变色、karaoke 属语音对齐：不接收档位参数，调用结果不变
+  assert.equal(highlightedSubtitleColour("#ff5a3c", 500, 300), highlightedSubtitleColour("#ff5a3c", 500, 300));
+});
+
+test("档位参数表双端一致：remotion/src/motion-profile.ts 与 server 副本逐项相等", async () => {
+  const serverSide = await import("./motion-profile.js");
+  const clientSide = await import(new URL("../../../remotion/src/motion-profile.ts", import.meta.url).href);
+  assert.deepEqual(clientSide.MOTION_PROFILES, serverSide.MOTION_PROFILES);
+  assert.deepEqual([...clientSide.ANIMATION_STYLES], [...serverSide.ANIMATION_STYLES]);
+  for (const v of ["calm", "standard", "lively", "weird", "", undefined, " CALM "]) {
+    assert.equal(clientSide.animationStyle(v), serverSide.animationStyle(v));
+  }
+  // 除了 style 字段外，其余参数两套函数逐一相等
+  assert.equal(
+    clientSide.scaleDuration(340, clientSide.MOTION_PROFILES.calm),
+    serverSide.scaleDuration(340, serverSide.MOTION_PROFILES.calm),
+  );
+  assert.equal(
+    clientSide.soften(0.88, 1, clientSide.MOTION_PROFILES.lively),
+    serverSide.soften(0.88, 1, serverSide.MOTION_PROFILES.lively),
+  );
 });

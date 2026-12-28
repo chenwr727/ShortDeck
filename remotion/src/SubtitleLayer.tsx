@@ -37,6 +37,8 @@ export type SubtitleLayerProps = {
   accent?: string;
   /** 字幕动效：off / pop（逐词弹入）/ focus（逐词虚焦聚焦）/ rise（遮罩上升）/ karaoke（卡拉 OK 填色）/ stamp（关键词盖章）；与 ASS 路径同名同义 */
   motion?: string;
+  /** 动效强度档：calm / standard / lively；缺省 standard（与旧版逐帧一致） */
+  animationStyle?: string;
   width: number;
   height: number;
   fps: number;
@@ -215,7 +217,7 @@ const Cue: React.FC<{ cue: SubtitleLayerCue; props: SubtitleLayerProps }> = ({ c
              * 遮罩本身固定不动（之前外层和内层各 translate 一次，位移翻倍、遮罩也跟着走，等于没裁）。
              * 几何与 ASS 的 \move/\clip 同式（subtitleRiseGeometry，单位脚本 px），这里乘 0.75 换成 CSS px。
              */
-            const progress = subtitleRiseProgress(frame, fps);
+            const progress = subtitleRiseProgress(frame, fps, p.animationStyle);
             const geo = subtitleRiseGeometry(
               cue.lines.length,
               p.subtitleSize,
@@ -240,7 +242,7 @@ const Cue: React.FC<{ cue: SubtitleLayerCue; props: SubtitleLayerProps }> = ({ c
               {groups.map((group, j) => {
                 // 没有词时间时整行共用一个起点（相对 cue 起点 0s），与 ASS 的整句入场一致
                 const relStartSec = group.start !== undefined ? group.start - cue.start : 0;
-                const wordStyle = subtitleWordStyle(motion, frame, relStartSec, fps);
+                const wordStyle = subtitleWordStyle(motion, frame, relStartSec, fps, p.animationStyle);
                 return (
                   <span key={j} style={wordStyle ?? undefined}>
                     {group.tones.map((tone, k) => {
@@ -263,7 +265,13 @@ const Cue: React.FC<{ cue: SubtitleLayerCue; props: SubtitleLayerProps }> = ({ c
                         // stamp：关键词盖章——念到前不可见，念到后从放大压回原尺寸显形为主色（同一关键词短语共用起点）
                         const hlRelSec = stampOnsets[i]?.[j]?.[k];
                         return (
-                          <span key={k} style={{ ...subtitleStampStyle(frame, hlRelSec, fps), color: highlightAccent }}>
+                          <span
+                            key={k}
+                            style={{
+                              ...subtitleStampStyle(frame, hlRelSec, fps, p.animationStyle),
+                              color: highlightAccent,
+                            }}
+                          >
                             {tone.text}
                           </span>
                         );

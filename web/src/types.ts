@@ -267,6 +267,8 @@ export interface CardSpec {
   theme?: string;
   /** StatementCard：强调词的手绘标注 underline 缺省 / circle 圈注 / strike 删除线 */
   annotation?: string;
+  /** 动效强度档：calm / standard / lively（由全局 ANIMATION_STYLE 写入） */
+  animationStyle?: string;
   label: string;
   handle?: string;
   accent: string;

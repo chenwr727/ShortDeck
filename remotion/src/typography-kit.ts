@@ -1,3 +1,5 @@
+import { motionProfile, scaleDuration, scaleStagger } from "./motion-profile";
+
 /*
  * 题字动效的纯函数：切词、错峰时间表、单词实时样式，以及把整段文字切成带入场槽位的小块。
  * 不依赖 remotion / react，服务端单测可以直接 import 验证节奏与文本完整性；
@@ -184,7 +186,7 @@ export const TITLE_MIN_ENTRY_FRAMES = 6;
 export function titleSchedule(
   wordCount: number,
   fps: number,
-  options: BlurFocusOptions & { startFrame?: number; durationInFrames: number },
+  options: BlurFocusOptions & { startFrame?: number; durationInFrames: number; animationStyle?: string },
 ): TitleWordSchedule[] {
   const count = Math.max(0, Math.floor(wordCount));
   if (count === 0) return [];
@@ -195,8 +197,14 @@ export function titleSchedule(
   const windowFrames = Math.min(totalFrames, Math.max(ratioWindow, start + TITLE_MIN_ENTRY_FRAMES));
   const available = Math.max(1, windowFrames - start);
   const safeFps = Math.max(1, fps);
-  const staggerWanted = Math.max(0, Math.round(options.staggerFrames ?? Math.max(1, Math.round(safeFps * 0.0625))));
-  const durationWanted = Math.max(1, Math.round(options.durationFrames ?? Math.max(6, Math.round(safeFps * 0.6))));
+  const profile = motionProfile(options.animationStyle);
+  const baseStagger = options.staggerFrames ?? Math.max(1, Math.round(safeFps * 0.0625));
+  const baseDuration = options.durationFrames ?? Math.max(6, Math.round(safeFps * 0.6));
+  // 标准档沿用旧数值；其它档按 stagger / time 缩放错峰与单字入场时长
+  const staggerWanted =
+    profile.style === "standard" ? Math.max(0, Math.round(baseStagger)) : scaleStagger(baseStagger, profile);
+  const durationWanted =
+    profile.style === "standard" ? Math.max(1, Math.round(baseDuration)) : scaleDuration(baseDuration, profile, 1);
 
   let duration = Math.max(1, Math.min(durationWanted, available));
   let stagger = count > 1 ? staggerWanted : 0;
@@ -250,18 +258,26 @@ export function blurFocusStyle(
   schedule: TitleWordSchedule,
   rise: number,
   blur: number,
+  animationStyle?: string,
 ): WordMotionStyle {
   const duration = Math.max(1, schedule.duration);
   const progress = easeOutCubic((frame - schedule.delay) / duration);
   const settled = progress >= 1;
   const opacity = clamp01(progress / 0.34);
-  const radius = (1 - progress) * Math.max(0, blur);
-  const scale = 0.985 + 0.015 * progress;
+  const profile = motionProfile(animationStyle);
+  // 幅度按档位缩放：calm 初始模糊 / 上浮更小，lively 更大；standard 下与旧值逐位一致
+  const fromBlur = profile.amplitude === 1 ? Math.max(0, blur) : Math.max(0, blur) * profile.amplitude;
+  const fromRise = profile.amplitude === 1 ? rise : rise * profile.amplitude;
+  const scale =
+    profile.amplitude === 1 ? 0.985 + 0.015 * progress : 1 - (1 - 0.985) * profile.amplitude * (1 - progress);
+  const radius = (1 - progress) * fromBlur;
   return {
     display: "inline-block",
     opacity,
     filter: !settled && radius > 0.05 ? `blur(${radius.toFixed(2)}px)` : undefined,
-    transform: settled ? undefined : `translateY(${(-rise * (1 - progress)).toFixed(2)}px) scale(${scale.toFixed(4)})`,
+    transform: settled
+      ? undefined
+      : `translateY(${(-fromRise * (1 - progress)).toFixed(2)}px) scale(${scale.toFixed(4)})`,
     willChange: settled ? undefined : "opacity, filter, transform",
   };
 }

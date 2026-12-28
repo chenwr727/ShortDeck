@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  animationStyle,
   autoSubtitleFontSize,
   bool,
   cardTheme,
@@ -12,6 +13,7 @@ import {
   subtitleMotion,
   TITLE_SIZE_RATIO,
   type AppConfig,
+  type AnimationStyle,
 } from "../config.js";
 import { ensureDir } from "../paths.js";
 import { seedFrom, shuffledIndex } from "./variation.js";
@@ -535,13 +537,22 @@ async function renderFallbackCard(
   accent: string,
   /** 全局 CARD_THEME：只有 paper 走浅色纸感；dark / mixed（以及缺省）都走深色 */
   theme?: string,
+  /** 全局 ANIMATION_STYLE；缺省 standard */
+  style: AnimationStyle = "standard",
 ): Promise<string> {
   const quoteText = pickQuoteText(plan);
   // v2 换用 StageBackdrop 背景；v3 观点卡题字改为逐词模糊聚焦 + 上浮；
   // v4 引文类卡支持浅色纸感主题（paper 用单独的文件名，不和旧的深色片段串缓存）。
   // 文件名与实际渲染 props 用同一份解析结果：mixed 只是全局「混排」模式，兜底观点卡仍是深色。
+  // 动效档位也进文件名：非 standard 的档位单独存一份，改回 standard 还能命中旧片段；
+  // 且文件名必须带档位，否则切档后会直接命中旧档位的 mp4（renderQuote 根本不会被调用）。
   const quoteTheme = quoteThemeOf(theme);
-  const quoteFile = path.join(clipsDir, `${plan.index}.${quoteTheme === "paper" ? "quote-v4-paper" : "quote-v3"}.mp4`);
+  const anim = style;
+  const suffix = anim === "standard" ? "" : `-${anim}`;
+  const quoteFile = path.join(
+    clipsDir,
+    `${plan.index}.${quoteTheme === "paper" ? "quote-v4-paper" : "quote-v3"}${suffix}.mp4`,
+  );
 
   if (fs.existsSync(quoteFile) && fs.statSync(quoteFile).size > 0) return quoteFile;
 
@@ -549,6 +560,7 @@ async function renderFallbackCard(
     quote: quoteText,
     accent,
     theme: quoteTheme,
+    animationStyle: anim,
     width: ctx.options.width,
     height: ctx.options.height,
     fps,
@@ -1192,6 +1204,9 @@ export function composeFingerprint(
       subtitleFontSize: options.subtitleFontSize ?? numberOrZero(cfg.SUBTITLE_FONT_SIZE, 0),
       subtitleRender: (cfg.SUBTITLE_RENDER ?? "").trim().toLowerCase(),
       subtitleMotion: subtitleMotion(cfg),
+      // 动效强度档：改档后整片重合成（片段 / 卡片 / 段落场景各自另有档位进指纹）；
+      // standard 不写字段，保证旧成片指纹与缓存完全不变
+      ...(animationStyle(cfg) !== "standard" ? { animationStyle: animationStyle(cfg) } : {}),
       titleDuration: numberOrZero(cfg.TITLE_DURATION, 0),
       motion: Math.min(MAX_MOTION_LEVEL, numberOrZero(cfg.CAMERA_MOTION, 0)),
       grade: Math.min(MAX_MOTION_LEVEL, numberOrZero(cfg.COLOR_GRADE, 0)),
@@ -1214,6 +1229,7 @@ export function composeFingerprint(
       // 8：Remotion 字幕层也按同一套词时间做逐词动效（pop 改为逐词）与关键词到点变色；新增 focus 预设
       // 9：新增 rise（遮罩上升）/ karaoke（卡拉 OK 填色）/ stamp（关键词盖章）三种字幕动效
       // 10：rise 改为单层位移 + 固定遮罩；focus 改为先显形后收模糊（CSS 初始模糊按 0.75 折算）；过期词锚点直接落定；stamp 不再缩放标点；karaoke 无词时间按行分摊
+      // ANIMATION_STYLE 的档位不在这里升版：standard 输出逐帧不变，非 standard 由上面的 animationStyle 字段区分
       subtitleLayout: 10,
       // 片头/片尾卡与正片之间走黑场（和章节卡一致），避免文字叠在下一段画面上
       introXfade: CARD_XFADE,
@@ -1611,7 +1627,7 @@ export async function runComposeStage(
         scenePlan,
         highlightAccent,
         // 旧草稿里没写死 theme 的场景，渲染时按当前全局 CARD_THEME 解析
-        { seed, defaultTheme: cardTheme(cfg) },
+        { seed, defaultTheme: cardTheme(cfg), animationStyle: animationStyle(cfg) },
       );
       if (built) {
         materialPaths.push(built.file);
@@ -1626,7 +1642,9 @@ export async function runComposeStage(
     // 没有整段卡片/场景时才挑素材：有素材就正常渲染，没素材就出设计卡兜底
     if (materialPaths.length === 0) {
       if (materialItem.fallback || !materialItem.videoPath || !fs.existsSync(materialItem.videoPath)) {
-        materialPaths.push(await renderFallbackCard(ctx, plan, clipsDir, fps, highlightAccent, cardTheme(cfg)));
+        materialPaths.push(
+          await renderFallbackCard(ctx, plan, clipsDir, fps, highlightAccent, cardTheme(cfg), animationStyle(cfg)),
+        );
       } else {
         materialPaths.push(
           materialItem.videoPath,
@@ -1746,6 +1764,7 @@ export async function runComposeStage(
   const style = assOptions(ctx.options.width, ctx.options.height, fontSize);
   const wantRemotion = (cfg.SUBTITLE_RENDER ?? "").trim().toLowerCase() === "remotion";
   const motion = subtitleMotion(cfg);
+  const animStyle = animationStyle(cfg);
 
   const buildSubs = async (starts: number[]): Promise<SubsLayer | null> => {
     const merged: SubtitleCue[] = [];
@@ -1795,13 +1814,14 @@ export async function runComposeStage(
         signal: ctx.signal,
         accent: highlightAccent,
         motion,
+        animationStyle: animStyle,
         ...style,
       });
       if (ok) return { file: layerFile, kind: "webm" };
       ctx.log(logText("remotionSubtitleUnavailable", { reason: lastRenderErrorMessage() }), "warn");
     }
 
-    fs.writeFileSync(subsFile, buildAss(cues, style, highlightAccent, motion), "utf-8");
+    fs.writeFileSync(subsFile, buildAss(cues, style, highlightAccent, motion, animStyle), "utf-8");
     return { file: "subs/all.ass", kind: "ass" };
   };
 

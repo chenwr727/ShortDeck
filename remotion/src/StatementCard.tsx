@@ -5,6 +5,7 @@ import { wrapTitle } from "./text";
 import { paperPalette, type CardTheme } from "./theme-kit";
 import { TitleLines } from "./typography";
 import { buildTitleLines } from "./typography-kit";
+import { motionProfile } from "./motion-profile";
 
 export type StatementCardProps = {
   /** 大字陈述 / 金句，一行到三行 */
@@ -27,6 +28,8 @@ export type StatementCardProps = {
   annotationSeed?: number;
   /** 不画自带背景，交给 ParagraphScene 统一铺 StageBackdrop */
   bare?: boolean;
+  /** 动效强度档：calm / standard / lively；缺省 standard */
+  animationStyle?: string;
   width: number;
   height: number;
   fps: number;
@@ -49,6 +52,7 @@ export const StatementCard: React.FC<StatementCardProps> = ({
   annotation = "underline",
   annotationSeed = 1,
   bare = false,
+  animationStyle,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
@@ -77,9 +81,18 @@ export const StatementCard: React.FC<StatementCardProps> = ({
   const accentHit =
     Boolean(emphasis) && buildTitleLines(lines, emphasis).some((glyphs) => glyphs.some((glyph) => glyph.accent));
   const accentText = accentHit ? emphasis : undefined;
-  const labelIn = springIn(frame, fps, 0, "linear");
-  const ruleIn = springIn(frame, fps, 4 + lines.length * 4, "linear");
-  const subtitleIn = springIn(frame, fps, Math.round(fps * 0.8), "linear");
+  // 档位：错峰缩放（4 帧 / 行的行错峰与固定延迟）；standard 下 delay 与旧值逐帧一致
+  const profile = motionProfile(animationStyle);
+  const stagger = profile.style === "standard" ? 4 : Math.round(4 * profile.stagger);
+  const labelIn = springIn(frame, fps, 0, "linear", animationStyle);
+  const ruleIn = springIn(
+    frame,
+    fps,
+    profile.style === "standard" ? 4 + lines.length * 4 : stagger + lines.length * stagger,
+    "linear",
+    animationStyle,
+  );
+  const subtitleIn = springIn(frame, fps, Math.round(fps * 0.8), "linear", animationStyle);
 
   return (
     <AbsoluteFill
@@ -143,6 +156,7 @@ export const StatementCard: React.FC<StatementCardProps> = ({
               annotationSeed={annotationSeed}
               annotationColor={annotationInk}
               options={{ rise: Math.round(titleSize * 0.2), blur: Math.max(8, Math.round(titleSize * 0.075)) }}
+              animationStyle={animationStyle}
               lineStyle={{
                 color: palette ? palette.ink : "#ffffff",
                 fontSize: titleSize,

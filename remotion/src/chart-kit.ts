@@ -6,6 +6,8 @@
  * 但按我们的竖屏 1080×1920 数据卡版式与「落定后静止」原则重写，不引第三方依赖。
  */
 
+import { motionProfile } from "./motion-profile";
+
 export type ChartKind = "line" | "pie";
 
 export const CHART_KINDS: readonly ChartKind[] = ["line", "pie"];
@@ -261,14 +263,24 @@ export type ChartSchedule = {
  * 压缩时先把 axis / tail 收到最小比例，再按落定约束缩短 reveal；仍然放不下才退到场景尾帧、
  * 允许 reveal 低于 0.3s；极短到连末点回弹都装不下时，至少保证末点不晚于最后一帧、landFrame 钉在尾帧。
  */
-export function fitChartSchedule(fps: number, startFrame: number, totalFrames?: number): ChartSchedule {
+export function fitChartSchedule(
+  fps: number,
+  startFrame: number,
+  totalFrames?: number,
+  animationStyle?: string,
+): ChartSchedule {
   const safeFps = Math.max(1, Number.isFinite(fps) && fps > 0 ? fps : 24);
   const start = Math.round(Math.max(0, startFrame));
+  const profile = motionProfile(animationStyle);
   const axisWanted = Math.max(2, Math.round(CHART_AXIS_SEC * safeFps));
-  const revealWanted = Math.max(4, Math.round(CHART_REVEAL_SEC * safeFps));
+  const baseReveal = Math.max(4, Math.round(CHART_REVEAL_SEC * safeFps));
+  // 档位只缩放「揭示」自身的时长；坐标轴淡入与触发时刻不变，standard 下与旧值逐位一致
+  const revealWanted = profile.style === "standard" ? baseReveal : Math.max(4, Math.round(baseReveal * profile.time));
   const tailWanted = Math.max(2, Math.round(0.34 * safeFps));
   // 末点回弹时长：同时覆盖最新值徽标（0.34s）与饼图末条图例滑入（0.26s）
-  const settleTail = Math.max(1, Math.round(CHART_POINT_POP_SEC * safeFps));
+  const baseTail = Math.max(1, Math.round(CHART_POINT_POP_SEC * safeFps));
+  // 末点回弹也是入场动效，随档位缩放；落定约束用它，保证不越过场景尾
+  const settleTail = profile.style === "standard" ? baseTail : Math.max(1, Math.round(baseTail * profile.time));
   const finish = (s: ChartSchedule): ChartSchedule => {
     const lastPoint = s.revealStart + Math.round(s.revealFrames * POINT_LAST_FRACTION);
     return { ...s, landFrame: Math.max(s.landFrame, lastPoint + settleTail) };
@@ -383,11 +395,11 @@ export function chartPointFrame(index: number, fps: number, schedule: ChartSched
 }
 
 /** 数据点弹出进度 0..1（带 1.3 的小回弹，官方用的是 0.34,1.56,0.64,1 的弹簧曲线） */
-export function chartPointPop(frame: number, appearFrame: number, fps: number): number {
-  const t = Math.min(
-    1,
-    Math.max(0, (frame - appearFrame) / Math.max(1, Math.round(CHART_POINT_POP_SEC * Math.max(1, fps)))),
-  );
+export function chartPointPop(frame: number, appearFrame: number, fps: number, animationStyle?: string): number {
+  const profile = motionProfile(animationStyle);
+  const base = Math.max(1, Math.round(CHART_POINT_POP_SEC * Math.max(1, fps)));
+  const duration = profile.style === "standard" ? base : Math.max(1, Math.round(base * profile.time));
+  const t = Math.min(1, Math.max(0, (frame - appearFrame) / duration));
   // 三次缓出 + 轻微过冲（峰值约 1.12），到 t = 1 恰好收在 1
   return t >= 1 ? 1 : 1 - Math.pow(1 - t, 3) + 0.12 * Math.sin(Math.PI * t);
 }

@@ -7,6 +7,7 @@ import {
   applyAssPop,
   applyAssRise,
   applyAssStamp,
+  assFocusEntry,
   buildAss,
   buildCueMarks,
   charsPerLine,
@@ -866,4 +867,116 @@ test("字幕动效 stamp：关键词念到时从放大 + 透明压回原尺寸�
   assert.equal(applyAssStamp("今天买了苹果", cue, [], "#ff5a3c"), "今天买了苹果");
   // 不在句中的关键词不命中
   assert.equal(applyAssStamp("今天买了香蕉", cue, ["苹果"], "#ff5a3c"), "今天买了香蕉");
+});
+
+test("字幕动效档位：calm 更慢更轻，lively 更快更大幅度；standard 与缺省输出逐字符一致", () => {
+  const options = {
+    width: 1080,
+    height: 1920,
+    fontName: "Microsoft YaHei",
+    subtitleSize: 60,
+    titleSize: 84,
+    subtitleMarginV: 220,
+    titleMarginV: 160,
+    marginL: 108,
+    marginR: 108,
+    subtitleOutline: 3,
+    titleOutline: 3,
+    subtitleShadow: 2,
+    titleShadow: 2,
+    shadowColour: "&H66000000&",
+    maxChars: 12,
+  };
+  const cue = {
+    text: "就这一句",
+    start: 2,
+    end: 4,
+    style: "Subtitle" as const,
+    marks: [
+      { at: 0, time: 2 },
+      { at: 2, time: 2.3 },
+    ],
+  };
+  const plainPop = buildAss([cue], options, undefined, "pop");
+  assert.equal(buildAss([cue], options, undefined, "pop", "standard"), plainPop);
+  const calmPop = applyAssPop("就这一句", cue, [], undefined, "calm");
+  const livelyPop = applyAssPop("就这一句", cue, [], undefined, "lively");
+  // calm 起始缩放更接近 1（92）、时长 200ms；lively 更小（84）、时长 128ms
+  assert.ok(calmPop.includes("\\fscx92\\fscy92\\t(0,200,"), calmPop);
+  assert.ok(livelyPop.includes("\\fscx84\\fscy84\\t(0,128,"), livelyPop);
+  assert.ok(plainPop.includes("\\fscx88\\fscy88\\t(0,160,"), plainPop);
+
+  // focus：calm 模糊更小、时长更长；lively 模糊更大、时长更短；standard 逐字不变
+  const plainFocus = assFocusEntry(300);
+  assert.equal(assFocusEntry(300, "standard"), plainFocus);
+  assert.ok(plainFocus.includes("\\blur6\\fscx94\\fscy94"), plainFocus);
+  const calmFocus = assFocusEntry(300, "calm");
+  assert.ok(calmFocus.includes("\\blur3.9\\fscx96.1\\fscy96.1"), calmFocus);
+  assert.ok(calmFocus.includes("\\t(300,422,\\alpha&H00&)"), calmFocus);
+  assert.ok(calmFocus.includes("\\t(563,650,\\blur0\\fscx100\\fscy100)"), calmFocus);
+  const livelyFocus = assFocusEntry(300, "lively");
+  assert.ok(livelyFocus.includes("\\blur7.8\\fscx92.2\\fscy92.2"), livelyFocus);
+  assert.ok(livelyFocus.includes("\\t(300,378,\\alpha&H00&)"), livelyFocus);
+  assert.ok(livelyFocus.includes("\\t(468,524,\\blur0\\fscx100\\fscy100)"), livelyFocus);
+  assert.equal(applyAssFocus("就这一句", cue, [], undefined, "standard"), applyAssFocus("就这一句", cue, []));
+
+  // rise：只缩时长，不缩位移（首帧仍在遮罩外）；move 末帧时间 340 / 425 / 272
+  const rise = (style?: string) => applyAssRise("就这一句", cue, [], undefined, options, style);
+  assert.equal(rise(), rise("standard"));
+  assert.ok(rise("calm").includes(",0,425)\\clip("), rise("calm"));
+  assert.ok(rise("lively").includes(",0,272)\\clip("), rise("lively"));
+  const startY = /\\move\(540,(\d+),540,/.exec(rise("standard"))![1];
+  assert.ok(rise("calm").includes(`\\move(540,${startY},540,`), "位移量不能被档位改掉");
+
+  // stamp：起始放大与时长随档位；standard 不变
+  const keyword = {
+    text: "机器人卖了817台",
+    start: 1,
+    end: 3,
+    style: "Subtitle" as const,
+    marks: [
+      { at: 0, time: 1 },
+      { at: 5, time: 1.5 },
+    ],
+  };
+  const stamp = (style?: string) => applyAssStamp("机器人卖了817台", keyword, ["817台"], "#ff5a3c", style);
+  assert.equal(stamp(), stamp("standard"));
+  assert.ok(stamp("calm").includes("\\fscx131\\fscy131\\t(500,725,"), stamp("calm"));
+  assert.ok(stamp("lively").includes("\\fscx162\\fscy162\\t(500,644,"), stamp("lively"));
+
+  // 与语音对齐的动效不随档位变化：karaoke 扫描 \kf 与关键词变色 \t 完全一致
+  const karaokeCue = {
+    text: "今天买了苹果",
+    start: 1,
+    end: 3,
+    style: "Subtitle" as const,
+    marks: [
+      { at: 0, time: 1 },
+      { at: 2, time: 1.4 },
+    ],
+  };
+  const plainKaraoke = buildAss([karaokeCue], options, "#ff5a3c", "karaoke");
+  assert.equal(buildAss([karaokeCue], options, "#ff5a3c", "karaoke", "standard"), plainKaraoke);
+  assert.equal(buildAss([karaokeCue], options, "#ff5a3c", "karaoke", "calm"), plainKaraoke);
+  assert.equal(
+    buildAss([karaokeCue], options, "#ff5a3c", "karaoke", "lively"),
+    plainKaraoke,
+    "卡拉 OK 扫描与旁白对齐，不应随档位变化",
+  );
+  const hl = buildAss(
+    [{ text: "机器人卖了817台", start: 1, end: 3, style: "Subtitle", highlight: ["817台"], marks: keyword.marks }],
+    options,
+    "#ff5a3c",
+    "off",
+  );
+  assert.equal(
+    hl,
+    buildAss(
+      [{ text: "机器人卖了817台", start: 1, end: 3, style: "Subtitle", highlight: ["817台"], marks: keyword.marks }],
+      options,
+      "#ff5a3c",
+      "off",
+      "lively",
+    ),
+  );
 });

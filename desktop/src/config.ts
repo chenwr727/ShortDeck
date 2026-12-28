@@ -43,6 +43,7 @@ export const DEFAULTS: AppConfig = {
   SUBTITLE_FONT_SIZE: "0",
   SUBTITLE_RENDER: "ass",
   SUBTITLE_MOTION: "off",
+  ANIMATION_STYLE: "standard",
   BGM_ENABLED: "1",
   BGM_VOLUME: "0.1",
   AUDIO_FADE_IN: "0.8",

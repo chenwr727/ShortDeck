@@ -9,6 +9,8 @@
  * 但保持封面可静态截取、不回弹、不遮挡主标题。
  */
 
+import { motionProfile } from "./motion-profile";
+
 export type HookKind = "number" | "clause";
 
 export type HookRange = {
@@ -349,11 +351,14 @@ export type HookBeat = {
  * 钩子第二拍的时间表：整拍在前 55% 内收完，剩下的时间留给观众看清；
  * 第 0 帧永远是 progress = 0（封面与旧版一致），到点后保持 1（不晃、不回弹）。
  */
-export function hookBeat(fps: number, durationInFrames: number): HookBeat {
+export function hookBeat(fps: number, durationInFrames: number, animationStyle?: string): HookBeat {
   const safeFps = Math.max(1, fps);
   const total = Math.max(1, Math.round(durationInFrames));
   const startFrame = Math.max(2, Math.round(total * 0.2));
-  const wanted = Math.max(4, Math.round(safeFps * 0.5));
+  const baseWanted = Math.max(4, Math.round(safeFps * 0.5));
+  const profile = motionProfile(animationStyle);
+  // 起拍时刻（前 20%）不变；只缩放这一拍自身的持续时长，仍收在前 55% 内
+  const wanted = profile.style === "standard" ? baseWanted : Math.max(4, Math.round(baseWanted * profile.time));
   const room = Math.max(2, Math.round(total * 0.55) - startFrame);
   const durationFrames = Math.min(wanted, room);
   return { startFrame, durationFrames: Math.max(2, durationFrames) };

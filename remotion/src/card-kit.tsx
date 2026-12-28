@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { AbsoluteFill, Easing, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, Easing, interpolate, measureSpring, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { PaperBackdrop } from "./paper-backdrop";
+import { motionProfile, scaleDuration, scaleOffset, soften } from "./motion-profile";
 import { wrapPhrase } from "./text";
 import type { CardTheme } from "./theme-kit";
 
@@ -15,30 +16,72 @@ export const snapPx = (v: number): number => Math.round(v);
 export type SpringStyle = "spring" | "float" | "linear";
 
 /** 带延迟的入场进度：spring 回弹明显，float 更软，linear 不回弹 */
-export function springIn(frame: number, fps: number, delay = 0, style: SpringStyle = "spring"): number {
+export function springIn(
+  frame: number,
+  fps: number,
+  delay = 0,
+  style: SpringStyle = "spring",
+  animationStyle?: string,
+): number {
   const config =
     style === "linear"
       ? { damping: 200, stiffness: 100, mass: 1 }
       : style === "float"
         ? { damping: 15, stiffness: 60, mass: 1.2 }
         : { damping: 8, stiffness: 100, mass: 0.9 };
-  return settle(spring({ frame: frame - delay, fps, config }));
+  const profile = motionProfile(animationStyle);
+  // 标准档保持与旧版完全相同的调用与参数，逐帧一致
+  if (profile.style === "standard") return settle(spring({ frame: frame - delay, fps, config }));
+  // 档位：阻尼按 damping 倍率缩放（calm 回弹更小、lively 回弹更明显），
+  // 再把自然时长按 time 倍率拉伸 / 压缩（Remotion 的 durationInFrames 会把自然弹簧等比映射进该时长）
+  const tuned = { ...config, damping: config.damping * profile.damping };
+  const natural = measureSpring({ fps, config: tuned });
+  const durationInFrames = Math.max(2, Math.round(natural * profile.time));
+  return settle(spring({ frame: frame - delay, fps, config: tuned, durationInFrames }));
 }
 
 /** 元素沿 Y 轴上浮入场，位移取整；不标注返回类型，避免两处 csstype 冲突 */
-export function riseIn(progress: number, distance = 40) {
+export function riseIn(progress: number, distance = 40, animationStyle?: string) {
+  // 幅度按档位缩放：calm 位移更小、lively 更大；standard 下 distance 原样不变
+  const from = scaleOffset(distance, motionProfile(animationStyle));
   return {
     opacity: progress,
-    transform: `translateY(${snapPx((1 - progress) * distance)}px)`,
+    transform: `translateY(${snapPx((1 - progress) * from)}px)`,
   };
 }
 
 /** 从稍小尺寸弹出；不标注返回类型，理由同 riseIn */
-export function popIn(progress: number, from = 0.7) {
+export function popIn(progress: number, from = 0.7, animationStyle?: string) {
+  const profile = motionProfile(animationStyle);
+  const start = profile.amplitude === 1 ? from : soften(from, 1, profile);
   return {
     opacity: progress,
-    transform: `scale(${(from + progress * (1 - from)).toFixed(4)})`,
+    transform: `scale(${(profile.amplitude === 1 ? from + progress * (1 - from) : start + progress * (1 - start)).toFixed(4)})`,
   };
+}
+
+/**
+ * 片头 / 片尾那类「重阻尼淡入」：damping 200 几乎不回弹，durationInFrames 决定时长。
+ * 档位缩放时长与阻尼；标准档与旧写法的 spring 调用完全一致。
+ */
+export function fadeSpring(
+  frame: number,
+  fps: number,
+  delay: number,
+  durationInFrames: number,
+  animationStyle?: string,
+  stiffness?: number,
+): number {
+  const profile = motionProfile(animationStyle);
+  const config = stiffness === undefined ? { damping: 200 } : { damping: 200, stiffness };
+  if (profile.style === "standard") return spring({ frame: frame - delay, fps, config, durationInFrames });
+  const tuned = { ...config, damping: 200 * profile.damping };
+  return spring({
+    frame: frame - delay,
+    fps,
+    config: tuned,
+    durationInFrames: Math.max(1, Math.round(durationInFrames * profile.time)),
+  });
 }
 
 /**
@@ -332,6 +375,8 @@ export type OverlayPlateProps = {
   height: number;
   /** 板子下沿外侧的角标，与板子同组，跟着板子走 */
   label?: string;
+  /** 动效强度档：calm / standard / lively；缺省 standard */
+  animationStyle?: string;
   children: React.ReactNode;
 };
 
@@ -342,11 +387,14 @@ export const OverlayPlate: React.FC<OverlayPlateProps> = ({
   width,
   height,
   label,
+  animationStyle,
   children,
 }) => {
   const pad = Math.round(width * 0.075);
   const exitPlate = exit?.plate ?? 1;
   const exitMask = exit?.mask ?? 1;
+  // 板子上滑的位移按幅度档缩放（向上偏移量，终值 0）；standard 下仍是 56px
+  const plateLift = scaleOffset(56, motionProfile(animationStyle));
   // 字幕带以上的可用区域，板子在这块里垂直居中
   const bandBottom = Math.round(height * PLATE_BOTTOM_RATIO);
   const available = height - bandBottom - Math.round(width * 0.03);
@@ -423,7 +471,7 @@ export const OverlayPlate: React.FC<OverlayPlateProps> = ({
               border: `${Math.max(1, Math.round(width * 0.0022))}px solid ${accent}55`,
               boxShadow: `0 ${Math.round(width * 0.02)}px ${Math.round(width * 0.06)}px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.06)`,
               opacity: progress * exitPlate,
-              transform: `translateY(${snapPx((1 - progress) * 56)}px)`,
+              transform: `translateY(${snapPx((1 - progress) * plateLift)}px)`,
               willChange: "transform, opacity",
             }}
           >
@@ -470,15 +518,21 @@ export function beatReveal(
   fps: number,
   at: number,
   style: SpringStyle = "spring",
+  animationStyle?: string,
 ): { open: number; text: number } {
   const delay = Math.max(0, Math.round(at * fps));
-  const openFrames = Math.max(1, Math.round(BEAT_OPEN_SEC * fps));
+  // 触发时刻（at）与旁白对齐，不缩放；只缩放「撑开行高」自身的时长
+  const profile = motionProfile(animationStyle);
+  const openFrames =
+    profile.style === "standard"
+      ? Math.max(1, Math.round(BEAT_OPEN_SEC * fps))
+      : scaleDuration(Math.round(BEAT_OPEN_SEC * fps), profile);
   const open = interpolate(frame, [delay, delay + openFrames], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
     easing: Easing.out(Easing.cubic),
   });
-  const text = springIn(frame, fps, delay + openFrames - 1, style);
+  const text = springIn(frame, fps, delay + openFrames - 1, style, animationStyle);
   return { open, text };
 }
 
@@ -504,6 +558,8 @@ export type BeatListProps = {
    * 这里把整条时间轴往后平移。负帧下 spring / interpolate 都取 0，不会提前露字。
    */
   delaySec?: number;
+  /** 动效强度档：calm / standard / lively；缺省 standard */
+  animationStyle?: string;
 };
 
 /**
@@ -513,9 +569,19 @@ export type BeatListProps = {
  * 要点却要十几秒后才念到时，卡片中间就空出一大块。现在未出现的行
  * 高度收成 0，到点再随 spring 展开、浮入；板子跟着内容长，不留空窗。
  */
-export const BeatList: React.FC<BeatListProps> = ({ beats, accent, width, size, room, gapTop, delaySec = 0 }) => {
+export const BeatList: React.FC<BeatListProps> = ({
+  beats,
+  accent,
+  width,
+  size,
+  room,
+  gapTop,
+  delaySec = 0,
+  animationStyle,
+}) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
+  const textLift = scaleOffset(18, motionProfile(animationStyle));
   const shift = Math.max(0, Math.round(delaySec * fps));
   const dot = Math.max(6, Math.round(size * 0.32));
   const gap = Math.round(size * 0.5);
@@ -528,7 +594,7 @@ export const BeatList: React.FC<BeatListProps> = ({ beats, accent, width, size, 
   return (
     <div style={{ marginTop: gapTop ?? Math.round(width * 0.028) }}>
       {beats.map((beat, i) => {
-        const { open, text } = beatReveal(frame - shift, fps, beat.at);
+        const { open, text } = beatReveal(frame - shift, fps, beat.at, "spring", animationStyle);
         const lines = wrapPhrase(beat.text, perLine);
         // +1px 防亚像素行高把最后一行下沿裁掉
         const rowHeight = Math.ceil(lines.length * size * lineHeight) + 1;
@@ -549,7 +615,7 @@ export const BeatList: React.FC<BeatListProps> = ({ beats, accent, width, size, 
                 alignItems: "flex-start",
                 gap,
                 opacity: text,
-                transform: `translateY(${snapPx((1 - text) * 18)}px)`,
+                transform: `translateY(${snapPx((1 - text) * textLift)}px)`,
               }}
             >
               {/* 半行高 − 半个点高：让点心落在第一行的字心上 */}

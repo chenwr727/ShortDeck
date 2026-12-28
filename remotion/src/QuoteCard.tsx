@@ -1,5 +1,6 @@
-import { AbsoluteFill, spring, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
 import { StageBackdrop } from "./card-kit";
+import { fadeSpring } from "./card-kit";
 import { wrapTitle } from "./text";
 import { paperPalette, type CardTheme } from "./theme-kit";
 import { TitleLines } from "./typography";
@@ -14,6 +15,8 @@ export type QuoteCardProps = {
   height: number;
   fps: number;
   durationInFrames: number;
+  /** 动效强度档：calm / standard / lively；缺省 standard */
+  animationStyle?: string;
 };
 
 const FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif';
@@ -22,7 +25,13 @@ const FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-
  * 没有合适实拍素材时的兜底画面：一句核心观点 + 排版，不用错配的空镜。
  * 题字按词错峰「模糊聚焦 + 上浮」入场，取代原先整行一起淡入。
  */
-export const QuoteCard: React.FC<QuoteCardProps> = ({ quote, label = "观点", accent = "#ff5a3c", theme = "dark" }) => {
+export const QuoteCard: React.FC<QuoteCardProps> = ({
+  quote,
+  label = "观点",
+  accent = "#ff5a3c",
+  theme = "dark",
+  animationStyle,
+}) => {
   const frame = useCurrentFrame();
   const { fps, width, durationInFrames } = useVideoConfig();
   const paper = theme === "paper";
@@ -37,9 +46,9 @@ export const QuoteCard: React.FC<QuoteCardProps> = ({ quote, label = "观点", a
   const lineHeight = 1.42;
   const quoteHeight = lines.length * quoteSize * lineHeight;
 
-  const markIn = spring({ frame: frame - 2, fps, config: { damping: 200 }, durationInFrames: 20 });
-  const labelIn = spring({ frame: frame - 8, fps, config: { damping: 200 }, durationInFrames: 16 });
-  const lineGrow = spring({ frame: frame - 8 - lines.length * 4, fps, config: { damping: 200 }, durationInFrames: 18 });
+  const markIn = fadeSpring(frame, fps, 2, 20, animationStyle);
+  const labelIn = fadeSpring(frame, fps, 8, 16, animationStyle);
+  const lineGrow = fadeSpring(frame, fps, 8 + lines.length * 4, 18, animationStyle);
 
   return (
     <AbsoluteFill style={{ backgroundColor: paper ? paperPalette(accent).base : "#080b12", fontFamily: FONT }}>
@@ -76,6 +85,7 @@ export const QuoteCard: React.FC<QuoteCardProps> = ({ quote, label = "观点", a
               durationInFrames={durationInFrames}
               startFrame={Math.round(fps * 0.08)}
               options={{ rise: Math.round(quoteSize * 0.22), blur: Math.max(8, Math.round(quoteSize * 0.08)) }}
+              animationStyle={animationStyle}
               lineStyle={{
                 color: palette ? palette.ink : "#f5f7ff",
                 fontSize: quoteSize,

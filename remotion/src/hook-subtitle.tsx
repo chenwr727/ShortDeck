@@ -22,6 +22,8 @@ export type HookSubtitleProps = {
   baseAlpha?: number;
   /** 为 false 时保持纯静态副标题（第 0 帧到结尾都不变） */
   enabled?: boolean;
+  /** 动效强度档：calm / standard / lively；缺省 standard */
+  animationStyle?: string;
 };
 
 export const HookSubtitle: React.FC<HookSubtitleProps> = ({
@@ -33,11 +35,12 @@ export const HookSubtitle: React.FC<HookSubtitleProps> = ({
   fontSize,
   baseAlpha = 0.86,
   enabled = true,
+  animationStyle,
 }) => {
   const parts = splitHook(text);
   if (!enabled || !parts.hasHook) return <>{text}</>;
 
-  const beat = hookBeat(fps, durationInFrames);
+  const beat = hookBeat(fps, durationInFrames, animationStyle);
   const progress = hookProgress(frame, beat);
   const thickness = Math.max(2, Math.round(fontSize * 0.09));
   const offset = Math.round(fontSize * 0.16);

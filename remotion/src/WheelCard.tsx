@@ -1,14 +1,15 @@
 import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
 import { StageBackdrop, riseIn, snapPx, springIn } from "./card-kit";
+import { motionProfile } from "./motion-profile";
 import { wrapTitle } from "./text";
 import {
-  WHEEL_DURATION_RATIO,
   WHEEL_MAX_ITEMS,
   wheelFontSize,
   wheelHighlight,
   wheelItemColor,
   wheelItemOpacity,
   wheelItemPose,
+  wheelDuration,
   wheelLandFrame,
   wheelRotation,
   wheelSpringProgress,
@@ -25,6 +26,8 @@ export type WheelCardProps = {
   accent?: string;
   /** 不画自带背景，交给 ParagraphScene 统一铺 StageBackdrop */
   bare?: boolean;
+  /** 动效强度档：calm / standard / lively；缺省 standard */
+  animationStyle?: string;
   width: number;
   height: number;
   fps: number;
@@ -47,6 +50,7 @@ export const WheelCard: React.FC<WheelCardProps> = ({
   label = "",
   accent = "#ff5a3c",
   bare = false,
+  animationStyle,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
@@ -62,18 +66,24 @@ export const WheelCard: React.FC<WheelCardProps> = ({
   const radius = Math.round(fontSize * 1.55);
   const wheelHeight = Math.round(fontSize * 3.05);
 
-  const duration = Math.max(1, Math.round(durationInFrames * WHEEL_DURATION_RATIO));
+  // 档位缩放弹簧持续时长（触发时刻仍是第 0 帧，落定帧由 wheelDuration 重新算）
+  const duration = wheelDuration(durationInFrames, animationStyle);
   const progress = wheelSpringProgress(frame, fps, duration);
   const rotation = wheelRotation(frame, fps, duration);
   const highlight = wheelHighlight(progress);
-  const landFrame = wheelLandFrame(durationInFrames);
+  const landFrame = wheelLandFrame(durationInFrames, animationStyle);
 
-  const labelIn = springIn(frame, fps, 0, "linear");
-  const titleIn = springIn(frame, fps, 2, "linear");
-  const wheelIn = springIn(frame, fps, 0, "float");
-  const noteIn = springIn(frame, fps, landFrame + Math.round(fps * 0.06), "linear");
+  const labelIn = springIn(frame, fps, 0, "linear", animationStyle);
+  const titleIn = springIn(frame, fps, 2, "linear", animationStyle);
+  const wheelIn = springIn(frame, fps, 0, "float", animationStyle);
+  const noteIn = springIn(frame, fps, landFrame + Math.round(fps * 0.06), "linear", animationStyle);
   // 落定后选中项后下方长出一条主色短线，像被「盖章选中」
-  const ruleIn = Math.max(0, Math.min(1, (frame - landFrame) / Math.max(1, Math.round(fps * 0.28))));
+  // 落定后短横线的生长时长随档位缩放（只用 time，不动落定时刻）
+  const ruleFrames =
+    motionProfile(animationStyle).style === "standard"
+      ? Math.max(1, Math.round(fps * 0.28))
+      : Math.max(1, Math.round(fps * 0.28 * motionProfile(animationStyle).time));
+  const ruleIn = Math.max(0, Math.min(1, (frame - landFrame) / ruleFrames));
 
   return (
     <AbsoluteFill
@@ -101,7 +111,7 @@ export const WheelCard: React.FC<WheelCardProps> = ({
               alignItems: "center",
               gap: Math.round(width * 0.018),
               marginBottom: Math.round(width * 0.05),
-              ...riseIn(labelIn, 10),
+              ...riseIn(labelIn, 10, animationStyle),
             }}
           >
             <div
@@ -134,7 +144,7 @@ export const WheelCard: React.FC<WheelCardProps> = ({
               lineHeight: 1.32,
               letterSpacing: "-0.01em",
               textShadow: `0 ${Math.round(width * 0.006)}px ${Math.round(width * 0.03)}px rgba(0,0,0,0.45)`,
-              ...riseIn(titleIn, 16),
+              ...riseIn(titleIn, 16, animationStyle),
             }}
           >
             {titleLines.map((line, i) => (
@@ -227,7 +237,7 @@ export const WheelCard: React.FC<WheelCardProps> = ({
               lineHeight: 1.45,
               fontWeight: 500,
               whiteSpace: "nowrap",
-              ...riseIn(noteIn, 14),
+              ...riseIn(noteIn, 14, animationStyle),
             }}
           >
             {note}

@@ -317,6 +317,11 @@ export interface CardSpec {
    * 只有标题里的强调词真的命中时才画；其它模板忽略。
    */
   annotation?: string;
+  /**
+   * 动效强度档：calm / standard / lively。由全局 ANIMATION_STYLE 解析后写入 spec，
+   * 参与卡片指纹——改档位后旧卡片视频、静帧与信息层都不会被复用。
+   */
+  animationStyle?: string;
   /** 角标文案，如 PART 02 */
   label: string;
   /** 片尾账号，留空不显示 */

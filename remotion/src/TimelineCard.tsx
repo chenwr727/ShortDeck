@@ -34,6 +34,8 @@ export type TimelineCardProps = {
   startSec?: number;
   /** 不画自带背景，交给 ParagraphScene 统一铺 StageBackdrop */
   bare?: boolean;
+  /** 动效强度档：calm / standard / lively；缺省 standard */
+  animationStyle?: string;
   width: number;
   height: number;
   fps: number;
@@ -55,6 +57,7 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
   exitSec,
   startSec = 0,
   bare = false,
+  animationStyle,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
@@ -94,8 +97,8 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
    * 时间线卡不必延后：节点从第 10 帧起就逐个点亮，板子一开始就有内容，
    * 不存在「空板挂着等旁白」的问题。
    */
-  const titleIn = springIn(frame, fps, startAt);
-  const plateIn = springIn(frame, fps, startAt, "float");
+  const titleIn = springIn(frame, fps, startAt, "spring", animationStyle);
+  const plateIn = springIn(frame, fps, startAt, "float", animationStyle);
   // 离场：文字 / 板子先淡，压暗罩后揭；没有 exitSec 时恒为 1
   const fade = exitFades(frame, fps, exitSec);
 
@@ -129,7 +132,7 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
             fontSize: Math.round(width * (overlay ? 0.044 : 0.05)),
             fontWeight: 700,
             marginBottom: Math.round(width * (overlay ? 0.045 : 0.075)),
-            ...riseIn(titleIn, 16),
+            ...riseIn(titleIn, 16, animationStyle),
           }}
         >
           {title}
@@ -152,7 +155,7 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
 
         {list.map((item, i) => {
           const start = startFrames[i] ?? 10 + i * step;
-          const appear = springIn(frame, fps, start);
+          const appear = springIn(frame, fps, start, "spring", animationStyle);
           const active = appear > 0.02;
           // 圆点额外做一次「点亮」放大，强化事件发生的瞬间
           const dotScale = 0.7 + appear * 0.3;
@@ -242,7 +245,15 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
               }}
             />
           ) : null}
-          <OverlayPlate accent={accent} progress={plateIn} exit={fade} width={width} height={height} label={label}>
+          <OverlayPlate
+            accent={accent}
+            progress={plateIn}
+            exit={fade}
+            width={width}
+            height={height}
+            label={label}
+            animationStyle={animationStyle}
+          >
             {body}
           </OverlayPlate>
         </>

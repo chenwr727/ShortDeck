@@ -11,6 +11,7 @@ import {
   springIn,
   type Beat,
 } from "./card-kit";
+import { motionProfile, scaleOffset } from "./motion-profile";
 import { wrapPhrase, wrapTitle } from "./text";
 
 /** 人物/实体名条卡：谁 + 什么身份 + 一句核心判断 */
@@ -44,6 +45,8 @@ export type PersonCardProps = {
   startSec?: number;
   /** 不画自带背景，交给 ParagraphScene 统一铺 StageBackdrop */
   bare?: boolean;
+  /** 动效强度档：calm / standard / lively；缺省 standard */
+  animationStyle?: string;
   width: number;
   height: number;
   fps: number;
@@ -53,12 +56,13 @@ export type PersonCardProps = {
 const FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif';
 
 /** 头像方块：主色描边 + avatar 里的一个字，无字时画抽象人形 */
-const Avatar: React.FC<{ avatar?: string; accent: string; side: number; progress: number }> = ({
-  avatar,
-  accent,
-  side,
-  progress,
-}) => (
+const Avatar: React.FC<{
+  avatar?: string;
+  accent: string;
+  side: number;
+  progress: number;
+  animationStyle?: string;
+}> = ({ avatar, accent, side, progress, animationStyle }) => (
   <div
     style={{
       width: side,
@@ -70,7 +74,7 @@ const Avatar: React.FC<{ avatar?: string; accent: string; side: number; progress
       alignItems: "center",
       justifyContent: "center",
       flexShrink: 0,
-      ...popIn(progress, 0.72),
+      ...popIn(progress, 0.72, animationStyle),
     }}
   >
     {avatar ? (
@@ -116,6 +120,7 @@ export const PersonCard: React.FC<PersonCardProps> = ({
   exitSec,
   startSec = 0,
   bare = false,
+  animationStyle,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -163,19 +168,22 @@ export const PersonCard: React.FC<PersonCardProps> = ({
    * 入场全部延后 startAt；beats 的 at 相对 startSec，BeatList 整体平移。
    */
   const startAt = overlay && startSec > 0 ? Math.round(startSec * fps) : 0;
-  const avatarIn = springIn(frame, fps, startAt);
-  const nameIn = springIn(frame, fps, startAt + 6);
-  const roleIn = springIn(frame, fps, startAt + 10);
-  const ruleGrow = springIn(frame, fps, startAt + 13, "linear");
+  // 档位：相对 startAt 的固定错开（6 / 10 / 13 帧）按 stagger 缩放；startAt 是上屏触发时刻，不缩放
+  const profile = motionProfile(animationStyle);
+  const stagger = (frames: number) => (profile.style === "standard" ? frames : Math.round(frames * profile.stagger));
+  const avatarIn = springIn(frame, fps, startAt, "spring", animationStyle);
+  const nameIn = springIn(frame, fps, startAt + stagger(6), "spring", animationStyle);
+  const roleIn = springIn(frame, fps, startAt + stagger(10), "spring", animationStyle);
+  const ruleGrow = springIn(frame, fps, startAt + stagger(13), "linear", animationStyle);
   // 整块信息层的入场：float 更软，不抢素材的戏
-  const plateIn = springIn(frame, fps, startAt, "float");
+  const plateIn = springIn(frame, fps, startAt, "float", animationStyle);
   // 离场：文字 / 板子先淡，压暗罩后揭；没有 exitSec 时恒为 1
   const fade = exitFades(frame, fps, exitSec);
 
   const body = (
     <>
       <div style={{ display: "flex", alignItems: "center", gap: rowGap }}>
-        <Avatar avatar={avatar} accent={accent} side={avatarSide} progress={avatarIn} />
+        <Avatar avatar={avatar} accent={accent} side={avatarSide} progress={avatarIn} animationStyle={animationStyle} />
         {/* 姓名与身份同块：不设 minWidth:0，避免长身份把 flex 压窄导致姓名错位 */}
         <div style={{ display: "flex", flexDirection: "column", flex: 1 }}>
           <div
@@ -186,7 +194,7 @@ export const PersonCard: React.FC<PersonCardProps> = ({
               lineHeight: 1.1,
               letterSpacing: "0.01em",
               whiteSpace: "nowrap",
-              ...riseIn(nameIn, 26),
+              ...riseIn(nameIn, 26, animationStyle),
             }}
           >
             {name}
@@ -200,7 +208,7 @@ export const PersonCard: React.FC<PersonCardProps> = ({
                 fontWeight: 500,
                 letterSpacing: "0.04em",
                 lineHeight: 1.35,
-                ...riseIn(roleIn, 18),
+                ...riseIn(roleIn, 18, animationStyle),
               }}
             >
               {roleLines.map((line, i) => (
@@ -223,11 +231,18 @@ export const PersonCard: React.FC<PersonCardProps> = ({
 
       {/* 有要点就逐条上屏，没有才退回「一句判断」的静态版式 */}
       {beats && beats.length > 0 ? (
-        <BeatList beats={beats} accent={accent} width={width} size={lineSize} delaySec={startAt / fps} />
+        <BeatList
+          beats={beats}
+          accent={accent}
+          width={width}
+          size={lineSize}
+          delaySec={startAt / fps}
+          animationStyle={animationStyle}
+        />
       ) : lineLines.length > 0 ? (
         <div style={{ marginTop: Math.round(width * 0.03) }}>
           {lineLines.map((text, i) => {
-            const enter = springIn(frame, fps, startAt + 16 + i * 3);
+            const enter = springIn(frame, fps, startAt + stagger(16) + i * stagger(3), "spring", animationStyle);
             return (
               <div
                 key={`${text}-${i}`}
@@ -237,7 +252,7 @@ export const PersonCard: React.FC<PersonCardProps> = ({
                   fontWeight: 400,
                   lineHeight: 1.42,
                   whiteSpace: "nowrap",
-                  ...riseIn(enter, 18),
+                  ...riseIn(enter, 18, animationStyle),
                 }}
               >
                 {text}
@@ -282,14 +297,21 @@ export const PersonCard: React.FC<PersonCardProps> = ({
                   border: `${Math.max(1, Math.round(width * 0.0022))}px solid ${accent}55`,
                   boxShadow: `0 ${Math.round(width * 0.016)}px ${Math.round(width * 0.05)}px rgba(0,0,0,0.55)`,
                   opacity: plateIn * fade.plate,
-                  transform: `translateY(${snapPx((1 - plateIn) * 40)}px)`,
+                  transform: `translateY(${snapPx((1 - plateIn) * scaleOffset(40, motionProfile(animationStyle)))}px)`,
                 }}
               >
                 {body}
               </div>
             </AbsoluteFill>
           ) : (
-            <OverlayPlate accent={accent} progress={plateIn} exit={fade} width={width} height={height}>
+            <OverlayPlate
+              accent={accent}
+              progress={plateIn}
+              exit={fade}
+              width={width}
+              height={height}
+              animationStyle={animationStyle}
+            >
               {body}
             </OverlayPlate>
           )}

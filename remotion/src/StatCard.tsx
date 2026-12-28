@@ -10,6 +10,7 @@ import {
   springIn,
   type Beat,
 } from "./card-kit";
+import { motionProfile } from "./motion-profile";
 import { wrapPhrase } from "./text";
 import { fitStatBarSchedules, formatBarCount, peakGlowRadius, statBarState } from "./stat-motion-kit";
 import { CHART_MAX_POINTS, type ChartKind } from "./chart-kit";
@@ -63,6 +64,8 @@ export type StatCardProps = {
   exitSec?: number;
   /** 不画自带背景，交给 ParagraphScene 统一铺 StageBackdrop */
   bare?: boolean;
+  /** 动效强度档：calm / standard / lively；缺省 standard */
+  animationStyle?: string;
   width: number;
   height: number;
   fps: number;
@@ -101,6 +104,7 @@ export const StatCard: React.FC<StatCardProps> = ({
   startSec = 0,
   exitSec,
   bare = false,
+  animationStyle,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
@@ -146,11 +150,13 @@ export const StatCard: React.FC<StatCardProps> = ({
    * 这里的 durationInFrames 在段落分镜的 `<Sequence>` 内是场景总帧数（startFrame=0），
    * 在叠加 / 透明层里是整段帧数（startFrame 是卡片上屏的绝对帧）——两种情形都传它本身。
    */
-  const barSchedules = fitStatBarSchedules(list.length, fps, startFrame, durationInFrames);
-  const captionIn = springIn(frame, fps, startFrame);
-  const valueIn = springIn(frame, fps, startFrame + 4);
-  const noteIn = springIn(frame, fps, startFrame + 12);
-  const plateIn = springIn(frame, fps, startFrame, "float");
+  const profile = motionProfile(animationStyle);
+  const stagger = (frames: number) => (profile.style === "standard" ? frames : Math.round(frames * profile.stagger));
+  const barSchedules = fitStatBarSchedules(list.length, fps, startFrame, durationInFrames, animationStyle);
+  const captionIn = springIn(frame, fps, startFrame, "spring", animationStyle);
+  const valueIn = springIn(frame, fps, startFrame + stagger(4), "spring", animationStyle);
+  const noteIn = springIn(frame, fps, startFrame + stagger(12), "spring", animationStyle);
+  const plateIn = springIn(frame, fps, startFrame, "float", animationStyle);
   // 离场：文字 / 板子先淡，压暗罩后揭；没有 exitSec 时恒为 1
   const fade = exitFades(frame, fps, exitSec);
 
@@ -166,7 +172,9 @@ export const StatCard: React.FC<StatCardProps> = ({
       : value;
 
   // 数字轻微上浮收束，读起来有「落定」的感觉
-  const settle = interpolate(frame - startFrame, [4, 30], [1.06, 1], {
+  // 落定缩放终值 1、初值 1.06：只缩「偏离终态」的幅度；standard 下与旧值完全一致
+  const settleFrom = profile.style === "standard" ? 1.06 : 1 + 0.06 * profile.amplitude;
+  const settle = interpolate(frame - startFrame, [4, 30], [settleFrom, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
@@ -210,7 +218,7 @@ export const StatCard: React.FC<StatCardProps> = ({
             fontSize: Math.round(width * 0.032),
             letterSpacing: "0.14em",
             marginBottom: Math.round(width * 0.024),
-            ...riseIn(captionIn, 12),
+            ...riseIn(captionIn, 12, animationStyle),
           }}
         >
           {caption}
@@ -243,6 +251,7 @@ export const StatCard: React.FC<StatCardProps> = ({
           room={split ? Math.round(width * 0.44) : overlay ? width - pad * 3 : width - pad * 2}
           /* split 时上方是 160px 高的数字，需要更多呼吸 */
           gapTop={split ? Math.round(width * 0.05) : undefined}
+          animationStyle={animationStyle}
         />
       ) : null}
 
@@ -254,7 +263,7 @@ export const StatCard: React.FC<StatCardProps> = ({
             fontSize: noteSize,
             lineHeight: 1.45,
             whiteSpace: "nowrap",
-            ...riseIn(noteIn, 12),
+            ...riseIn(noteIn, 12, animationStyle),
           }}
         >
           {noteLines.map((line, i) => (
@@ -283,6 +292,7 @@ export const StatCard: React.FC<StatCardProps> = ({
           startFrame={startFrame}
           durationInFrames={durationInFrames}
           compact={Boolean(beats && beats.length > 0)}
+          animationStyle={animationStyle}
         />
       </div>
     ) : list.length > 0 ? (
@@ -377,7 +387,7 @@ export const StatCard: React.FC<StatCardProps> = ({
             fontSize: Math.round(width * (overlay ? 0.044 : 0.05)),
             fontWeight: 700,
             marginBottom: Math.round(width * (overlay ? 0.045 : 0.075)),
-            ...riseIn(captionIn, 16),
+            ...riseIn(captionIn, 16, animationStyle),
           }}
         >
           {title}
@@ -419,7 +429,15 @@ export const StatCard: React.FC<StatCardProps> = ({
               }}
             />
           ) : null}
-          <OverlayPlate accent={accent} progress={plateIn} exit={fade} width={width} height={height} label={label}>
+          <OverlayPlate
+            accent={accent}
+            progress={plateIn}
+            exit={fade}
+            width={width}
+            height={height}
+            label={label}
+            animationStyle={animationStyle}
+          >
             {body}
           </OverlayPlate>
         </>

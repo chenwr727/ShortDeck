@@ -1,4 +1,6 @@
-import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
+import { fadeSpring } from "./card-kit";
+import { motionProfile, scaleOffset } from "./motion-profile";
 import { wrapTitle } from "./text";
 
 export type OutroCardProps = {
@@ -11,6 +13,8 @@ export type OutroCardProps = {
   height: number;
   fps: number;
   durationInFrames: number;
+  /** 动效强度档：calm / standard / lively；缺省 standard */
+  animationStyle?: string;
 };
 
 const FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif';
@@ -21,6 +25,7 @@ export const OutroCard: React.FC<OutroCardProps> = ({
   subtitle,
   label = "THE END",
   accent = "#ff5a3c",
+  animationStyle,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
@@ -32,10 +37,12 @@ export const OutroCard: React.FC<OutroCardProps> = ({
   const lineHeight = 1.22;
   const titleHeight = lines.length * titleSize * lineHeight;
 
+  const profile = motionProfile(animationStyle);
+  const travel = (value: number) => (profile.style === "standard" ? value : scaleOffset(value, profile));
   const accentDelay = 4 + lines.length * 4;
-  const accentGrow = spring({ frame: frame - accentDelay, fps, config: { damping: 200 }, durationInFrames: 18 });
-  const handleIn = spring({ frame: frame - accentDelay - 5, fps, config: { damping: 200 }, durationInFrames: 16 });
-  const subtitleIn = spring({ frame: frame - accentDelay - 9, fps, config: { damping: 200 }, durationInFrames: 16 });
+  const accentGrow = fadeSpring(frame, fps, accentDelay, 18, animationStyle);
+  const handleIn = fadeSpring(frame, fps, accentDelay + 5, 16, animationStyle);
+  const subtitleIn = fadeSpring(frame, fps, accentDelay + 9, 16, animationStyle);
 
   // 缓慢放大，结尾停住而不是突然切黑
   const halo = interpolate(frame, [0, durationInFrames], [0.5, 1], { extrapolateRight: "clamp" });
@@ -75,7 +82,7 @@ export const OutroCard: React.FC<OutroCardProps> = ({
               alignItems: "center",
               gap: Math.round(width * 0.016),
               marginBottom: Math.round(width * 0.042),
-              opacity: spring({ frame: frame - 2, fps, config: { damping: 200 }, durationInFrames: 14 }),
+              opacity: fadeSpring(frame, fps, 2, 14, animationStyle),
             }}
           >
             <div
@@ -100,12 +107,7 @@ export const OutroCard: React.FC<OutroCardProps> = ({
 
           <div style={{ height: titleHeight }}>
             {lines.map((line, index) => {
-              const enter = spring({
-                frame: frame - 3 - index * 4,
-                fps,
-                config: { damping: 200, stiffness: 120 },
-                durationInFrames: 24,
-              });
+              const enter = fadeSpring(frame, fps, 3 + index * 4, 24, animationStyle, 120);
 
               return (
                 <div
@@ -118,7 +120,7 @@ export const OutroCard: React.FC<OutroCardProps> = ({
                     letterSpacing: "-0.02em",
                     whiteSpace: "nowrap",
                     opacity: enter,
-                    transform: `translateY(${(1 - enter) * titleSize * 0.45}px)`,
+                    transform: `translateY(${(1 - enter) * titleSize * 0.45 * travel(1)}px)`,
                   }}
                 >
                   {line}
@@ -145,7 +147,7 @@ export const OutroCard: React.FC<OutroCardProps> = ({
                 alignItems: "center",
                 gap: Math.round(width * 0.016),
                 opacity: handleIn,
-                transform: `translateY(${(1 - handleIn) * 18}px)`,
+                transform: `translateY(${(1 - handleIn) * travel(18)}px)`,
               }}
             >
               <div
@@ -186,7 +188,7 @@ export const OutroCard: React.FC<OutroCardProps> = ({
                 fontSize: Math.round(width * 0.034),
                 lineHeight: 1.55,
                 opacity: subtitleIn,
-                transform: `translateY(${(1 - subtitleIn) * 14}px)`,
+                transform: `translateY(${(1 - subtitleIn) * travel(14)}px)`,
                 maxWidth: "92%",
               }}
             >

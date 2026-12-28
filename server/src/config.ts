@@ -37,6 +37,11 @@ export interface AppConfig {
   SUBTITLE_RENDER: string;
   /** 字幕动效预设：off = 静态整句出现（默认），pop = 逐词弹入，focus = 逐词虚焦聚焦，rise = 遮罩上升，karaoke = 卡拉 OK 填色，stamp = 关键词盖章（无词时间时整句入场） */
   SUBTITLE_MOTION: string;
+  /**
+   * 动效强度档：calm = 更慢更轻、standard = 与旧版一致（默认）、lively = 更快更大幅度。
+   * 只管入场 / 切场自身的时长与幅度；与语音对齐的动效（卡拉 OK、关键词变色、逐字划线、上屏触发时刻）不缩放。
+   */
+  ANIMATION_STYLE: string;
   BGM_ENABLED: string;
   BGM_VOLUME: string;
   /** 秒数，0 = 关闭 */
@@ -121,6 +126,7 @@ export const DEFAULTS: AppConfig = {
   SUBTITLE_FONT_SIZE: "0",
   SUBTITLE_RENDER: "ass",
   SUBTITLE_MOTION: "off",
+  ANIMATION_STYLE: "standard",
   BGM_ENABLED: "1",
   BGM_VOLUME: "0.1",
   AUDIO_FADE_IN: "0.8",
@@ -264,6 +270,14 @@ const SUBTITLE_MOTIONS: readonly SubtitleMotion[] = ["pop", "focus", "rise", "ka
 export function subtitleMotion(cfg: AppConfig): SubtitleMotion {
   const raw = (cfg.SUBTITLE_MOTION ?? "").trim().toLowerCase();
   return (SUBTITLE_MOTIONS as readonly string[]).includes(raw) ? (raw as SubtitleMotion) : "off";
+}
+
+export type AnimationStyle = "calm" | "standard" | "lively";
+
+/** 解析动效强度档；缺省 / 未知值回落 standard（与旧行为完全一致） */
+export function animationStyle(cfg: AppConfig): AnimationStyle {
+  const raw = (cfg.ANIMATION_STYLE ?? "").trim().toLowerCase();
+  return raw === "calm" || raw === "lively" ? raw : "standard";
 }
 
 export type CardThemeMode = "dark" | "paper" | "mixed";

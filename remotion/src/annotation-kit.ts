@@ -7,6 +7,7 @@
  * 生成一条略有抖动、首尾略过冲的平滑三次贝塞尔路径，配合 pathLength = 1 的 dashoffset 逐帧画出。
  */
 
+import { motionProfile, scaleDuration } from "./motion-profile";
 export type AnnotationKind = "underline" | "circle" | "strike";
 
 export const ANNOTATION_KINDS: readonly AnnotationKind[] = ["underline", "circle", "strike"];
@@ -41,10 +42,13 @@ export const ANNOTATION_DRAW_SEC: Record<AnnotationKind, number> = {
 };
 
 /** 落笔时长换算成帧；再短也留 6 帧，避免短场景里一闪而过或除零 */
-export function annotationDrawFrames(kind: AnnotationKind, fps: number): number {
+export function annotationDrawFrames(kind: AnnotationKind, fps: number, animationStyle?: string): number {
   // 非法 / 非正 fps 兜底成 24，避免 0 或负数把帧数压成 0
   const safeFps = Number.isFinite(fps) && fps > 0 ? fps : 24;
-  return Math.max(6, Math.round(safeFps * ANNOTATION_DRAW_SEC[kind]));
+  const base = Math.max(6, Math.round(safeFps * ANNOTATION_DRAW_SEC[kind]));
+  const profile = motionProfile(animationStyle);
+  // 档位只缩放「落笔」自身时长；标准档保持旧数值与下限
+  return profile.style === "standard" ? base : scaleDuration(base, profile, Math.min(6, base));
 }
 
 /** 三次缓出 0..1；手写一遍避免纯函数依赖 remotion 运行时 */
@@ -88,8 +92,9 @@ export function annotationTiming(
   fps: number,
   durationInFrames: number,
   override?: number,
+  animationStyle?: string,
 ): { start: number; duration: number } {
-  const wanted = annotationDrawFrames(kind, fps);
+  const wanted = annotationDrawFrames(kind, fps, animationStyle);
   const total = Math.max(1, Math.round(Number.isFinite(durationInFrames) ? durationInFrames : 1));
   const lastFrame = total - 1;
   let start = Math.min(Math.max(0, Math.round(annotationStartFrame(kind, lastWordEndFrame, fps, override))), lastFrame);

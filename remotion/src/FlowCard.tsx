@@ -10,6 +10,8 @@ export type FlowCardProps = {
   accent?: string;
   /** 不画自带背景，交给 ParagraphScene 统一铺 StageBackdrop */
   bare?: boolean;
+  /** 动效强度档：calm / standard / lively；缺省 standard */
+  animationStyle?: string;
   width: number;
   height: number;
   fps: number;
@@ -26,6 +28,7 @@ export const FlowCard: React.FC<FlowCardProps> = ({
   label = "",
   accent = "#ff5a3c",
   bare = false,
+  animationStyle,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -39,7 +42,7 @@ export const FlowCard: React.FC<FlowCardProps> = ({
   const rowRoom = width - pad * 2 - badge - gap;
   const perLine = Math.max(6, Math.floor(rowRoom / (size * 1.02)));
 
-  const titleIn = springIn(frame, fps, 0, "linear");
+  const titleIn = springIn(frame, fps, 0, "linear", animationStyle);
   const titleSize = Math.round(width * 0.056);
 
   return (
@@ -67,7 +70,7 @@ export const FlowCard: React.FC<FlowCardProps> = ({
               fontWeight: 800,
               letterSpacing: "-0.01em",
               marginBottom: Math.round(width * 0.065),
-              ...riseIn(titleIn, 16),
+              ...riseIn(titleIn, 16, animationStyle),
             }}
           >
             {title}
@@ -76,7 +79,7 @@ export const FlowCard: React.FC<FlowCardProps> = ({
 
         <div style={{ display: "flex", flexDirection: "column", alignItems: "stretch" }}>
           {steps.map((step, index) => {
-            const { open, text } = beatReveal(frame, fps, step.at, "float");
+            const { open, text } = beatReveal(frame, fps, step.at, "float", animationStyle);
             const lines = wrapPhrase(step.text, perLine);
             const textHeight = Math.ceil(lines.length * size * lineHeight);
             const rowHeight = Math.max(badge, textHeight) + Math.round(size * 0.26);

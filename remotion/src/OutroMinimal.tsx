@@ -1,4 +1,5 @@
-import { AbsoluteFill, spring, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
+import { fadeSpring } from "./card-kit";
 import { wrapTitle } from "./text";
 import type { OutroCardProps } from "./OutroCard";
 
@@ -11,6 +12,7 @@ export const OutroMinimal: React.FC<OutroCardProps> = ({
   subtitle,
   label = "THE END",
   accent = "#ff5a3c",
+  animationStyle,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -19,9 +21,9 @@ export const OutroMinimal: React.FC<OutroCardProps> = ({
   const lines = wrapTitle(title, Math.max(5, Math.floor((width * 0.8) / (fontSize * 1.02))));
   const titleSize = fontSize * (lines.length >= 3 ? 0.76 : 1);
 
-  const ring = spring({ frame, fps, config: { damping: 200 }, durationInFrames: 34 });
-  const titleIn = spring({ frame: frame - 8, fps, config: { damping: 200 }, durationInFrames: 22 });
-  const handleIn = spring({ frame: frame - 16, fps, config: { damping: 200 }, durationInFrames: 20 });
+  const ring = fadeSpring(frame, fps, 0, 34, animationStyle);
+  const titleIn = fadeSpring(frame, fps, 8, 22, animationStyle);
+  const handleIn = fadeSpring(frame, fps, 16, 20, animationStyle);
 
   return (
     <AbsoluteFill style={{ backgroundColor: "#06080d", fontFamily: FONT }}>

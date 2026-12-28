@@ -918,7 +918,7 @@ export async function ensureParagraphSceneVideo(
   source: ScenePlanSource,
   plan: ParagraphScenePlan,
   accent: string,
-  options: { seed?: number; backdrop?: SceneBackdropVariant; defaultTheme?: string } = {},
+  options: { seed?: number; backdrop?: SceneBackdropVariant; defaultTheme?: string; animationStyle?: string } = {},
 ): Promise<{ file: string; scenes: ResolvedScene[]; backdrop: SceneBackdropVariant } | null> {
   // 解析后的场景里已带生效主题（props.theme / bare），所以同一份缓存 hash 已经区分了主题；
   // 把当前缺省模式也写进 payload，切换 CARD_THEME 必定换文件、不会复用旧设置的片段。
@@ -935,6 +935,11 @@ export async function ensureParagraphSceneVideo(
     duration: Number(source.duration.toFixed(3)),
     backdrop,
     defaultTheme: (options.defaultTheme ?? "").trim().toLowerCase(),
+    // 动效强度档：场景内卡片入场与切场节奏随档位变化，必须换文件、不能命中旧档位片段；
+    // standard 不写字段，保持旧任务的 payload 与缓存文件不变
+    ...((options.animationStyle ?? "standard").trim().toLowerCase() !== "standard"
+      ? { animationStyle: (options.animationStyle ?? "standard").trim().toLowerCase() }
+      : {}),
     scenes,
   });
   const hash = createHash("md5").update(payload).digest("hex").slice(0, 12);
@@ -947,6 +952,7 @@ export async function ensureParagraphSceneVideo(
     scenes,
     accent,
     backdropVariant: backdrop,
+    animationStyle: options.animationStyle,
     width: ctx.options.width,
     height: ctx.options.height,
     fps: ctx.options.fps,

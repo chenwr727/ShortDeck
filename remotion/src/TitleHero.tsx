@@ -1,4 +1,5 @@
-import { AbsoluteFill, spring, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
+import { fadeSpring } from "./card-kit";
 import { wrapTitle } from "./text";
 import type { TitleCardProps } from "./TitleCard";
 import { HookSubtitle } from "./hook-subtitle";
@@ -6,7 +7,15 @@ import { HookSubtitle } from "./hook-subtitle";
 const FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif';
 
 /** 片头：居中大字 */
-export const TitleHero: React.FC<TitleCardProps> = ({ title, subtitle, label, accent = "#ff5a3c", bgImage, hook }) => {
+export const TitleHero: React.FC<TitleCardProps> = ({
+  title,
+  subtitle,
+  label,
+  accent = "#ff5a3c",
+  bgImage,
+  hook,
+  animationStyle,
+}) => {
   const frame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
 
@@ -17,8 +26,8 @@ export const TitleHero: React.FC<TitleCardProps> = ({ title, subtitle, label, ac
   const titleSize = fontSize * (lines.length >= 4 ? 0.66 : lines.length === 3 ? 0.78 : 1);
   const lineHeight = 1.2;
 
-  const labelIn = spring({ frame, fps, config: { damping: 200 }, durationInFrames: 16 });
-  const ringIn = spring({ frame: frame - 4, fps, config: { damping: 200 }, durationInFrames: 26 });
+  const labelIn = fadeSpring(frame, fps, 0, 16, animationStyle);
+  const ringIn = fadeSpring(frame, fps, 4, 26, animationStyle);
 
   return (
     <AbsoluteFill style={{ backgroundColor: "#070a11", fontFamily: FONT }}>
@@ -134,6 +143,7 @@ export const TitleHero: React.FC<TitleCardProps> = ({ title, subtitle, label, ac
                 fontSize={Math.round(width * 0.033)}
                 baseAlpha={0.84}
                 enabled={Boolean(hook)}
+                animationStyle={animationStyle}
               />
             </div>
           ) : null}

@@ -5,6 +5,7 @@ import { FlowCard } from "./FlowCard";
 import { ListCard } from "./ListCard";
 import { PersonCard } from "./PersonCard";
 import { StageBackdrop, snapPx, type StageBackdropVariant } from "./card-kit";
+import { motionProfile, scaleDuration } from "./motion-profile";
 import { StatCard } from "./StatCard";
 import { StatementCard } from "./StatementCard";
 import { TimelineCard } from "./TimelineCard";
@@ -43,6 +44,8 @@ export type ParagraphSceneProps = {
   accent?: string;
   /** 背景构图变体：段落之间轮换，避免整片同一张底 */
   backdropVariant?: StageBackdropVariant;
+  /** 动效强度档：calm / standard / lively；缺省 standard */
+  animationStyle?: string;
   width: number;
   height: number;
   fps: number;
@@ -83,6 +86,8 @@ export type SceneShellProps = {
   enter: SceneEnter;
   /** 场景在段落里的序号：决定 slide 的左右方向 */
   index: number;
+  /** 动效强度档：calm / standard / lively；缺省 standard */
+  animationStyle?: string;
 };
 
 /**
@@ -97,11 +102,22 @@ export type SceneShellProps = {
  * 非末场在最后约 0.18s 快速退场，下一场仍从 StageBackdrop 上入场，两场文字不重叠。
  * 位移吸附到整像素，24fps 下细笔画不会因亚像素位移动而闪烁。
  */
-export const SceneShell: React.FC<SceneShellProps> = ({ children, frames, fadeOut, enter, index }) => {
+export const SceneShell: React.FC<SceneShellProps> = ({ children, frames, fadeOut, enter, index, animationStyle }) => {
   const frame = useCurrentFrame();
   const { fps, width } = useVideoConfig();
-  const enterFrames = Math.max(1, Math.round(SCENE_ENTER_SEC * fps));
-  const exitFrames = Math.max(1, Math.round(SCENE_EXIT_SEC * fps));
+  const profile = motionProfile(animationStyle);
+  // 换场时长按档位缩放；standard 沿用旧公式（逐帧一致）
+  const enterFrames =
+    profile.style === "standard"
+      ? Math.max(1, Math.round(SCENE_ENTER_SEC * fps))
+      : scaleDuration(Math.round(SCENE_ENTER_SEC * fps), profile);
+  const exitFrames =
+    profile.style === "standard"
+      ? Math.max(1, Math.round(SCENE_EXIT_SEC * fps))
+      : scaleDuration(Math.round(SCENE_EXIT_SEC * fps), profile);
+  // 位移 / 缩放幅度按档位缩放（只缩「偏离终态」的那部分）；standard 分支照抄旧公式，保证逐位一致
+  const standard = profile.style === "standard";
+  const amplitude = profile.amplitude;
   const arrive = interpolate(frame, [0, enterFrames], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
@@ -121,13 +137,19 @@ export const SceneShell: React.FC<SceneShellProps> = ({ children, frames, fadeOu
   let transform: string | undefined;
   if (enter === "slide") {
     const dir = index % 2 === 0 ? 1 : -1;
-    const x = dir * width * SLIDE_DISTANCE_RATIO * (remaining + 0.55 * leave);
+    const x = dir * width * SLIDE_DISTANCE_RATIO * (standard ? 1 : amplitude) * (remaining + 0.55 * leave);
     if (Math.abs(x) > 0.01) transform = `translateX(${snapPx(x)}px)`;
   } else if (enter === "zoom") {
-    const scale = (ZOOM_FROM + (1 - ZOOM_FROM) * arrive) * (1 + ZOOM_EXIT_PUSH * leave);
+    const zoomFrom = standard ? ZOOM_FROM : 1 - (1 - ZOOM_FROM) * amplitude;
+    const base = standard ? ZOOM_FROM + (1 - ZOOM_FROM) * arrive : zoomFrom + (1 - zoomFrom) * arrive;
+    const push = 1 + ZOOM_EXIT_PUSH * (standard ? 1 : amplitude) * leave;
+    const scale = base * push;
     if (Math.abs(scale - 1) > 0.0005) transform = `scale(${scale.toFixed(4)})`;
   } else {
-    const y = Math.round(width * RISE_LIFT_RATIO) * remaining - RISE_EXIT_LIFT * leave;
+    const lift = Math.round(width * RISE_LIFT_RATIO);
+    const from = standard ? lift : Math.round(lift * amplitude);
+    const exitLift = standard ? RISE_EXIT_LIFT : RISE_EXIT_LIFT * amplitude;
+    const y = from * remaining - exitLift * leave;
     if (Math.abs(y) > 0.01) transform = `translateY(${snapPx(y)}px)`;
   }
   return <AbsoluteFill style={{ opacity, transform }}>{children}</AbsoluteFill>;
@@ -146,6 +168,7 @@ export const ParagraphScene: React.FC<ParagraphSceneProps> = ({
   scenes,
   accent = "#ff5a3c",
   backdropVariant = "aurora",
+  animationStyle,
 }) => {
   const { width, height, fps } = useVideoConfig();
 
@@ -165,10 +188,17 @@ export const ParagraphScene: React.FC<ParagraphSceneProps> = ({
           height,
           fps,
           durationInFrames: sceneFrames,
+          ...(animationStyle ? { animationStyle } : {}),
         };
         return (
           <Sequence key={`${index}-${scene.compositionId}`} from={from} durationInFrames={sceneFrames}>
-            <SceneShell frames={sceneFrames} fadeOut={index < scenes.length - 1} enter={enter} index={index}>
+            <SceneShell
+              frames={sceneFrames}
+              fadeOut={index < scenes.length - 1}
+              enter={enter}
+              index={index}
+              animationStyle={animationStyle}
+            >
               <Component {...props} />
             </SceneShell>
           </Sequence>
