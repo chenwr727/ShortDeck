@@ -904,6 +904,7 @@ async function executeTool(
       if (sameAsLast) {
         ctx.state.stuckStreak += 1;
         const report = evaluate(raw);
+        const pendingReview = ctx.state.critique !== null && !critiquePassed(ctx.state.critique);
         return {
           result: JSON.stringify({
             saved: false,
@@ -912,7 +913,9 @@ async function executeTool(
             ...report,
             hint: report.issues.length
               ? "这一版和上一版逐字相同，没有保存出新版本。请先按 issues 真正改动对应台词：字幕太长的句子在「。！？；」处拆成两句，或删短到两行以内（只加逗号不会拆成两条字幕）；改完再调用 save_script。"
-              : "这一版和上一版逐字相同，没有保存出新版本。硬性问题已清零，接下来调用 critique_script 审稿。",
+              : pendingReview
+                ? "这一版和上一版逐字相同，没有保存出新版本。硬性问题已清零，但最近一次审稿未通过：请按审稿 issues 改动对应台词后再 save_script → critique_script，不要原样重发同一版。"
+                : "这一版和上一版逐字相同，没有保存出新版本。硬性问题已清零，接下来调用 critique_script 审稿；notes 里的篇幅只是建议，不是硬性闸门，若要压缩请整句删减后再保存，不要逐字微调。",
           }),
           detail: {
             zh: `与上一版完全相同（未计新版本，硬性问题 ${report.issues.length} 项）`,
@@ -928,6 +931,7 @@ async function executeTool(
       ctx.state.stuckStreak = ctx.state.lastIssues === signature && signature !== "" ? ctx.state.stuckStreak + 1 : 0;
       ctx.state.lastIssues = signature;
       const cueIssue = report.issues.some((issue) => issue.includes("字幕"));
+      const lengthNote = report.notes.some((note) => note.includes("篇幅"));
       return {
         result: JSON.stringify({
           saved: true,
@@ -937,7 +941,9 @@ async function executeTool(
             ? cueIssue
               ? "按 issues 逐条修改后再次调用 save_script；字幕太长的句子在「。！？；」处拆成两句，或删短到两行以内（只加逗号不会拆成两条字幕）"
               : "按 issues 逐条修改后再次调用 save_script"
-            : "硬性问题已清零，可调用 critique_script 审稿",
+            : lengthNote
+              ? "硬性问题已清零，可调用 critique_script 审稿。notes 里的篇幅只是建议、不是硬性闸门；若想压缩，整句删减后保存一版再审稿，不要逐字微调。"
+              : "硬性问题已清零，可调用 critique_script 审稿",
         }),
         detail: {
           zh: `保存第 ${ctx.state.saveCount} 版：${report.stats.chars} 字，硬性问题 ${report.issues.length} 项`,
@@ -978,6 +984,8 @@ async function executeTool(
         };
       }
       ctx.state.critique = critique;
+      // 拿到审稿结果算一次实质进展，清掉之前的停滞计数
+      ctx.state.stuckStreak = 0;
       const verdict = describeCritique(critique);
       return {
         result: JSON.stringify({
@@ -1149,6 +1157,11 @@ async function runReactScript(
     if (!critiquePassed(state.critique)) return false;
     return scriptIssues(state.script, rules).length === 0 && scriptCueIssues(state.script, limits).length === 0;
   };
+  /** 当前已保存的剧本是否硬性校验零问题（用于判断是不是该去审稿了） */
+  const cleanDraft = (): boolean =>
+    state.script !== null &&
+    scriptIssues(state.script, rules).length === 0 &&
+    scriptCueIssues(state.script, limits).length === 0;
 
   ctx.log(logText("reactStart", { steps: maxSteps }));
   let nudges = 0;
@@ -1160,11 +1173,19 @@ async function runReactScript(
     if (step > maxSteps && !finishing) break;
     // 一直没保存过第一版，又已经读了很多步：只接受 save_script，逼模型动笔
     const mustWrite = !state.script && step > cap;
+    /*
+     * 硬性问题已清零、这一版还没审过，却连续多次原地保存（或反复改几个字）：
+     * 实测模型会因为 notes 里的篇幅建议反复逐字微调、原样重发，把步数全耗在保存上。
+     * 此时只接受 critique_script，逼它拿审稿意见。
+     */
+    const mustReview = !finishing && !mustWrite && state.critique === null && state.stuckStreak >= 2 && cleanDraft();
     const tools = finishing
       ? SCRIPT_TOOLS.filter((tool) => tool.function.name === "submit_script")
       : mustWrite
         ? SCRIPT_TOOLS.filter((tool) => tool.function.name === "save_script")
-        : SCRIPT_TOOLS;
+        : mustReview
+          ? SCRIPT_TOOLS.filter((tool) => tool.function.name === "critique_script")
+          : SCRIPT_TOOLS;
     const t0 = Date.now();
     let answer: LlmReply;
     try {
@@ -1198,12 +1219,15 @@ async function runReactScript(
           ? "审稿已通过、硬性校验零问题。请调用 submit_script 提交当前剧本。"
           : mustWrite
             ? "现在只接受 save_script。请立刻把你写好的剧本保存成第一版，再看校验结果修改。"
-            : "请不要直接输出成稿或停止；继续用工具工作：需要修改就调用 save_script，需要审稿就调用 critique_script，通过后调用 submit_script 提交。",
+            : mustReview
+              ? "现在只接受 critique_script。硬性问题已清零，立刻调用 critique_script 拿审稿意见；不要再保存同样或只改几个字的内容。"
+              : "请不要直接输出成稿或停止；继续用工具工作：需要修改就调用 save_script，需要审稿就调用 critique_script，通过后调用 submit_script 提交。",
       });
       continue;
     }
     nudges = 0;
 
+    const stuckBefore = state.stuckStreak;
     for (const call of answer.toolCalls) {
       const name = call.function?.name ?? "";
       const rawArgs = call.function?.arguments ?? "";
@@ -1228,6 +1252,16 @@ async function runReactScript(
           detail: {
             zh: `探索预算用尽，拒绝 ${name}，只接受 save_script`,
             en: `exploration budget spent; rejected ${name}`,
+          },
+        };
+      } else if (mustReview && name !== "critique_script") {
+        outcome = {
+          result: JSON.stringify({
+            error: `硬性问题已清零，现在只接受 critique_script：不要再保存或微调同一版内容，立刻调用 critique_script 拿审稿意见。`,
+          }),
+          detail: {
+            zh: `连续保存无进展且硬性问题已清零，拒绝 ${name}，只接受 critique_script`,
+            en: `stuck saving with a clean draft; rejected ${name}, only critique_script accepted`,
           },
         };
       } else {
@@ -1255,14 +1289,19 @@ async function runReactScript(
       });
     }
 
-    // 连续没有进展（原样保存，或 issue 清单纹丝不动）：在对话里再给一条更直白的提醒
-    if (state.stuckStreak >= 2 && !state.submitted) {
+    // 连续没有进展（原样保存，或 issue 清单纹丝不动）：只在这次保存又没进展时提醒一次，不每步重复
+    if (state.stuckStreak > stuckBefore && state.stuckStreak >= 2 && !state.submitted) {
       ctx.log(logText("reactUnchanged", { n: state.stuckStreak }), "warn");
+      const clean = cleanDraft();
+      const failedReview = state.critique !== null && !critiquePassed(state.critique);
       messages.push({
         role: "user",
-        content:
-          state.stuckStreak >= 3
-            ? "你已经连续多版没有进展：内容原样保存，或 issues 清单一字未变。不要再重复同样的改法：逐字读 issues 指出的那句台词，把它在「。！？；」处拆成两句、或删短到两行以内（只加逗号不会拆成两条字幕），确认文本真的变了再保存。"
+        content: clean
+          ? failedReview
+            ? `你已经连续 ${state.stuckStreak} 次保存没有进展（原样保存或改了几个字）。硬性问题已清零但审稿未通过：逐条读审稿 issues，只改它指出的台词，改完 save_script 再 critique_script。`
+            : `你已经连续 ${state.stuckStreak} 次保存没有进展（原样保存或改了几个字）。硬性问题已清零，不要再原样保存或逐字微调：立即调用 critique_script 审稿。notes 里的篇幅只是建议，不是硬性闸门。`
+          : state.stuckStreak >= 3
+            ? `你已经连续 ${state.stuckStreak} 版没有进展：issues 清单一字未变。不要重复同样的改法：逐字读 issues 指出的那句台词，真正改动它（字幕太长就在「。！？；」处拆句或删短，只加逗号不算拆句），确认文本变了再保存。`
             : "刚才的保存没有进展（与上一版完全相同，或 issues 清单没变）。请按 issues 真正改动它指出的那句台词后再保存。",
       });
     }

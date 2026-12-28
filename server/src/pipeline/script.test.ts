@@ -846,7 +846,11 @@ test("ReAct：重复保存同一版不计新版本、不作废审稿，并在连
     assert.ok(dupTool?.role === "tool" && dupTool.content.includes('"saved":false'));
     // 连续两次原样保存后（第 5 次调用前）应有一条 user 提醒
     const beforeThird = fake.calls[5]!;
-    assert.ok(beforeThird.messages.some((m) => m.role === "user" && String(m.content).includes("与上一版完全相同")));
+    assert.ok(
+      beforeThird.messages.some((m) => m.role === "user" && String(m.content).includes("连续 2 次保存没有进展")),
+    );
+    // 审稿未通过时不做「只接受 critique_script」的硬收窄：工具仍是全套，让模型改稿
+    assert.equal(beforeThird.opts.tools?.length, 6);
     assert.ok(logs.some((line) => line.includes("连续") && line.includes("没有进展")));
     // 第一次提交被拒的原因仍是审稿未通过，而不是审稿被重复保存清掉了
     const submitTool = fake.calls[6]!.messages.filter((m) => m.role === "tool").at(-1);
@@ -910,6 +914,46 @@ test("ReAct：迟迟不保存第一版时提醒，超过探索上限只接受 sa
     const rejected = toolMsgs[toolMsgs.length - 1]!;
     assert.ok(rejected.role === "tool" && rejected.content.includes("只接受 save_script"));
     assert.ok(logs.some((line) => line.includes("只接受 save_script")));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ReAct：硬性问题清零后连续原样保存，下一步只接受 critique_script，逼模型去审稿", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "script-react-"));
+  try {
+    fs.writeFileSync(path.join(dir, "_html.txt"), REACT_ARTICLE, "utf-8");
+    const { ctx, logs } = makeReactCtx(dir);
+    const passJson = JSON.stringify({ overall: 0.9, mustFix: false, factual: false, issues: [] });
+    const fake = makeFakeReply([
+      // 第 1 步：保存一版硬性问题清零的稿
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("save_script", { script: REACT_SCRIPT }, "s1")] },
+      // 第 2、3 步：原样再保存两次 → stuckStreak=2，且 critique 还是 null
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("save_script", { script: REACT_SCRIPT }, "s2")] },
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("save_script", { script: REACT_SCRIPT }, "s3")] },
+      // 第 4 步：模型还想原样保存 → 应被拒，工具列表只剩 critique_script
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("save_script", { script: REACT_SCRIPT }, "s4")] },
+      // 第 5 步：模型改去审稿 → 通过
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("critique_script", {}, "c1")] },
+      { content: passJson, finishReason: "stop", toolCalls: [] },
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("submit_script", {}, "sub1")] },
+    ]);
+    const transcript = await runScriptStages(ctx, { reply: fake.reply, maxSteps: 10, graceSteps: 0 });
+    assert.equal(transcript.title, REACT_SCRIPT.title);
+    // 第 4 次调用（第 4 步）工具只剩 critique_script
+    const forcedReview = fake.calls[3]!;
+    assert.deepEqual(
+      forcedReview.opts.tools?.map((t) => t.function.name),
+      ["critique_script"],
+    );
+    // 越权保存被拒，提示只接受 critique_script，且没有消耗版本号
+    const rejectedCall = fake.calls[4]!;
+    const rejected = rejectedCall.messages.filter((m) => m.role === "tool").at(-1);
+    assert.ok(rejected?.role === "tool" && rejected.content.includes("只接受 critique_script"));
+    assert.ok(rejected?.role === "tool" && !rejected.content.includes('"saved":true'));
+    assert.ok(logs.some((line) => line.includes("拒绝") && line.includes("critique_script")));
+    // 审稿通过后正常提交
+    assert.ok(logs.some((line) => line.includes("ReAct 提交通过") || line.includes("提交通过")));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
