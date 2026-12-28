@@ -400,8 +400,8 @@ const DOC_TEXTS: DocText[] = [
         key: "prompt_user",
         label: { zh: "正文提示词", en: "User message" },
         hint: {
-          zh: "可注入 {{CONTENT}}、{{SENTENCES}}、{{SENTENCE_COUNT}}、{{SCENE_RANGE}}",
-          en: "Variables: {{CONTENT}}, {{SENTENCES}}, {{SENTENCE_COUNT}}, {{SCENE_RANGE}}",
+          zh: "可注入 {{CONTENT}}、{{SENTENCES}}、{{SENTENCE_COUNT}}、{{SCENE_RANGE}}、{{CARRY_CONTEXT}}（跨段衔接：上一段收尾场景的模板与已用标题）",
+          en: "Variables: {{CONTENT}}, {{SENTENCES}}, {{SENTENCE_COUNT}}, {{SCENE_RANGE}}, {{CARRY_CONTEXT}} (cross-paragraph handoff: previous closing scene's template and used titles)",
         },
       },
     ],

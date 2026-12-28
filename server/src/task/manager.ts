@@ -36,6 +36,8 @@ import {
   applySceneStructure,
   generateScenePlanForParagraph,
   generateSceneSpecForRange,
+  sceneCarryFrom,
+  sceneCarryForSingleScene,
   SCENE_TEMPLATES,
   type SceneEdit,
   type SceneStructureOp,
@@ -843,7 +845,18 @@ class TaskManager {
     const description = this.paragraphDescription(paragraph);
     const cfg = loadConfig();
     const palette = cardAccentPalette(cfg);
-    return generateScenePlanForParagraph(ctx, paragraph, description, sentences, accent, palette, cardTheme(cfg));
+    // 跨段衔接：前面段落的收尾场景模板与已用标题，只传这份短状态，不传前几段的完整分镜
+    const carry = sceneCarryFrom(this.state?.material?.items ?? [], paragraph);
+    return generateScenePlanForParagraph(
+      ctx,
+      paragraph,
+      description,
+      sentences,
+      accent,
+      palette,
+      cardTheme(cfg),
+      carry,
+    );
   }
 
   /**
@@ -1110,6 +1123,8 @@ class TaskManager {
         const accent = cardsAccentOf(state);
         const cfg = loadConfig();
         const palette = cardAccentPalette(cfg);
+        // 单场重做：避开前一个兄弟场景的模板，已用标题合并其它段与同段其它场
+        const carry = sceneCarryForSingleScene(existing, sceneIndex, sceneCarryFrom(state.material.items, paragraph));
         const spec = await generateSceneSpecForRange(
           ctx,
           paragraph,
@@ -1119,6 +1134,7 @@ class TaskManager {
           palette,
           template || undefined,
           cardTheme(cfg),
+          carry,
         );
         if (!spec) return null;
         const nextScenes = existing.scenes.map((entry, index) =>

@@ -5,6 +5,9 @@ import {
   applySceneStructure,
   buildParagraphScene,
   pickSceneBackdrop,
+  sceneCarryFrom,
+  sceneCarryPrompt,
+  sceneCarryForSingleScene,
   SCENE_BACKDROP_VARIANTS,
   underlineTimes,
   validateScenePlan,
@@ -57,6 +60,109 @@ test("分镜校验：连续覆盖全部句子，按所在句子的台词做溯�
       [3, 3, "FlowCard"],
     ],
   );
+});
+
+/* ——— 跨段衔接：只带上一段收尾场景与已用标题 ——— */
+
+function scenePlanOf(paragraph: number, scenes: { template: string; title: string }[]): ParagraphScenePlan {
+  return {
+    scenes: scenes.map((scene, i) => ({
+      fromSentence: i,
+      toSentence: i,
+      spec: {
+        id: `scene-${paragraph}-${i}`,
+        kind: "info",
+        compositionId: scene.template as never,
+        paragraph,
+        title: scene.title,
+        label: "",
+        accent: ACCENT,
+        durationSec: 0,
+      },
+    })),
+  };
+}
+
+test("跨段衔接：取上一段最后一场的模板与标题，收集其他段已用标题，不含当前段自己", () => {
+  const items = [
+    {
+      paragraph: 1,
+      scenePlan: scenePlanOf(1, [
+        { template: "StatementCard", title: "先给判断" },
+        { template: "CompareCard", title: "两条路" },
+      ]),
+    },
+    { paragraph: 2 },
+    { paragraph: 3, scenePlan: scenePlanOf(3, [{ template: "TimelineCard", title: "本段自己的标题" }]) },
+  ];
+  const carry = sceneCarryFrom(items, 3);
+  // 紧邻的前一个有分镜的段是第 1 段，取它的收尾场景
+  assert.deepEqual(carry.previous, { template: "CompareCard", title: "两条路" });
+  // 已用标题不含当前段自己的
+  assert.deepEqual(carry.usedTitles, ["先给判断", "两条路"]);
+
+  // 第一段没有前面：不产生 previous，也不产生已用标题
+  const first = sceneCarryFrom(items, 1);
+  assert.equal(first.previous, undefined);
+  assert.deepEqual(first.usedTitles, ["本段自己的标题"]);
+  assert.equal(
+    sceneCarryPrompt(first),
+    "前文段落已经用过的场景标题（不要再用同名或意思几乎一样的标题）：本段自己的标题。",
+  );
+
+  // 段号乱序也按段号取最近一段
+  const unordered = [items[2]!, items[0]!];
+  const carry2 = sceneCarryFrom(unordered, 2);
+  assert.deepEqual(carry2.previous, { template: "CompareCard", title: "两条路" });
+});
+
+test("跨段衔接提示：首段为空串；有上一场时要求第一场换模板，标题过多只展示前 20 个", () => {
+  assert.equal(sceneCarryPrompt({ usedTitles: [] }), "");
+  const prompt = sceneCarryPrompt({
+    previous: { template: "TimelineCard" },
+    usedTitles: ["一", "二", "三"],
+  });
+  assert.ok(prompt.includes("TimelineCard"));
+  assert.ok(prompt.includes("不要再用 TimelineCard"));
+  assert.ok(prompt.includes("一、二、三"));
+
+  // 上一场没有标题时只写模板名，不带空标题
+  const noTitle = sceneCarryPrompt({ previous: { template: "FlowCard" }, usedTitles: [] });
+  assert.ok(noTitle.includes("用的是 FlowCard。"));
+  assert.ok(!noTitle.includes("标题「"));
+
+  // 超过 20 个标题：只列前 20 个并注明总数
+  const many = Array.from({ length: 25 }, (_, i) => `标题${i + 1}`);
+  const long = sceneCarryPrompt({ usedTitles: many });
+  assert.ok(long.includes("标题20"));
+  assert.ok(!long.includes("标题21"));
+  assert.ok(long.includes("等共 25 个"));
+});
+
+test("单场重做：避开前一个兄弟场景的模板，已用标题合并其它段与同段其它场，不含被重做的那场", () => {
+  const plan = scenePlanOf(2, [
+    { template: "StatementCard", title: "第一场" },
+    { template: "CompareCard", title: "第二场" },
+    { template: "FlowCard", title: "第三场" },
+  ]);
+  const others = { previous: { template: "TimelineCard", title: "上一段收尾" }, usedTitles: ["别段标题"] };
+
+  // 重做第二场（index 1）：previous 取同段前一个场景 StatementCard；标题含其它段 + 同段另外两场
+  const mid = sceneCarryForSingleScene(plan, 1, others);
+  assert.deepEqual(mid.previous, { template: "StatementCard", title: "第一场" });
+  assert.deepEqual(mid.usedTitles, ["别段标题", "第一场", "第三场"]);
+  const prompt = sceneCarryPrompt(mid);
+  assert.ok(prompt.includes("不要再用 StatementCard"));
+  assert.ok(!prompt.includes("第二场"), "被重做那一场的标题不该出现在已用标题里");
+
+  // 重做第一场（index 0）：没有同段前一个场景，退回其它段的 previous（上一段收尾）
+  const first = sceneCarryForSingleScene(plan, 0, others);
+  assert.deepEqual(first.previous, { template: "TimelineCard", title: "上一段收尾" });
+  assert.deepEqual(first.usedTitles, ["别段标题", "第二场", "第三场"]);
+
+  // 其它段没有 previous 且是首场：没有 previous 字段
+  const noPrev = sceneCarryForSingleScene(plan, 0, { usedTitles: [] });
+  assert.equal(noPrev.previous, undefined);
 });
 
 test("分镜校验：失效场景的句子并入前一个场景，不漏句", () => {

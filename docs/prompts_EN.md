@@ -19,6 +19,7 @@ The 17 editable fields:
 | `card_chapters.json` | System message / User message | Intro, chapter and outro titles plus layouts |
 | `card_rewrite.json` | System message / User message | Rewrite only the card title when asked for another option |
 | `card_info.json` | System message / User message | Build 0–3 info cards from the paragraph's lines (each covers at least two consecutive lines and they appear in order); facts must be grounded in the lines that card covers. Beyond the common variables it accepts `{{SENTENCES}}` (numbered lines), `{{SENTENCE_COUNT}}`, `{{MAX_CARDS}}` and `{{SCOPE}}` (the range note when swapping a card or adding another) |
+| `scene_storyboard.json` | System message / User message | Split each paragraph into 2–4 consecutive scenes in Full Remotion mode; beyond the common variables it accepts `{{SCENE_RANGE}}` and `{{CARRY_CONTEXT}}` (cross-paragraph handoff: previous closing scene's template and used titles — only this short state, not the full earlier storyboards) |
 
 Worth knowing:
 

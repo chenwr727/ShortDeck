@@ -6,7 +6,15 @@ import { logText } from "../logs.js";
 import { chat, extractJsonObject } from "../services/llm.js";
 import { applyPromptVars, loadScenePrompt } from "../services/prompts.js";
 import { lastRenderErrorMessage, renderParagraphScene } from "../services/remotion.js";
-import { cleanCardText, compareTimes, draftInfoToSpec, resolveBeats, resolveQuote, timelineTimes } from "./cards.js";
+import {
+  cardTitleKey,
+  cleanCardText,
+  compareTimes,
+  draftInfoToSpec,
+  resolveBeats,
+  resolveQuote,
+  timelineTimes,
+} from "./cards.js";
 import type { BeatSentence } from "./cards.js";
 import type {
   AudioWordTiming,
@@ -510,6 +518,86 @@ function sentencesPrompt(sentences: SceneSentenceInput[]): string {
   return sentences.map((sentence, index) => `[句${index + 1}] ${sentence.text}`).join("\n");
 }
 
+/**
+ * 跨段分镜的衔接状态：只带「上一段收尾场景」和「已用过的标题」，
+ * 不把前几段的完整场景塞给模型（那只会让 prompt 随段数线性变长）。
+ */
+export interface SceneCarryContext {
+  /** 紧邻当前生成内容之前的场景：本次生成的第一个场景要避开它的模板 */
+  previous?: { template: string; title?: string };
+  /** 其它已生成场景用过的标题，用来避免跨段重名 */
+  usedTitles: string[];
+}
+
+/** 从已生成的分镜里收集跨段衔接状态；当前段自己不算「前面」 */
+export function sceneCarryFrom(
+  items: { paragraph: number; scenePlan?: ParagraphScenePlan }[],
+  paragraph: number,
+): SceneCarryContext {
+  const titles: string[] = [];
+  let previous: SceneCarryContext["previous"];
+  let previousParagraph = 0;
+  for (const item of items) {
+    if (item.paragraph === paragraph || !item.scenePlan) continue;
+    const scenes = item.scenePlan.scenes;
+    for (const scene of scenes) {
+      const title = cardTitleKey(scene.spec);
+      if (title) titles.push(title);
+    }
+    const last = scenes[scenes.length - 1];
+    if (last && item.paragraph < paragraph && item.paragraph > previousParagraph) {
+      previousParagraph = item.paragraph;
+      const title = (last.spec.title ?? "").trim();
+      previous = { template: last.spec.compositionId, ...(title ? { title } : {}) };
+    }
+  }
+  return { ...(previous ? { previous } : {}), usedTitles: [...new Set(titles)] };
+}
+
+/** 把跨段衔接状态拼成提示词里的那一段；没有要避的东西时返回空串 */
+export function sceneCarryPrompt(carry: SceneCarryContext): string {
+  const lines: string[] = [];
+  if (carry.previous) {
+    const used = carry.previous.title
+      ? `${carry.previous.template}（标题「${carry.previous.title}」）`
+      : carry.previous.template;
+    lines.push(
+      `跨段衔接（必须遵守）：紧邻的前一个场景用的是 ${used}。本次生成的第一个场景不要再用 ${carry.previous.template}，换一种模板开场；段内仍按「相邻场景尽量不要选同一种模板」来排。`,
+    );
+  }
+  if (carry.usedTitles.length > 0) {
+    const shown = carry.usedTitles.slice(0, 20);
+    const more = carry.usedTitles.length > shown.length ? ` 等共 ${carry.usedTitles.length} 个` : "";
+    lines.push(`前文段落已经用过的场景标题（不要再用同名或意思几乎一样的标题）：${shown.join("、")}${more}。`);
+  }
+  return lines.join("\n");
+}
+
+/**
+ * 单场重做时的衔接状态：前一个兄弟场景当 previous；已用标题合并其它段落与同段其它场景（不含被重做的这一场）。
+ */
+export function sceneCarryForSingleScene(
+  plan: ParagraphScenePlan,
+  index: number,
+  fromOthers: SceneCarryContext,
+): SceneCarryContext {
+  const siblingTitles = plan.scenes
+    .filter((_, i) => i !== index)
+    .map((scene) => cardTitleKey(scene.spec))
+    .filter(Boolean);
+  const prev = index > 0 ? plan.scenes[index - 1] : undefined;
+  const previous = prev
+    ? {
+        template: prev.spec.compositionId,
+        ...(prev.spec.title?.trim() ? { title: prev.spec.title.trim() } : {}),
+      }
+    : fromOthers.previous;
+  return {
+    ...(previous ? { previous } : {}),
+    usedTitles: [...new Set([...fromOthers.usedTitles, ...siblingTitles])],
+  };
+}
+
 /** 调模型把一段台词拆成 2~4 个分镜场景；失败或全部校验不过返回 null */
 export async function generateScenePlanForParagraph(
   ctx: TaskContext,
@@ -520,6 +608,8 @@ export async function generateScenePlanForParagraph(
   palette: string[],
   /** 全局 CARD_THEME 解析后的缺省主题；不传按 dark */
   defaultTheme?: string,
+  /** 跨段衔接状态：上一段收尾场景与已用标题；不传就不注入 */
+  carry?: SceneCarryContext,
 ): Promise<ParagraphScenePlan | null> {
   if (sentences.length === 0) return null;
   const prompts = loadScenePrompt();
@@ -531,6 +621,7 @@ export async function generateScenePlanForParagraph(
     SENTENCE_COUNT: String(sentences.length),
     SCENE_RANGE: sceneRangeFor(sentences.length),
     DURATION: sentences.reduce((sum, sentence) => sum + (sentence.duration ?? 0), 0).toFixed(1),
+    CARRY_CONTEXT: sceneCarryPrompt(carry ?? { usedTitles: [] }),
   });
 
   const text = await chat(prompts.system, prompt, { json: true, temperature: 0.6, signal: ctx.signal });
@@ -1300,6 +1391,8 @@ export async function generateSceneSpecForRange(
   template?: string,
   /** 全局 CARD_THEME 解析后的缺省主题；不传按 dark */
   defaultTheme?: string,
+  /** 跨段衔接状态；重做整段分镜时传入，重做单个场景可不传 */
+  carry?: SceneCarryContext,
 ): Promise<CardSpec | null> {
   if (sentences.length === 0) return null;
   const prompts = loadScenePrompt();
@@ -1307,6 +1400,11 @@ export async function generateSceneSpecForRange(
   const fixed = template
     ? `\n硬性要求：只输出 1 个场景，template 必须是 ${template}，覆盖第 1 到第 ${sentences.length} 句。`
     : "";
+  /*
+   * 指定模板时模板是硬性要求，不能再要求「第一场避开上一场的模板」：
+   * 两者冲突时以指定的模板为准，仍保留已用标题的避重。
+   */
+  const effectiveCarry = template && carry?.previous?.template === template ? { ...carry, previous: undefined } : carry;
   const prompt =
     applyPromptVars(prompts.user, {
       CONTENT: description || body,
@@ -1315,6 +1413,7 @@ export async function generateSceneSpecForRange(
       SENTENCE_COUNT: String(sentences.length),
       SCENE_RANGE: "1",
       DURATION: sentences.reduce((sum, sentence) => sum + (sentence.duration ?? 0), 0).toFixed(1),
+      CARRY_CONTEXT: sceneCarryPrompt(effectiveCarry ?? { usedTitles: [] }),
     }) + fixed;
 
   const text = await chat(prompts.system, prompt, { json: true, temperature: 0.6, signal: ctx.signal });
