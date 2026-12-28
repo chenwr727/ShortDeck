@@ -1556,7 +1556,7 @@ test("ReAct：审稿分数高于历史最高就清零停滞计数（69 → 85 �
   }
 });
 
-test("ReAct：连续 3 版不同的干净稿都不审稿时，下一步只接受 critique_script（B）", async () => {
+test("ReAct：累计 3 版不同的干净稿都不审稿时，下一步只接受 critique_script（B）", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "script-react-"));
   try {
     fs.writeFileSync(path.join(dir, "_html.txt"), REACT_ARTICLE, "utf-8");
@@ -1583,14 +1583,17 @@ test("ReAct：连续 3 版不同的干净稿都不审稿时，下一步只接受
         (m) =>
           m.role === "user" &&
           typeof m.content === "string" &&
-          m.content.includes("连续保存 3 版硬性问题清零的稿子") &&
+          m.content.includes("累计保存 3 版硬性问题清零的稿子") &&
           m.content.includes("只接受 critique_script"),
       ),
     );
     const rejected = fake.calls[4]!.messages.filter((m) => m.role === "tool").at(-1);
     assert.ok(rejected?.role === "tool" && rejected.content.includes("只接受 critique_script"));
     assert.ok(rejected?.role === "tool" && !rejected.content.includes('"saved":true'));
-    assert.ok(logs.some((line) => line.includes("连续 3 版硬性问题清零") || line.includes("只接受 critique_script")));
+    assert.ok(
+      logs.some((line) => line.includes("累计保存 3 版硬性问题清零") && line.includes("下一步只接受 critique_script")),
+    );
+    assert.ok(!logs.some((line) => line.includes("连续 3 版硬性问题清零")));
     // 保存 3 版后审稿、提交，生成的仍是第 3 版（第 4 版越权保存没有生效）
     assert.equal(fake.calls.filter((c) => c.opts.json).length, 1);
   } finally {
@@ -1598,7 +1601,7 @@ test("ReAct：连续 3 版不同的干净稿都不审稿时，下一步只接受
   }
 });
 
-test("ReAct：干净稿保存计数在有硬问题保存或审稿后清零，不会提前强制审稿（B）", async () => {
+test("ReAct：干净稿计数跨过带硬问题的保存不清零，拿到审稿结果才清零（B）", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "script-react-"));
   try {
     fs.writeFileSync(path.join(dir, "_html.txt"), REACT_ARTICLE, "utf-8");
@@ -1615,15 +1618,15 @@ test("ReAct：干净稿保存计数在有硬问题保存或审稿后清零，不
     const fake = makeFakeReply([
       saveCall(1),
       saveCall(2),
-      // 第 3 版带硬问题 → cleanSaves 清零
+      // 第 3 版带硬问题 → 不清零，仍是累计 2 版干净稿
       {
         content: "",
         finishReason: "tool_calls",
         toolCalls: [toolCall("save_script", { script: badScript }, "save-bad")],
       },
-      // 第 4 步：cleanSaves 只有 1 → 仍是全套工具，允许继续 save
+      // 第 4 步：cleanSaves 仍为 2 → 仍是全套工具，允许继续 save；这一步是第 3 版干净稿，触发累计提醒
       saveCall(4),
-      // 审稿后清零 → 改稿保存 1 版也不会触发强制审稿
+      // 第 5 步：累计到 3 版干净稿后，工具收窄为 critique_script；审稿后清零
       critiqueCall("c1"),
       reviewReply(0.6, { mustFix: true, issues: ["结尾是总结"], fidelity: 0.9 }),
       saveCall(5),

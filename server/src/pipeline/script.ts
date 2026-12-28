@@ -48,7 +48,7 @@ const FACT_GATE = 0.6;
 const REVIEW_PASS_RULE = `审稿结果的 overall 达到 threshold（当前为 ${Math.round(REVIEW_THRESHOLD * 100)}，百分制）、无 mustFix、fidelity ≥ ${FACT_GATE}（0~1 分制）、无事实/口径问题`;
 /** 连续几次审稿都没有比历史最高分更高，就判定审稿停滞，不再继续烧步数 */
 const REVIEW_STALL_LIMIT = 3;
-/** 连续保存了几版干净稿还没送审，就强制只接受 critique_script */
+/** 累计保存了多少版干净稿还没审稿，到了就强制只接受 critique_script；中间存过带硬问题的稿不会清零 */
 const CLEAN_SAVES_BEFORE_REVIEW = 3;
 /** 单轮冻结原因的优先级：后面的状态覆盖前面的（提交 > 收尾 > 锁稿 > 审稿 > 动笔 > 正常） */
 type ReactGuard = "normal" | "mustWrite" | "mustReview" | "frozen" | "finishing" | "submitted";
@@ -810,7 +810,7 @@ async function executeTool(
       stuckStreak: number;
       /** 上一次保存的 issue 签名，用于判断这次保存有没有进展 */
       lastIssues: string | null;
-      /** 最近一次审稿之后，连续保存了多少版不同的干净稿 */
+      /** 最近一次审稿之后累计保存了多少版不同的干净稿（硬性问题清零）；中间存过带硬问题的稿不清零，审稿后清零 */
       cleanSaves: number;
       /** 历史最高审稿分（0~1），用于判断新一次审稿有没有比之前更好 */
       bestReview: number;
@@ -998,8 +998,8 @@ async function executeTool(
       const signature = report.issues.join("\n");
       ctx.state.stuckStreak = ctx.state.lastIssues === signature && signature !== "" ? ctx.state.stuckStreak + 1 : 0;
       ctx.state.lastIssues = signature;
-      // 只有硬性问题清零的新版本才算向审稿推进的一步
-      ctx.state.cleanSaves += 1;
+      // 干净稿计数是累计的：带硬问题的保存不清零，直到下一次审稿结果回来才清零
+      if (report.issues.length === 0) ctx.state.cleanSaves += 1;
       const cueIssue = report.issues.some((issue) => issue.includes("字幕"));
       const lengthNote = report.notes.some((note) => note.includes("篇幅"));
       return {
@@ -1314,8 +1314,9 @@ async function runReactScript(
     // 一直没保存过第一版，又已经读了很多步：只接受 save_script，逼模型动笔
     if (!current.script && step > cap) return "mustWrite";
     /*
-     * 还没审稿、硬性问题已清零：连续原样保存，或者连续保存了几版干净稿却没去审稿，
-     * 都只接受 critique_script，避免模型把步数全耗在保存和逐字微调上。
+     * 还没审稿、硬性问题已清零：连续原样保存（stuckStreak），或者累计保存了 3 版干净稿仍没去审稿
+     * （cleanSaves；中间存过带硬问题的稿不清零，拿到审稿结果才清零），都只接受 critique_script，
+     * 避免模型把步数全耗在保存和逐字微调上。
      */
     const clean =
       current.script !== null &&
@@ -1471,8 +1472,8 @@ async function runReactScript(
               error: `硬性问题已清零，现在只接受 critique_script：不要再保存或微调同一版内容，立刻调用 critique_script 拿审稿意见。`,
             }),
             detail: {
-              zh: `连续保存无进展且硬性问题已清零，拒绝 ${name}，只接受 critique_script`,
-              en: `stuck saving with a clean draft; rejected ${name}, only critique_script accepted`,
+              zh: `硬性问题已清零但还需审稿，拒绝 ${name}，只接受 critique_script`,
+              en: `clean draft still needs review; rejected ${name}, only critique_script accepted`,
             },
           };
         } else {
@@ -1527,13 +1528,13 @@ async function runReactScript(
         });
       } else if (
         state.saveCount > savedBefore &&
-        state.cleanSaves === CLEAN_SAVES_BEFORE_REVIEW &&
+        state.cleanSaves >= CLEAN_SAVES_BEFORE_REVIEW &&
         state.critique === null
       ) {
         ctx.log(logText("reactCleanSave", { n: state.cleanSaves }), "warn");
         messages.push({
           role: "user",
-          content: `你已经连续保存 ${state.cleanSaves} 版硬性问题清零的稿子，却还没有审稿。接下来只接受 critique_script：立即调用 critique_script 拿审稿结果，不要继续小改保存。`,
+          content: `你已经累计保存 ${state.cleanSaves} 版硬性问题清零的稿子，却还没有审稿。接下来只接受 critique_script：立即调用 critique_script 拿审稿结果，不要继续小改保存。`,
         });
       }
     }

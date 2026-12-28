@@ -179,8 +179,8 @@ export const LOG_TEXT = {
   },
   reactFailed: { zh: "写稿调用失败：{reason}", en: "Writing call failed: {reason}" },
   reactCleanSave: {
-    zh: "已保存 {n} 版硬性问题清零的稿子仍未审稿，下一步只接受 critique_script",
-    en: "{n} clean scripts saved without review; only critique_script is accepted next",
+    zh: "已累计保存 {n} 版硬性问题清零的稿子仍未审稿（中间存过带硬问题的稿不清零），下一步只接受 critique_script",
+    en: "{n} clean scripts saved in total without review (saves with hard issues don't reset the count); only critique_script is accepted next",
   },
   reactReviewStalled: {
     zh: "审稿连续 3 轮没有进展，已停止：第 {steps} 步，历史最高 {best} 分，最后一轮 {last} 分",
