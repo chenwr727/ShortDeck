@@ -71,6 +71,7 @@
 | `SHORTDECK_LOG_LEVEL` | 后端日志级别，默认 `info` |
 | `SHORTDECK_CACHE_MAX_MB` | 素材缓存上限（MB），默认 2048，超出按最久未用淘汰 |
 | `SHORTDECK_SCRIPT_MAX_STEPS` | ReAct 写稿循环的主步数上限（每一步是一次模型调用），默认 40，可设 4~100。保存第一版前只在约 1/4 步数内提醒动笔、超过 1/2 后只接受 save_script；审稿通过后只接受 submit_script。若主步数用光时仍未提交但已通过审稿并满足硬性校验，最多再给 3 步收尾，因此总计最多调用 `maxSteps + 3` 次；其它情况在主步数用光后停止。仍未提交会判失败；已抓取的正文保留，可点「继续」重跑写稿 |
+| `SHORTDECK_SCRIPT_CONTEXT_KB` | ReAct 写稿对话的上下文预算（KB，按 `JSON.stringify(messages)` 的 UTF-8 字节估算），默认 160，可设 32~4096，非法值回退默认。每一步调用模型前检查：未超预算原样发送；超出时保留开头 system 提示与初始任务说明，从最旧的完整轮次开始整轮丢弃（assistant tool_calls 连同对应 tool 结果一起丢，user 提醒连同其后的 assistant 回复一起丢），最近一轮与当前待处理消息永远保留，并在保留消息前插入一条 system 省略提示说明省略了 N 轮对话。触发时记 `reactContextTrim` 日志，`_script-trace.json` 的 `context` 字段记录累计裁剪轮数 `trimmedTurns`、上下文峰值 `peakBytes` 与最近一次裁剪轮数 `lastTrimmedTurns`。预算只约束历史对话，不截断工具单次返回的原文 |
 | `SHORTDECK_SCRIPT_REVIEW_THRESHOLD` | 审稿通过分，0~1，默认 0.82。另有两道事实闸门：审稿的 fidelity 低于 0.6，或 issues 里出现事实/口径/编造类问题，总分达标也不算通过 |
 
 提示词覆盖层机制见 [prompts.md](prompts.md)。

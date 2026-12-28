@@ -365,6 +365,37 @@ export interface LogLine {
   stage?: string;
 }
 
+/** 成片验收状态：pass = 通过，warn = 通过但有提醒，fail = 不通过 */
+export type QualityStatus = "pass" | "warn" | "fail";
+
+export interface QualityCheck {
+  id: string;
+  status: QualityStatus;
+  detail: string;
+  threshold?: string;
+}
+
+export interface QualityReport {
+  checkedAt: string;
+  probe?: {
+    durationSec: number;
+    width: number;
+    height: number;
+    videoCodec?: string;
+    audioCodec?: string;
+    fps?: string;
+    audioSampleRate?: number;
+    audioChannels?: number;
+  };
+  plannedDurationSec?: number;
+  status: QualityStatus;
+  checks: QualityCheck[];
+  counts: { pass: number; warn: number; fail: number };
+  tools?: { ffmpeg?: string; ffprobe?: string };
+  fingerprint?: string;
+  outputStamp?: string;
+}
+
 export interface TaskState {
   id: string;
   input: string;
@@ -399,6 +430,8 @@ export interface TaskState {
   /** 手动指定的配色与章节时长；null 表示没选过 */
   cardPrefs: CardPrefs | null;
   result: string | null;
+  /** 成片验收报告；无成片或还没验收时为 null */
+  quality?: QualityReport | null;
   /** 失败原因：按失败那一刻的界面语言定稿 */
   error: string | null;
   createdAt: string;

@@ -45,8 +45,18 @@ import {
   transcriptText,
 } from "./cards.js";
 import { ensureParagraphSceneVideo, SCENE_RENDER_VERSION } from "./scenes.js";
+import { checkRenderContract, type ContractReport } from "./selfcheck.js";
 import { transcriptFingerprint } from "./tts.js";
 import { probeVideo } from "../services/probe.js";
+import {
+  analyzeOutput,
+  COMPOSE_META_FILE,
+  readComposeMeta,
+  readQualityReport,
+  writeQualityReport,
+  type ComposeMeta,
+  type QualityContext,
+} from "../services/quality.js";
 import {
   buildAss,
   buildCueMarks,
@@ -65,6 +75,7 @@ import type {
   MaterialManifest,
   TaskContext,
   Transcript,
+  QualityReport,
 } from "../types.js";
 import { stageText, userError } from "../errors.js";
 import { logText } from "../logs.js";
@@ -1124,9 +1135,183 @@ export function outputMarker(output: string): string {
   return `${output}.ok`;
 }
 
-function outputStamp(output: string): string {
+/** 成片文件戳：大小 + mtime 毫秒；验收报告里也记这一份，用于判断报告是否对应这一版成片 */
+export function outputStamp(output: string): string {
   const stat = fs.statSync(output);
   return `${stat.size}:${Math.round(stat.mtimeMs)}`;
+}
+
+/** 读出完成标记里记录的成片指纹（旧格式只有戳时返回 undefined） */
+function markedFingerprint(output: string): string | undefined {
+  try {
+    const text = fs.readFileSync(outputMarker(output), "utf-8").trim();
+    const [fingerprint, stamp] = text.split("\n");
+    return stamp === undefined ? undefined : fingerprint;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 把合成阶段的计划（分辨率、帧率、期望时长、转场、缺卡/兜底计数）写到工作区，
+ * 成片验收在缓存复用路径上也能按同一份计划重放判定。
+ */
+function writeComposeMeta(workspace: string, meta: ComposeMeta): void {
+  fs.writeFileSync(path.join(workspace, COMPOSE_META_FILE), JSON.stringify(meta, null, 2), "utf-8");
+}
+
+/**
+ * 跑成片验收并落盘报告。
+ *
+ * 验收失败或不通过都不影响成片本身：`_output.mp4` 已经写完，报告只是如实记录。
+ * 只有取消信号会让它抛出（由上层按取消处理）。
+ */
+async function runOutputQuality(
+  ctx: TaskContext,
+  output: string,
+  workspace: string,
+  ctxInput: QualityContext,
+  opts: { signal?: AbortSignal } = {},
+): Promise<QualityReport> {
+  const signal = opts.signal ?? ctx.signal;
+  ctx.log(logText("qualityStart"));
+  let report: QualityReport;
+  try {
+    report = await analyzeOutput(output, ctxInput, { signal });
+  } catch (error) {
+    if (signal.aborted || (error instanceof Error && error.name === "AbortError")) throw error;
+    const reason = error instanceof Error ? error.message : String(error);
+    ctx.log(logText("qualityError", { reason }), "warn");
+    report = {
+      checkedAt: new Date().toISOString(),
+      status: "fail",
+      checks: [{ id: "probe", status: "fail", detail: `成片验收出错：${reason}` }],
+      counts: { pass: 0, warn: 0, fail: 1 },
+    };
+  }
+  // 报告写盘失败不影响成片生成
+  writeQualityReport(workspace, report);
+  const summary = report.checks.filter((c) => c.status !== "pass").map((c) => `${c.id}: ${c.detail}`);
+  ctx.log(
+    logText("qualitySummary", {
+      status:
+        report.status === "pass"
+          ? logText("qualityPassed")
+          : report.status === "warn"
+            ? logText("qualityWarnings")
+            : logText("qualityFailed"),
+      pass: report.counts.pass,
+      warn: report.counts.warn,
+      fail: report.counts.fail,
+    }),
+    report.status === "pass" ? "info" : report.status === "warn" ? "warn" : "error",
+  );
+  for (const check of report.checks) {
+    if (check.status === "pass") continue;
+    ctx.log(
+      check.status === "warn"
+        ? logText("qualityItemWarn", { id: check.id, detail: check.detail })
+        : logText("qualityItemFail", { id: check.id, detail: check.detail }),
+      check.status === "warn" ? "warn" : "error",
+    );
+  }
+  if (summary.length === 0) ctx.log(logText("qualityItemPass", { id: "all", detail: "全部验收项通过" }));
+  return report;
+}
+
+/** 验收报告是否仍然对得上这一版成片：文件在、指纹与文件戳都一致 */
+export function isQualityReportCurrent(output: string, workspace: string, fingerprint?: string): boolean {
+  try {
+    if (!fs.existsSync(output)) return false;
+    const report = readQualityReport(workspace);
+    if (!report) return false;
+    if (outputStamp(output) !== report.outputStamp) return false;
+    const marked = markedFingerprint(output);
+    if (fingerprint !== undefined && marked !== undefined && marked !== fingerprint) return false;
+    if (fingerprint !== undefined && report.fingerprint !== undefined && report.fingerprint !== fingerprint) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 渲染前契约自检：对账台词/配音/素材/卡片区间/分镜覆盖/文字溢出。
+ *
+ * error（阻断项）直接终止合成并说明原因，不浪费后续渲染；warning 只记日志提醒，不拦。
+ * 通过时返回报告，调用方可留作调试。
+ */
+export const CONTRACT_REPORT_FILE = "_contract-report.json";
+
+export function enforceRenderContract(
+  ctx: TaskContext,
+  transcript: Transcript,
+  audio: AudioManifest,
+  material: MaterialManifest,
+  cards: CardManifest | null | undefined,
+): ContractReport {
+  ctx.log(logText("contractStart"));
+  const report = checkRenderContract({
+    transcript,
+    audio,
+    material,
+    cards,
+    width: ctx.options.width,
+    height: ctx.options.height,
+  });
+  // 报告落盘只用于事后排查，写不进去不影响合成
+  try {
+    fs.writeFileSync(
+      path.join(ctx.workspace, CONTRACT_REPORT_FILE),
+      JSON.stringify({ checkedAt: new Date().toISOString(), ...report }, null, 2),
+      "utf-8",
+    );
+  } catch {
+    // 忽略
+  }
+  for (const issue of report.issues) {
+    ctx.log(
+      issue.level === "error"
+        ? logText("contractItemError", { code: issue.code, detail: issue.message })
+        : logText("contractItemWarn", { code: issue.code, detail: issue.message }),
+      issue.level === "error" ? "error" : "warn",
+    );
+  }
+  if (!report.ok) {
+    ctx.log(logText("contractBlocked", { errors: report.counts.error, warnings: report.counts.warning }), "error");
+    const detail = report.errors
+      .slice(0, 3)
+      .map((issue) => issue.message)
+      .join("；");
+    throw userError("renderContractFailed", 500, { errors: report.counts.error, detail });
+  }
+  ctx.log(logText("contractPassed", { errors: report.counts.error, warnings: report.counts.warning }));
+  return report;
+}
+
+/** 验收上下文：计划时长来自排好的时间轴 + 片头片尾章节卡，缺卡/兜底计数与是否有版式卡由合成过程传入 */
+function buildQualityContext(
+  ctx: TaskContext,
+  fps: number,
+  fingerprint: string,
+  output: string,
+  planned: { expectedDurationSec: number; transitionSec: number },
+  counts: { missingCards: number; fallbackSections: number; cardsExpected?: boolean },
+): QualityContext {
+  return {
+    width: ctx.options.width,
+    height: ctx.options.height,
+    fps,
+    expectedDurationSec: planned.expectedDurationSec,
+    transitionSec: planned.transitionSec,
+    missingCards: counts.missingCards,
+    ...(counts.cardsExpected !== undefined ? { cardsExpected: counts.cardsExpected } : {}),
+    fallbackSections: counts.fallbackSections,
+    fingerprint,
+    outputStamp: outputStamp(output),
+  };
 }
 
 /**
@@ -1339,6 +1524,31 @@ export async function runComposeStage(
 
   if (isComposedOutput(output, fingerprint)) {
     ctx.log(logText("reuseOutput"));
+    // 缓存命中也保证有对得上这一版成片的验收报告：旧任务没有报告、或报告与文件戳不符时补跑一次
+    if (!isQualityReportCurrent(output, ctx.workspace, fingerprint)) {
+      const meta = readComposeMeta(ctx.workspace, fingerprint);
+      const reusedCtx: QualityContext = meta
+        ? {
+            width: meta.width,
+            height: meta.height,
+            fps: meta.fps,
+            ...(meta.expectedDurationSec !== undefined ? { expectedDurationSec: meta.expectedDurationSec } : {}),
+            ...(meta.transitionSec !== undefined ? { transitionSec: meta.transitionSec } : {}),
+            ...(meta.missingCards !== undefined ? { missingCards: meta.missingCards } : {}),
+            ...(meta.cardsExpected !== undefined ? { cardsExpected: meta.cardsExpected } : {}),
+            ...(meta.fallbackSections !== undefined ? { fallbackSections: meta.fallbackSections } : {}),
+            fingerprint,
+            outputStamp: outputStamp(output),
+          }
+        : {
+            width: ctx.options.width,
+            height: ctx.options.height,
+            fps,
+            fingerprint,
+            outputStamp: outputStamp(output),
+          };
+      await runOutputQuality(ctx, output, ctx.workspace, reusedCtx, { signal: ctx.signal });
+    }
     ctx.markStage("compose", "skipped", stageText("cached"));
     return output;
   }
@@ -1350,6 +1560,7 @@ export async function runComposeStage(
   fs.rmSync(marker, { force: true });
 
   ctx.markStage("compose", "running");
+  enforceRenderContract(ctx, transcript, audio, material, cards);
   const clipsDir = ensureDir(path.join(ctx.workspace, "clips"));
   const subsDir = ensureDir(path.join(ctx.workspace, "subs"));
 
@@ -1372,6 +1583,8 @@ export async function runComposeStage(
   let outroActualSec = 0;
   /** 已确认的版式卡渲染失败数：成片会缺这些卡，末尾要明确告诉用户 */
   let missingCards = 0;
+  /** 没有可用实拍素材、用设计卡/分镜兜底的段落数 */
+  let fallbackSections = 0;
 
   // 清单里已定好片头/章节/片尾，这里只负责渲染与拼接
   const cardChapters = new Map<number, CardSpec>();
@@ -1598,6 +1811,7 @@ export async function runComposeStage(
         if (file) {
           materialPaths.push(file);
           cardAsWhole = true;
+          fallbackSections++;
           ctx.log(logText("infoCardReplaces", { n: plan.index, title: infoSpec.title }));
         } else {
           missingCards++;
@@ -1632,6 +1846,7 @@ export async function runComposeStage(
       if (built) {
         materialPaths.push(built.file);
         cardAsWhole = true;
+        fallbackSections++;
         sceneSpecs = scenePlan.scenes.map((scene) => scene.spec);
         ctx.log(logText("sceneVideoUsed", { n: plan.index, count: built.scenes.length }));
       } else {
@@ -1642,6 +1857,7 @@ export async function runComposeStage(
     // 没有整段卡片/场景时才挑素材：有素材就正常渲染，没素材就出设计卡兜底
     if (materialPaths.length === 0) {
       if (materialItem.fallback || !materialItem.videoPath || !fs.existsSync(materialItem.videoPath)) {
+        fallbackSections++;
         materialPaths.push(
           await renderFallbackCard(ctx, plan, clipsDir, fps, highlightAccent, cardTheme(cfg), animationStyle(cfg)),
         );
@@ -1924,6 +2140,43 @@ export async function runComposeStage(
   }
   // 合完才写完成标记：指纹 + 文件戳，下次复用前两样都要对得上
   fs.writeFileSync(marker, `${fingerprint}\n${outputStamp(output)}`, "utf-8");
+
+  // 计划元数据：缓存复用时靠它还原期望时长与业务告警计数，不必重跑合成
+  const plannedDurationSec = Math.round(totalDurationMs / 100) / 10;
+  const meta: ComposeMeta = {
+    fingerprint,
+    width: ctx.options.width,
+    height: ctx.options.height,
+    fps,
+    expectedDurationSec: plannedDurationSec,
+    transitionSec: withTransitions ? transition : 0,
+    missingCards,
+    cardsExpected: Boolean(cards?.items.length),
+    fallbackSections,
+  };
+  try {
+    writeComposeMeta(ctx.workspace, meta);
+  } catch {
+    // 元数据写不下只影响下次缓存复用的验收，不影响本次成片
+  }
+
+  /*
+   * 成片验收：对最终交付物做一次真实探测（容器/分辨率/帧率/音视频流/时长漂移/黑场/音量/长静音），
+   * 结果写 _quality-report.json 供界面展示与事后复查；报告不通过也不删除成片。
+   */
+  await runOutputQuality(
+    ctx,
+    output,
+    ctx.workspace,
+    buildQualityContext(
+      ctx,
+      fps,
+      fingerprint,
+      output,
+      { expectedDurationSec: plannedDurationSec, transitionSec: withTransitions ? transition : 0 },
+      { missingCards, fallbackSections, cardsExpected: Boolean(cards?.items.length) },
+    ),
+  );
 
   /*
    * 顺手抽一帧当封面。成片开头是 fade-in 的黑场，播放器首屏没有 poster 就是一块黑；

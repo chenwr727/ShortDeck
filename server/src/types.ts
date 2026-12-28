@@ -421,6 +421,48 @@ export interface LogLine {
   stage?: string;
 }
 
+/** 成片验收单项结果：pass = 通过，warn = 通过但有提醒，fail = 不通过 */
+export type QualityStatus = "pass" | "warn" | "fail";
+
+export interface QualityCheck {
+  /** 稳定标识：container / resolution / fps / video-codec / audio-codec / video-stream / audio-stream / duration / black / volume / silence / clipping / missing-cards */
+  id: string;
+  status: QualityStatus;
+  /** 给人看的细节（数字 + 单位或文件名），面向中文 */
+  detail: string;
+  /** 判定阈值，便于前端展示与复测对照 */
+  threshold?: string;
+}
+
+export interface QualityReport {
+  /** 检查时间（ISO） */
+  checkedAt: string;
+  /** 成片规格（探测成功时给出） */
+  probe?: {
+    durationSec: number;
+    width: number;
+    height: number;
+    videoCodec?: string;
+    audioCodec?: string;
+    fps?: string;
+    audioSampleRate?: number;
+    audioChannels?: number;
+  };
+  /** 期望时长（按时间轴计划，非片段相加），用于时长漂移判定 */
+  plannedDurationSec?: number;
+  /** 汇总状态：任一 fail → fail；否则有 warn → warn；否则 pass */
+  status: QualityStatus;
+  checks: QualityCheck[];
+  /** 各状态计数 */
+  counts: { pass: number; warn: number; fail: number };
+  /** 写报告时的二进制版本标识（ffmpeg -version 首行），便于复测 */
+  tools?: { ffmpeg?: string; ffprobe?: string };
+  /** 成片指纹：只有与当前参数算出的指纹一致时，报告才对得上这一版成片 */
+  fingerprint?: string;
+  /** 成片文件戳（大小:时间戳），文件被替换后旧报告失效 */
+  outputStamp?: string;
+}
+
 export interface TaskState {
   id: string;
   input: string;
@@ -437,6 +479,8 @@ export interface TaskState {
   /** 手动指定的配色与章节时长；null 表示没选过，跟随 AI 与配置 */
   cardPrefs: CardPrefs | null;
   result: string | null;
+  /** 成片验收报告：最后一次合成跑完后的验收结果；生成中 / 无成片时为 null */
+  quality?: QualityReport | null;
   /** 失败原因：按失败那一刻的界面语言定稿 */
   error: string | null;
   createdAt: string;

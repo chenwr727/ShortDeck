@@ -714,6 +714,11 @@ body.electron.mac .tb-inner {
   background: color-mix(in srgb, var(--aisv-ok) 10%, transparent);
 }
 
+.pill.warn {
+  color: var(--aisv-warn-label);
+  background: color-mix(in srgb, var(--aisv-warn) 10%, transparent);
+}
+
 .pill.bad,
 .pill.error {
   color: var(--aisv-bad);
@@ -1560,6 +1565,130 @@ body.electron.mac .tb-inner {
 /* 父容器高度 auto 时 100% 无参照，这里沿用 .player 的绝对上限 */
 .panel-stage .player {
   margin: 0;
+}
+
+/* ---------- 成片验收 ---------- */
+
+.quality-panel {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: var(--aisv-radius-md);
+  background: var(--aisv-bg-layer-2);
+  border: 0.5px solid var(--aisv-border-l2);
+}
+
+.quality-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.quality-title {
+  font-size: var(--aisv-font-size-sm);
+  font-weight: 600;
+  color: var(--aisv-label-primary);
+}
+
+.quality-counts {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--aisv-font-size-xs);
+  color: var(--aisv-label-tertiary);
+}
+
+.quality-toggle {
+  flex: none;
+  font-size: var(--aisv-font-size-xs);
+  padding: 4px 10px;
+}
+
+.quality-bar {
+  display: flex;
+  height: 4px;
+  margin: 9px 0 6px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--aisv-bg-layer-3);
+}
+
+.quality-bar-pass {
+  background: var(--aisv-ok);
+}
+
+.quality-bar-warn {
+  background: var(--aisv-warn);
+}
+
+.quality-bar-fail {
+  background: var(--aisv-bad);
+}
+
+.quality-probe {
+  margin: 4px 0 0;
+  font-family: var(--aisv-font-code);
+  font-size: var(--aisv-font-size-xs);
+  color: var(--aisv-label-tertiary);
+}
+
+.quality-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+}
+
+.quality-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 0;
+  border-top: 0.5px solid var(--aisv-border-l2);
+  font-size: var(--aisv-font-size-xs);
+  line-height: 1.6;
+}
+
+.quality-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--aisv-ok);
+  transform: translateY(-1px);
+}
+
+.quality-dot.warn {
+  background: var(--aisv-warn);
+}
+
+.quality-dot.fail {
+  background: var(--aisv-bad);
+}
+
+.quality-item-name {
+  flex: none;
+  min-width: 72px;
+  font-weight: 500;
+  color: var(--aisv-label-secondary);
+}
+
+.quality-item-detail {
+  flex: 1;
+  min-width: 0;
+  color: var(--aisv-label-tertiary);
+  word-break: break-word;
+}
+
+.quality-item.fail .quality-item-detail {
+  color: var(--aisv-bad-label);
+}
+
+.quality-item.warn .quality-item-detail {
+  color: var(--aisv-warn-label);
+}
+
+.quality-note {
+  margin: 8px 0 0;
+  font-size: var(--aisv-font-size-xs);
 }
 
 .audio-summary {

@@ -199,6 +199,10 @@ export const LOG_TEXT = {
     en: "No reviewed script was accepted within {steps} steps; stopping",
   },
   reactSubmitted: { zh: "ReAct 提交通过：{title}", en: "ReAct script submitted: {title}" },
+  reactContextTrim: {
+    zh: "第 {step} 步上下文约 {bytes} KB，超过预算 {budget} KB：已裁掉较早的 {turns} 轮对话（保留系统提示、任务说明和最近几步）",
+    en: "Step {step}: context ~{bytes} KB exceeds the {budget} KB budget; dropped {turns} earlier turn(s) (system prompt, task brief and recent steps kept)",
+  },
   scriptReadyLog: { zh: "剧本已就绪：{title}", en: "Script ready: {title}" },
 
   // ——— 配音（tts.ts）———
@@ -383,6 +387,28 @@ export const LOG_TEXT = {
     en: "Info layer “{title}” failed to render: {reason}",
   },
 
+  // ——— 预渲染契约自检（selfcheck.ts，由合成阶段调用）———
+  contractStart: {
+    zh: "开始预渲染契约自检：对账台词 / 配音 / 素材 / 卡片区间与分镜覆盖",
+    en: "Checking the render contract: lines vs. voice-over vs. footage vs. card ranges and scene coverage",
+  },
+  contractPassed: {
+    zh: "预渲染契约自检通过：{errors} 项阻断，{warnings} 项提醒",
+    en: "Render contract check passed: {errors} blocking issue(s), {warnings} warning(s)",
+  },
+  contractBlocked: {
+    zh: "预渲染契约自检未通过：{errors} 项阻断，{warnings} 项提醒，已停止合成",
+    en: "Render contract check failed: {errors} blocking issue(s), {warnings} warning(s); composition stopped",
+  },
+  contractItemError: {
+    zh: "契约阻断 {code}：{detail}",
+    en: "Contract blocker {code}: {detail}",
+  },
+  contractItemWarn: {
+    zh: "契约提醒 {code}：{detail}",
+    en: "Contract warning {code}: {detail}",
+  },
+
   // ——— 合成（compose.ts）———
   designCardUsed: {
     zh: "第 {n} 段使用设计卡：「{quote}」",
@@ -497,6 +523,24 @@ export const LOG_TEXT = {
   missingCards: {
     zh: "注意：本次成片缺少 {n} 张已确认的版式卡",
     en: "Heads-up: this video is missing {n} confirmed cards",
+  },
+  qualityStart: {
+    zh: "开始验收成片：检查容器、分辨率、帧率、音轨、黑场、静音/削波与时长",
+    en: "Checking the final cut: container, resolution, frame rate, audio track, black frames, silence/clipping and duration",
+  },
+  qualitySummary: {
+    zh: "成片验收：{status}（{pass} 项通过，{warn} 项提醒，{fail} 项未通过）",
+    en: "Final-cut check: {status} ({pass} passed, {warn} warnings, {fail} failed)",
+  },
+  qualityPassed: { zh: "通过", en: "passed" },
+  qualityWarnings: { zh: "通过（有提醒）", en: "passed with warnings" },
+  qualityFailed: { zh: "未通过", en: "failed" },
+  qualityItemPass: { zh: "验收项 {id} 通过：{detail}", en: "Check {id} passed: {detail}" },
+  qualityItemWarn: { zh: "验收提醒 {id}：{detail}", en: "Check {id} warning: {detail}" },
+  qualityItemFail: { zh: "验收未通过 {id}：{detail}", en: "Check {id} failed: {detail}" },
+  qualityError: {
+    zh: "成片验收自身出错（不影响成片生成）：{reason}",
+    en: "The final-cut check itself errored (the video is unaffected): {reason}",
   },
 
   // ——— 抓取（fetcher.ts）———

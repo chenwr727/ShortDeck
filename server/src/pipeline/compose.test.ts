@@ -9,11 +9,17 @@ import {
   applyCoverFadeIn,
   clipSignature,
   composeFingerprint,
+  enforceRenderContract,
   infoCardKey,
   isComposedOutput,
+  isQualityReportCurrent,
+  outputMarker,
+  outputStamp,
   planParagraphs,
   shotDurations,
 } from "./compose.js";
+import { errorMessage } from "../errors.js";
+import { QUALITY_REPORT_FILE } from "../services/quality.js";
 
 const TIMELINE = { titleDuration: 1.6, interval: 0.2, padLead: 0, padTail: 0 };
 
@@ -470,4 +476,94 @@ test("动效档位进入成片指纹：非 standard 必须重合成，standard �
   assert.notEqual(fp({ ANIMATION_STYLE: "calm" }), plain, "切到 calm 后旧成片必须重合成");
   assert.notEqual(fp({ ANIMATION_STYLE: "lively" }), plain, "切到 lively 后旧成片必须重合成");
   assert.notEqual(fp({ ANIMATION_STYLE: "calm" }), fp({ ANIMATION_STYLE: "lively" }));
+});
+
+test("成片验收报告与成片文件戳/指纹对得上才算当前，文件被换或报告缺失即失效", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aisv-quality-"));
+  try {
+    const output = path.join(dir, "_output.mp4");
+    fs.writeFileSync(output, "fake-mp4-bytes", "utf-8");
+    fs.writeFileSync(outputMarker(output), `fp-1\n${outputStamp(output)}`, "utf-8");
+    const report = {
+      checkedAt: new Date().toISOString(),
+      status: "pass",
+      checks: [{ id: "container", status: "pass", detail: "MP4 容器" }],
+      counts: { pass: 1, warn: 0, fail: 0 },
+      fingerprint: "fp-1",
+      outputStamp: outputStamp(output),
+    };
+    fs.writeFileSync(path.join(dir, QUALITY_REPORT_FILE), JSON.stringify(report), "utf-8");
+
+    assert.equal(isQualityReportCurrent(output, dir, "fp-1"), true, "指纹与文件戳一致时为当前报告");
+    assert.equal(isQualityReportCurrent(output, dir, "fp-2"), false, "参数指纹变了旧报告失效");
+    assert.equal(isQualityReportCurrent(output, dir), true, "不传指纹时只核对文件戳");
+
+    // 成片被改写：大小/时间戳变了，旧报告失效
+    fs.writeFileSync(output, "fake-mp4-bytes-changed-size", "utf-8");
+    assert.equal(isQualityReportCurrent(output, dir, "fp-1"), false);
+
+    // 报告被删 / 成片被删
+    fs.rmSync(path.join(dir, QUALITY_REPORT_FILE));
+    assert.equal(isQualityReportCurrent(output, dir, "fp-1"), false);
+    fs.rmSync(output);
+    assert.equal(isQualityReportCurrent(output, dir, "fp-1"), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("渲染前契约自检：对得上就通过并记日志；句数与配音不等时停止合成并说明原因", () => {
+  const ctx = {
+    input: "主题",
+    options: { width: 1080, height: 1920, fps: 24 },
+    workspace: path.join(os.tmpdir(), "aisv-ws"),
+    signal: new AbortController().signal,
+    log: (text: string | { zh: string; en: string }, level?: string) => {
+      logs.push(`${level ?? "info"}:${typeof text === "string" ? text : text.zh}`);
+    },
+    markStage: () => {},
+  } as unknown as TaskContext;
+  const logs: string[] = [];
+  const transcript = transcriptOf([{ speaker: "小简", contents: ["第一句"] }]);
+  const audio = audioOf([2]);
+  const material = {
+    source: "pexels",
+    items: [
+      {
+        id: 1,
+        paragraph: 1,
+        url: "https://example.com/a.mp4",
+        duration: 4,
+        searchTerms: [],
+        // 指向一个真实存在的文件，避免触发素材缺失提醒
+        videoPath: process.execPath,
+      },
+    ],
+  } as unknown as MaterialManifest;
+
+  const report = enforceRenderContract(ctx, transcript, audio, material, null);
+  assert.equal(report.ok, true);
+  assert.ok(logs.some((line) => line.includes("预渲染契约自检通过")));
+
+  // 台词 2 句但配音只有 1 条：句数不等 → 阻断
+  const twoSentences = transcriptOf([{ speaker: "小简", contents: ["第一句", "第二句"] }]);
+  logs.length = 0;
+  let thrown: unknown;
+  try {
+    enforceRenderContract(ctx, twoSentences, audio, material, null);
+  } catch (error) {
+    thrown = error;
+  }
+  assert.ok(thrown, "应当抛出契约失败");
+  const message = errorMessage(thrown, "zh");
+  assert.ok(message.includes("渲染前契约自检未通过"), message);
+  assert.ok(message.includes("段") || message.includes("配音") || message.includes("句"), message);
+  assert.ok(
+    logs.some((line) => line.includes("预渲染契约自检未通过")),
+    "应记阻断日志",
+  );
+  assert.ok(
+    logs.some((line) => line.startsWith("error:契约阻断")),
+    "应逐条记阻断项",
+  );
 });

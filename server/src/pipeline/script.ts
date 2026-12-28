@@ -1194,6 +1194,145 @@ async function executeTool(
   }
 }
 
+/* ------------------------------ ReAct 上下文预算 ------------------------------ */
+
+/** 上下文预算默认 160 KB；SHORTDECK_SCRIPT_CONTEXT_KB 可调为 32~4096 KB，非法值回退默认 */
+const SCRIPT_CONTEXT_DEFAULT_KB = 160;
+const SCRIPT_CONTEXT_MIN_KB = 32;
+const SCRIPT_CONTEXT_MAX_KB = 4096;
+const SCRIPT_CONTEXT_DEFAULT_BYTES = SCRIPT_CONTEXT_DEFAULT_KB * 1024;
+/** 裁剪后插在保留消息前的省略提示前缀；再次裁剪时按前缀替换旧提示，不叠加 */
+const CONTEXT_TRIM_MARK = "[context-trimmed]";
+
+/** 解析 SHORTDECK_SCRIPT_CONTEXT_KB（KB）：32~4096 内生效，空值/非数字/越界回退默认 160 KB，返回字节数 */
+export function scriptContextBudgetBytes(raw?: string | number | null): number {
+  const kb = Number(raw);
+  return Number.isFinite(kb) && kb >= SCRIPT_CONTEXT_MIN_KB && kb <= SCRIPT_CONTEXT_MAX_KB
+    ? Math.floor(kb * 1024)
+    : SCRIPT_CONTEXT_DEFAULT_BYTES;
+}
+
+/** 上下文体积估算：JSON.stringify(messages) 的 UTF-8 字节数 */
+function contextBytes(messages: LlmMessage[]): number {
+  return Buffer.byteLength(JSON.stringify(messages), "utf-8");
+}
+
+function trimNote(turns: number): LlmMessage {
+  return {
+    role: "system",
+    content:
+      `${CONTEXT_TRIM_MARK} ${turns} earlier turn(s) were omitted to keep this conversation within its context budget. ` +
+      "The task and the most recent turns are intact; use the tools again if you need details from the omitted history.",
+  };
+}
+
+function isTrimNote(message: LlmMessage): boolean {
+  return message.role === "system" && message.content.startsWith(CONTEXT_TRIM_MARK);
+}
+
+/** 从旧的省略提示里读出此前已累计省略的轮数，重新裁剪时接着累加 */
+function omittedTurns(body: LlmMessage[]): number {
+  let total = 0;
+  for (const message of body) {
+    if (message.role !== "system" || !isTrimNote(message)) continue;
+    const count = Number(/^\[context-trimmed\] (\d+)/.exec(message.content)?.[1] ?? 0);
+    if (Number.isFinite(count)) total += count;
+  }
+  return total;
+}
+
+/**
+ * 把 system + 初始 user 之外的对话切成「完整轮次」：
+ * tool 结果永远跟着发起它的 assistant；user 提醒与后面的 assistant 回复同组。
+ */
+function splitReactTurns(body: LlmMessage[]): LlmMessage[][] {
+  const turns: LlmMessage[][] = [];
+  let current: LlmMessage[] = [];
+  const flush = () => {
+    if (current.length > 0) turns.push(current);
+    current = [];
+  };
+  for (const message of body) {
+    const opensTurn =
+      message.role === "system" ||
+      (message.role === "user" && current.length > 0 && current.some((m) => m.role !== "user")) ||
+      (message.role === "assistant" && current.length > 0 && !current.every((m) => m.role === "user"));
+    if (opensTurn) flush();
+    current.push(message);
+  }
+  flush();
+  return turns;
+}
+
+/** 这一组的 tool_calls 与 tool 结果是否在组内完全配对；只有配对闭合的轮次才允许整组丢弃 */
+function selfContainedTurn(turn: LlmMessage[]): boolean {
+  const pending = new Set<string>();
+  for (const message of turn) {
+    if (message.role === "assistant") {
+      if (pending.size > 0) return false;
+      for (const call of message.tool_calls ?? []) pending.add(call.id);
+    } else if (message.role === "tool") {
+      if (!pending.has(message.tool_call_id)) return false;
+      pending.delete(message.tool_call_id);
+    } else if (pending.size > 0) {
+      return false;
+    }
+  }
+  return pending.size === 0;
+}
+
+export interface ReactContextFit {
+  /** 实际交给模型的消息：触发裁剪时在开头 system + 初始 user 之后插入省略提示，并整轮丢弃较旧的对话 */
+  messages: LlmMessage[];
+  /** 本次裁掉的完整轮数（未触发为 0） */
+  trimmedTurns: number;
+  /** 输入消息的 JSON UTF-8 字节数（裁剪前） */
+  bytes: number;
+}
+
+/**
+ * 按 UTF-8 字节预算裁剪 ReAct 对话（纯函数，不改入参）：
+ * - 开头 system 提示与初始 user 任务说明永远保留；
+ * - 超预算时从最旧的完整轮次开始整组丢弃，绝不拆开 assistant tool_calls 与它的 tool 结果；
+ * - 最近一轮（最后一个含 assistant 的轮次）与其后当前待处理的提醒永远保留，哪怕单独就超出预算；
+ * - 触发裁剪时在保留消息前插入一条 system 省略提示（再次裁剪只保留一条并累加省略轮数）。
+ */
+export function fitReactContext(
+  messages: LlmMessage[],
+  budgetBytes: number = SCRIPT_CONTEXT_DEFAULT_BYTES,
+): ReactContextFit {
+  const bytes = contextBytes(messages);
+  const budget =
+    Number.isFinite(budgetBytes) && budgetBytes > 0 ? Math.floor(budgetBytes) : SCRIPT_CONTEXT_DEFAULT_BYTES;
+  if (bytes <= budget) return { messages, trimmedTurns: 0, bytes };
+  const head = messages.slice(0, 2);
+  const body = messages.slice(2).filter((message) => !isTrimNote(message));
+  const turns = splitReactTurns(body);
+  // 最近一轮（最后一个包含 assistant 的轮次）与其后的当前待处理消息永远保留
+  let protectedFrom = -1;
+  for (let i = turns.length - 1; i >= 0; i -= 1) {
+    if (turns[i]!.some((message) => message.role === "assistant")) {
+      protectedFrom = i;
+      break;
+    }
+  }
+  if (protectedFrom <= 0) return { messages, trimmedTurns: 0, bytes };
+  // 只能从最旧的轮次开始丢，遇到不闭合/不可丢的轮次就停
+  let maxDroppable = 0;
+  while (maxDroppable < protectedFrom && selfContainedTurn(turns[maxDroppable]!)) maxDroppable += 1;
+  if (maxDroppable === 0) return { messages, trimmedTurns: 0, bytes };
+  const omitted = omittedTurns(messages.slice(2));
+  let kept = messages;
+  let trimmedTurns = 0;
+  for (let drop = 1; drop <= maxDroppable; drop += 1) {
+    const candidate: LlmMessage[] = [...head, trimNote(omitted + drop), ...turns.slice(drop).flat()];
+    kept = candidate;
+    trimmedTurns = drop;
+    if (contextBytes(candidate) <= budget) break;
+  }
+  return { messages: kept, trimmedTurns, bytes };
+}
+
 export interface ScriptRunOptions {
   /** 单测注入替身；缺省走真实 LLM */
   reply?: (messages: LlmMessage[], opts: ReplyOptions) => Promise<LlmReply>;
@@ -1201,6 +1340,8 @@ export interface ScriptRunOptions {
   maxSteps?: number;
   /** 审稿通过后的收尾步数 */
   graceSteps?: number;
+  /** 覆盖 SHORTDECK_SCRIPT_CONTEXT_KB（单位：字节；非法或非正数回退默认 160 KB） */
+  budgetBytes?: number;
 }
 
 interface TraceStep {
@@ -1232,6 +1373,10 @@ async function runReactScript(
   const maxSteps = options.maxSteps ?? MAX_REACT_STEPS;
   const graceSteps = options.graceSteps ?? GRACE_STEPS;
   const reply = options.reply ?? chatReply;
+  const rawBudget = options.budgetBytes ?? scriptContextBudgetBytes(process.env.SHORTDECK_SCRIPT_CONTEXT_KB);
+  /** ReAct 对话的 UTF-8 字节预算：超出后从最旧的完整轮次开始整轮丢弃 */
+  const contextBudget =
+    Number.isFinite(rawBudget) && rawBudget > 0 ? Math.floor(rawBudget) : SCRIPT_CONTEXT_DEFAULT_BYTES;
 
   const styleLabel: Record<PromptSource, string> = {
     podcast: "播客（两人对谈）",
@@ -1287,6 +1432,8 @@ async function runReactScript(
     state,
   };
   const steps: TraceStep[] = [];
+  /** 上下文预算统计，写进 _script-trace.json 的 context 字段 */
+  const contextStats = { trimmedTurns: 0, peakBytes: 0, lastTrimmedTurns: 0 };
 
   const readyToSubmit = (): boolean => {
     if (!state.script || !state.critique || state.submitted) return false;
@@ -1372,6 +1519,23 @@ async function runReactScript(
       if (step > maxSteps && stepGuard !== "finishing") break;
       const tools = toolsFor(stepGuard);
       stepsUsed = step;
+      // 每步调用模型前按预算裁剪历史：保留开头 system + 初始 user 与最近一轮，优先丢最旧的完整轮次
+      const fitted = fitReactContext(messages, contextBudget);
+      contextStats.peakBytes = Math.max(contextStats.peakBytes, fitted.bytes);
+      if (fitted.trimmedTurns > 0) {
+        messages.splice(0, messages.length, ...fitted.messages);
+        contextStats.trimmedTurns += fitted.trimmedTurns;
+        contextStats.lastTrimmedTurns = fitted.trimmedTurns;
+        ctx.log(
+          logText("reactContextTrim", {
+            step,
+            bytes: Math.round(fitted.bytes / 1024),
+            budget: Math.round(contextBudget / 1024),
+            turns: fitted.trimmedTurns,
+          }),
+          "info",
+        );
+      }
       const t0 = Date.now();
       let answer: LlmReply;
       try {
@@ -1559,6 +1723,7 @@ async function runReactScript(
       saveCount: state.saveCount,
       stepsUsed,
       stopReason,
+      context: contextStats,
     };
     try {
       fs.writeFileSync(path.join(ctx.workspace, FILES.trace), JSON.stringify(trace, null, 2), "utf-8");

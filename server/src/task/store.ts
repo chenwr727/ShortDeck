@@ -97,6 +97,7 @@ function normalize(raw: unknown, name: string): TaskState | null {
     cards: obj.cards ?? null,
     cardPrefs: normalizePrefs(obj.cardPrefs),
     result: typeof obj.result === "string" ? obj.result : null,
+    quality: obj.quality && typeof obj.quality === "object" ? obj.quality : null,
     error: typeof obj.error === "string" ? obj.error : null,
     createdAt: typeof obj.createdAt === "string" ? obj.createdAt : now,
     updatedAt: typeof obj.updatedAt === "string" ? obj.updatedAt : now,

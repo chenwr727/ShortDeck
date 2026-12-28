@@ -254,6 +254,10 @@ export const ERRORS = {
   },
   noComposeParagraphs: { zh: "没有可合成的段落", en: "No sections to compose" },
   composeMissingClip: { zh: "第 {n} 段缺少素材", en: "Section {n} is missing its footage" },
+  renderContractFailed: {
+    zh: "渲染前契约自检未通过（{errors} 项阻断）：{detail}",
+    en: "The render contract check failed ({errors} blocking issue(s)): {detail}",
+  },
   composing: {
     zh: "正在合成，等这一版出来再改参数",
     en: "Rendering in progress. Wait for this version before changing settings.",

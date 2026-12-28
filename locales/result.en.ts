@@ -18,4 +18,13 @@ export const result = {
   revealFailed: "Couldn't reveal the file",
   showInFolder: "Show in folder",
   title: "Final cut",
+  qualityTitle: "Final-cut check",
+  qualityPass: "Passed",
+  qualityWarn: "Passed with warnings",
+  qualityFail: "Failed",
+  qualityCounts: "{pass} passed · {warn} warnings · {fail} failed",
+  qualityNoReport: "This cut has no check report yet. Regenerate the video to add one.",
+  qualityMore: "Show check details",
+  qualityLess: "Hide check details",
+  qualityNote: "Checks only record what was found; a failed check does not delete the video.",
 } satisfies Record<ResultKey, string>;

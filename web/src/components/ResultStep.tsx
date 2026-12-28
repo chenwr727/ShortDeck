@@ -4,6 +4,7 @@ import { useT } from "../i18n";
 import { COMPOSE_STAGE_IDS } from "../phases";
 import type { Meta, TaskState } from "../types";
 import { ConfigSection, Panel } from "./Panel";
+import { QualityPanel } from "./QualityPanel";
 import { LogPanel, StageList } from "./StageList";
 import { stepLayout, type StepStage } from "./stepLayout";
 
@@ -215,6 +216,8 @@ export function ResultStep(props: ResultStepProps) {
             <p className="hint">{t("result.noOutput")}</p>
           )}
         </div>
+
+        <QualityPanel report={task.quality} hasVideo={hasVideo} />
       </div>
 
       {error && <div className="alert">{error}</div>}

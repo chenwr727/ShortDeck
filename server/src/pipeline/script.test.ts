@@ -10,11 +10,13 @@ import {
   critiquePassed,
   factCertaintyIssues,
   factNumberIssues,
+  fitReactContext,
   hasFactualIssue,
   needsRepair,
   normalizeRaw,
   parseCritique,
   runScriptStages,
+  scriptContextBudgetBytes,
   scriptCueIssues,
   scriptIssues,
   scriptMetrics,
@@ -1950,6 +1952,320 @@ test("ReAct：步数用尽但审稿未通过时，错误与轨迹都报真实上
     assert.equal(trace.accepted, false);
     assert.ok(!fs.existsSync(path.join(dir, "_transcript.json")));
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/* ——— ReAct：上下文预算裁剪 ——— */
+
+/** 断言 assistant tool_calls 与 tool 结果在消息序列里一一配对，不存在孤立的任何一方 */
+function assertToolPairs(messages: LlmMessage[]): void {
+  const pending = new Set<string>();
+  for (const message of messages) {
+    if (message.role === "assistant") {
+      assert.equal(pending.size, 0, "上一条 assistant 的 tool_calls 还未全部回填 tool 结果");
+      for (const call of message.tool_calls ?? []) pending.add(call.id);
+    } else if (message.role === "tool") {
+      assert.ok(pending.has(message.tool_call_id), `tool 结果 ${message.tool_call_id} 没有对应的 assistant tool_calls`);
+      pending.delete(message.tool_call_id);
+    } else {
+      assert.equal(pending.size, 0, "tool_calls 与 tool 结果之间不能插入其他消息");
+    }
+  }
+  assert.equal(pending.size, 0, "存在没有结果的 tool_calls");
+}
+
+function reactContextHead(): LlmMessage[] {
+  return [
+    { role: "system", content: "system prompt" },
+    { role: "user", content: "write the script" },
+  ];
+}
+
+/** 一轮标准工具调用：assistant 发起若干 tool_calls，紧跟全部对应的 tool 结果 */
+function reactToolTurn(ids: string[], result = "ok"): LlmMessage[] {
+  return [
+    { role: "assistant", content: "", tool_calls: ids.map((id) => toolCall("outline", {}, id)) },
+    ...ids.map((id): LlmMessage => ({ role: "tool", tool_call_id: id, content: `${id}:${result}` })),
+  ];
+}
+
+test("ReAct 上下文裁剪：未超预算时原样返回，不加省略提示", () => {
+  const messages: LlmMessage[] = [...reactContextHead(), ...reactToolTurn(["call-1"], "x".repeat(4000))];
+  const bytes = Buffer.byteLength(JSON.stringify(messages), "utf-8");
+  const fit = fitReactContext(messages, 160 * 1024);
+  assert.equal(fit.trimmedTurns, 0);
+  assert.equal(fit.messages, messages);
+  assert.equal(fit.bytes, bytes);
+  assert.ok(fit.bytes < 160 * 1024);
+  assert.ok(!JSON.stringify(fit.messages).includes("[context-trimmed]"));
+  assertToolPairs(fit.messages);
+});
+
+test("ReAct 上下文裁剪：超预算丢最旧完整轮，保留 system/初始 user/最近消息且不拆开 tool 对", () => {
+  const head = reactContextHead();
+  const oldest = reactToolTurn(["old-a", "old-b"], "A".repeat(3000));
+  const middle = reactToolTurn(["mid-1"], "M".repeat(100));
+  const newest = reactToolTurn(["new-1"], "N".repeat(20));
+  const messages = [...head, ...oldest, ...middle, ...newest];
+  const fit = fitReactContext(messages, 1500);
+  assert.equal(fit.trimmedTurns, 1);
+  assert.equal(fit.messages.length, 2 + 1 + middle.length + newest.length);
+  assert.deepEqual(fit.messages.slice(0, 2), head);
+  const note = fit.messages[2];
+  assert.ok(
+    note && note.role === "system" && note.content.includes("1 earlier turn(s) were omitted"),
+    "应插入省略提示",
+  );
+  // 最旧一轮的 assistant 两个 tool_calls 连同两个 tool 结果整组消失
+  assert.ok(!JSON.stringify(fit.messages).includes("old-a"));
+  assert.ok(!JSON.stringify(fit.messages).includes("old-b"));
+  // 中间一轮与最近一轮都完整保留
+  assert.deepEqual(fit.messages.slice(3, 3 + middle.length), middle);
+  assert.deepEqual(fit.messages.slice(3 + middle.length), newest);
+  assertToolPairs(fit.messages);
+  assert.ok(Buffer.byteLength(JSON.stringify(fit.messages), "utf-8") <= 1500, "丢一轮后应落到预算内");
+  // 纯函数：不改动入参
+  assert.equal(messages.length, head.length + oldest.length + middle.length + newest.length);
+  assert.ok(JSON.stringify(messages).includes("old-a"));
+});
+
+test("ReAct 上下文裁剪：user 提醒与后面的 assistant 回复同组，要么一起留要么一起丢", () => {
+  const head = reactContextHead();
+  const oldest = reactToolTurn(["old-1"], "A".repeat(3000));
+  const reminded: LlmMessage[] = [
+    { role: "user", content: "reminder: keep going" },
+    ...reactToolTurn(["follow-1"], "B".repeat(100)),
+  ];
+  const newest = reactToolTurn(["new-1"], "N".repeat(10));
+  const messages = [...head, ...oldest, ...reminded, ...newest];
+  // 预算只够丢最旧一轮：提醒和它后面的 assistant 回复原样保留
+  const keep = fitReactContext(messages, 1500);
+  assert.equal(keep.trimmedTurns, 1);
+  assert.ok(JSON.stringify(keep.messages).includes("reminder: keep going"));
+  assert.ok(JSON.stringify(keep.messages).includes("follow-1"));
+  assertToolPairs(keep.messages);
+  // 预算只够留最近一轮：提醒随它后面的 assistant 回复一起丢掉，不残留孤立的提醒
+  const drop = fitReactContext(messages, 400);
+  assert.equal(drop.trimmedTurns, 2);
+  assert.ok(!JSON.stringify(drop.messages).includes("reminder: keep going"));
+  assert.ok(!JSON.stringify(drop.messages).includes("follow-1"));
+  assert.deepEqual(drop.messages.slice(3), newest);
+  const note = drop.messages[2];
+  assert.ok(note && note.role === "system" && note.content.includes("2 earlier turn(s) were omitted"));
+  assertToolPairs(drop.messages);
+});
+
+test("ReAct 上下文裁剪：最近一轮与当前待处理消息永不丢弃，即使单独超出预算", () => {
+  const head = reactContextHead();
+  const recent = reactToolTurn(["recent-1"], "R".repeat(2000));
+  const pending: LlmMessage = { role: "user", content: "current nudge: submit now" };
+  const messages = [...head, ...reactToolTurn(["old-1"], "O".repeat(2000)), ...recent, pending];
+  const fit = fitReactContext(messages, 100);
+  assert.equal(fit.trimmedTurns, 1);
+  assert.deepEqual(fit.messages.slice(0, 2), head);
+  assert.deepEqual(fit.messages.slice(3), [...recent, pending]);
+  assert.equal(fit.messages.at(-1), pending);
+  assert.ok(Buffer.byteLength(JSON.stringify(fit.messages), "utf-8") > 100, "最近一轮超预算也必须保留");
+  assertToolPairs(fit.messages);
+  // 只有一轮时没有可丢的旧轮次：原样返回
+  const only = [...head, ...recent];
+  const fitOnly = fitReactContext(only, 100);
+  assert.equal(fitOnly.trimmedTurns, 0);
+  assert.equal(fitOnly.messages, only);
+});
+
+test("ReAct 上下文裁剪：最旧轮次的 tool_calls 没有对应结果时不裁剪，绝不制造孤立消息", () => {
+  const head = reactContextHead();
+  const dangling: LlmMessage[] = [
+    { role: "assistant", content: "", tool_calls: [toolCall("outline", {}, "dangling-1")] },
+  ];
+  const messages = [
+    ...head,
+    ...dangling,
+    ...reactToolTurn(["old-1"], "O".repeat(2000)),
+    ...reactToolTurn(["new-1"], "N".repeat(10)),
+  ];
+  const fit = fitReactContext(messages, 200);
+  assert.equal(fit.trimmedTurns, 0);
+  assert.equal(fit.messages, messages);
+  assert.ok(JSON.stringify(fit.messages).includes("dangling-1"));
+});
+
+test("ReAct 上下文裁剪：再次裁剪只保留一条省略提示，并累计已省略的轮数", () => {
+  const head = reactContextHead();
+  const messages = [
+    ...head,
+    ...reactToolTurn(["a-1"], "x".repeat(1000)),
+    ...reactToolTurn(["b-1"], "x".repeat(1000)),
+    ...reactToolTurn(["c-1"], "x".repeat(1000)),
+    ...reactToolTurn(["d-1"], "x".repeat(10)),
+  ];
+  const first = fitReactContext(messages, 3500);
+  assert.equal(first.trimmedTurns, 1);
+  const second = fitReactContext(first.messages, 1200);
+  assert.equal(second.trimmedTurns, 2);
+  const notes = second.messages.filter((m) => m.role === "system" && m.content.startsWith("[context-trimmed]"));
+  assert.equal(notes.length, 1, "省略提示只能有一条");
+  const note = notes[0];
+  assert.ok(note && note.role === "system" && note.content.includes("3 earlier turn(s) were omitted"));
+  assert.ok(!JSON.stringify(second.messages).includes("b-1"));
+  assert.ok(!JSON.stringify(second.messages).includes("c-1"));
+  assert.ok(JSON.stringify(second.messages).includes("d-1"));
+  assertToolPairs(second.messages);
+});
+
+test("ReAct 上下文预算：SHORTDECK_SCRIPT_CONTEXT_KB 默认 160 KB、允许 32~4096 KB，非法值回退默认", () => {
+  const DEFAULT = 160 * 1024;
+  for (const bad of [undefined, null, "", "not-a-number", "0", "-64", "31", "31.9", "4097", "Infinity"]) {
+    assert.equal(scriptContextBudgetBytes(bad), DEFAULT, `非法值 ${String(bad)} 应回退 160 KB`);
+  }
+  assert.equal(scriptContextBudgetBytes("32"), 32 * 1024);
+  assert.equal(scriptContextBudgetBytes("160"), 160 * 1024);
+  assert.equal(scriptContextBudgetBytes("4096"), 4096 * 1024);
+  assert.equal(scriptContextBudgetBytes(256), 256 * 1024);
+  // fitReactContext 收到非正/非法字节预算时同样回退默认 160 KB
+  const small = [...reactContextHead(), ...reactToolTurn(["only-1"], "x".repeat(20))];
+  for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const fit = fitReactContext(small, bad);
+    assert.equal(fit.trimmedTurns, 0);
+    assert.equal(fit.messages, small);
+  }
+});
+
+test("ReAct：ScriptRunOptions.budgetBytes 注入小预算，每步调用前裁剪并保留工具对、写日志与 trace.context", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "script-react-"));
+  try {
+    fs.writeFileSync(path.join(dir, "_html.txt"), REACT_ARTICLE, "utf-8");
+    const { ctx, logs } = makeReactCtx(dir);
+    const passJson = JSON.stringify({ overall: 0.9, mustFix: false, factual: false, issues: [] });
+    const fake = makeFakeReply([
+      {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [
+          toolCall("outline", {}, "outline-1"),
+          toolCall("read_paragraphs", { start: 1, count: 10 }, "read-1"),
+        ],
+      },
+      {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [toolCall("save_script", { script: REACT_SCRIPT }, "save-1")],
+      },
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("critique_script", {}, "critique-1")] },
+      { content: passJson, finishReason: "stop", toolCalls: [] },
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("submit_script", {}, "submit-1")] },
+    ]);
+    const budgetBytes = 6 * 1024;
+    const transcript = await runScriptStages(ctx, { reply: fake.reply, budgetBytes });
+    assert.equal(transcript.title, REACT_SCRIPT.title);
+    for (const call of fake.calls) assertToolPairs(call.messages);
+    const outer = fake.calls.filter((call) => !call.opts.json);
+    assert.equal(outer.length, 4);
+    const head = outer[0]!.messages.slice(0, 2);
+    assert.equal(head.length, 2);
+    for (const call of outer) {
+      assert.deepEqual(call.messages.slice(0, 2), head, "system 与初始 user 永远保留且不变");
+    }
+    // 前两步还没有可丢的完整轮次：不裁剪
+    assert.equal(outer[0]!.messages.length, 2);
+    assert.ok(!JSON.stringify(outer[1]!.messages).includes("[context-trimmed]"));
+    // 第 3 步起超预算：省略提示插在第 2 条之后，最旧的 outline/read 轮整组丢弃
+    const trimmed = outer[2]!.messages;
+    assert.equal(trimmed[2]?.role, "system");
+    assert.ok(trimmed[2]?.role === "system" && trimmed[2].content.includes("1 earlier turn(s) were omitted"));
+    assert.ok(!JSON.stringify(trimmed).includes("outline-1"));
+    assert.ok(!JSON.stringify(trimmed).includes("read-1"));
+    assert.ok(JSON.stringify(trimmed).includes("save-1"), "最近一轮 save_script 的工具对完整保留");
+    // 最后一步再裁一次：保留最近一轮 critique 的工具对，省略轮数累计为 2
+    const last = outer[3]!.messages;
+    assert.ok(last[2]?.role === "system" && last[2].content.includes("2 earlier turn(s) were omitted"));
+    assert.ok(!JSON.stringify(last).includes("save-1"));
+    assert.ok(JSON.stringify(last).includes("critique-1"));
+    // 日志：每次触发裁剪都记录 reactContextTrim
+    const trims = logs.filter((line) => line.includes("超过预算"));
+    assert.equal(trims.length, 2, logs.join("\n"));
+    assert.ok(trims.some((line) => line.includes("第 3 步")));
+    assert.ok(trims.some((line) => line.includes("第 4 步")));
+    assert.ok(trims.every((line) => line.includes("预算 6 KB") && line.includes("轮对话")));
+    // trace.context 字段
+    const trace = JSON.parse(fs.readFileSync(path.join(dir, "_script-trace.json"), "utf-8")) as {
+      accepted: boolean;
+      context: { trimmedTurns: number; peakBytes: number; lastTrimmedTurns: number };
+    };
+    assert.equal(trace.accepted, true);
+    assert.deepEqual(Object.keys(trace.context).sort(), ["lastTrimmedTurns", "peakBytes", "trimmedTurns"]);
+    assert.equal(trace.context.trimmedTurns, 2);
+    assert.equal(trace.context.lastTrimmedTurns, 1);
+    assert.ok(trace.context.peakBytes > budgetBytes, `peakBytes=${trace.context.peakBytes}`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ReAct：SHORTDECK_SCRIPT_CONTEXT_KB 环境变量生效（40 KB 预算触发裁剪）", async () => {
+  const oldEnv = process.env.SHORTDECK_SCRIPT_CONTEXT_KB;
+  process.env.SHORTDECK_SCRIPT_CONTEXT_KB = "40";
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "script-react-"));
+  try {
+    // 前 3 段保留 REACT_SCRIPT 里的数字，后面加厚原文，让每次 read_paragraphs 的返回都很大
+    const bigArticle = [
+      REACT_ARTICLE,
+      ...Array.from({ length: 27 }, (_, i) => `第${i + 4}段：${"原文内容".repeat(80)}。`),
+    ].join("\n\n");
+    fs.writeFileSync(path.join(dir, "_html.txt"), bigArticle, "utf-8");
+    const { ctx, logs } = makeReactCtx(dir);
+    const fake = makeFakeReply([
+      {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [toolCall("read_paragraphs", { start: 1, count: 40 }, "read-a")],
+      },
+      {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [toolCall("read_paragraphs", { start: 1, count: 40 }, "read-b")],
+      },
+      {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [toolCall("read_paragraphs", { start: 1, count: 40 }, "read-c")],
+      },
+      saveCall(1),
+      critiqueCall("critique-env"),
+      reviewReply(0.9, { fidelity: 0.9 }),
+      submitCall("submit-env"),
+    ]);
+    const transcript = await runScriptStages(ctx, { reply: fake.reply });
+    assert.equal(transcript.title, "干净稿第一版");
+    const outer = fake.calls.filter((call) => !call.opts.json);
+    const head = outer[0]!.messages.slice(0, 2);
+    for (const call of outer) {
+      assert.deepEqual(call.messages.slice(0, 2), head);
+    }
+    for (const call of fake.calls) assertToolPairs(call.messages);
+    assert.ok(
+      logs.some((line) => line.includes("超过预算 40 KB")),
+      logs.join("\n"),
+    );
+    const trimmedCall = outer.find((call) => JSON.stringify(call.messages).includes("[context-trimmed]"));
+    assert.ok(trimmedCall, "应有带省略提示的模型调用");
+    // 裁剪发生在调用之前：第一次触发时最近一轮是 read-b，最旧的 read-a 整轮丢弃
+    assert.ok(!JSON.stringify(trimmedCall.messages).includes("read-a"), "最旧的 read-a 轮应被丢弃");
+    assert.ok(JSON.stringify(trimmedCall.messages).includes("read-b"), "最近一轮 read-b 应保留");
+    // 到最后一个外调用时，read-c 是最近一轮且保留，read-a 仍不在
+    const lastOuter = outer.at(-1)!;
+    assert.ok(JSON.stringify(lastOuter.messages).includes("read-c"));
+    assert.ok(!JSON.stringify(lastOuter.messages).includes("read-a"));
+    const trace = readTrace(dir);
+    assert.equal(trace.accepted, true);
+    const context = (trace as unknown as { context: { trimmedTurns: number; peakBytes: number } }).context;
+    assert.ok(context.trimmedTurns >= 1);
+    assert.ok(context.peakBytes > 40 * 1024, `peakBytes=${context.peakBytes}`);
+  } finally {
+    if (oldEnv === undefined) delete process.env.SHORTDECK_SCRIPT_CONTEXT_KB;
+    else process.env.SHORTDECK_SCRIPT_CONTEXT_KB = oldEnv;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

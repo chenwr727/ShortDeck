@@ -15,6 +15,15 @@ export const result = {
   revealFailed: "打开文件位置失败",
   showInFolder: "在文件夹中显示",
   title: "成片预览",
+  qualityTitle: "成片验收",
+  qualityPass: "通过",
+  qualityWarn: "通过（有提醒）",
+  qualityFail: "未通过",
+  qualityCounts: "{pass} 项通过 · {warn} 项提醒 · {fail} 项未通过",
+  qualityNoReport: "这一版成片还没有验收报告，重新生成成片后会自动补上。",
+  qualityMore: "展开验收明细",
+  qualityLess: "收起验收明细",
+  qualityNote: "验收只如实记录结果，不通过也不会自动删除成片。",
 } satisfies Record<string, string>;
 
 export type ResultKey = keyof typeof result;

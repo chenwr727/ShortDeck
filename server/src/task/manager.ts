@@ -30,7 +30,7 @@ import {
   materialFrameDataUri,
   type InfoCardGenOptions,
 } from "../pipeline/cards.js";
-import { runComposeStage } from "../pipeline/compose.js";
+import { isQualityReportCurrent, runComposeStage } from "../pipeline/compose.js";
 import {
   applySceneEdits,
   applySceneStructure,
@@ -57,6 +57,7 @@ import { logText } from "../logs.js";
 import { resolveMusicFile } from "../services/bgm.js";
 import { downloadMaterial } from "../services/material.js";
 import { lastRenderErrorMessage } from "../services/remotion.js";
+import { COMPOSE_META_FILE, QUALITY_REPORT_FILE, readQualityReport } from "../services/quality.js";
 import { loadLatestTask, saveTaskState } from "./store.js";
 import type {
   AudioManifest,
@@ -271,6 +272,7 @@ class TaskManager {
       cards: null,
       cardPrefs: null,
       result: null,
+      quality: null,
       error: null,
       createdAt: now,
       updatedAt: now,
@@ -403,6 +405,7 @@ class TaskManager {
       state.material = null;
       state.cards = null;
       state.result = null;
+      state.quality = null;
       state.error = null;
       for (const stage of state.stages) {
         if (stage.id === "material" || stage.id === "cards" || stage.id === "compose") {
@@ -501,6 +504,7 @@ class TaskManager {
     }
 
     state.result = null;
+    state.quality = null;
     // 参数没变就沿用逐段生成的卡片，避免再跑一次 AI 换掉用户刚看到的文案
     const reuseCards =
       Boolean(state.cards?.items.length) && state.cards?.prefsSignature === cardPrefsSignature(state.cardPrefs);
@@ -621,6 +625,7 @@ class TaskManager {
     manifest.items[index] = normalizeCard(next, cfg, state.options.width, state.options.height, state.options.fps);
 
     state.result = null;
+    state.quality = null;
     this.removeOutput(state.workspace);
     this.reopenCards(state);
     this.log(logText("cardUpdated", { title: manifest.items[index]?.title ?? spec.title }), "info", "cards");
@@ -706,6 +711,7 @@ class TaskManager {
 
     state.options = next;
     state.result = null;
+    state.quality = null;
     this.removeOutput(state.workspace);
     state.runStartedAt = Date.now();
     this.clearLogsFrom(state, "compose");
@@ -1243,6 +1249,7 @@ class TaskManager {
     removeWithRetry(`${state.result}.ok`);
     removeWithRetry(state.result);
     state.result = null;
+    state.quality = null;
     if (state.status === "completed") state.status = "material_ready";
   }
 
@@ -1424,6 +1431,7 @@ class TaskManager {
     state.material = null;
     state.cards = null;
     state.result = null;
+    state.quality = null;
     state.runStartedAt = Date.now();
     this.clearLogsFrom(state, "tts");
     for (const stage of state.stages) {
@@ -1472,6 +1480,9 @@ class TaskManager {
     if (!removeWithRetry(target)) {
       this.log(logText("oldVideoBusy"), "warn", "compose");
     }
+    // 成片作废时一并清掉验收报告与合成计划，避免下次拿旧报告对不上新成片
+    removeWithRetry(path.join(workspace, QUALITY_REPORT_FILE));
+    removeWithRetry(path.join(workspace, COMPOSE_META_FILE));
   }
 
   /** 只作废被替换段落的片段 */
@@ -1517,6 +1528,7 @@ class TaskManager {
 
     if (state.result && !fs.existsSync(state.result)) {
       state.result = null;
+      state.quality = null;
       if (state.status === "completed") state.status = "material_ready";
     }
 
@@ -1527,9 +1539,15 @@ class TaskManager {
     if (footageMissing) {
       state.material = null;
       state.result = null;
+      state.quality = null;
       state.status = state.audio ? "awaiting_material" : "failed";
       if (state.status === "failed") this.recordError(state, ERRORS.audioMissing);
     }
+    // 成片还在、但验收报告与这一版成片对不上（旧任务没有报告、文件被换过）：清掉旧报告，等下次合成或读取时补跑
+    if (state.result && state.quality && !isQualityReportCurrent(state.result, state.workspace)) {
+      state.quality = null;
+    }
+    if (!state.result) state.quality = null;
     if (!state.audio && state.transcript) {
       state.status = state.status === "completed" ? "script_confirmed" : state.status;
     }
@@ -2062,6 +2080,10 @@ class TaskManager {
       const output = await runComposeStage(ctx, transcript, audio, material, cards);
       if (!this.state || !this.owns(controller)) return;
       this.state.result = output;
+      // 验收报告由合成阶段写盘；这里读回与这一版成片对得上的那一份（读不到 / 对不上就是 null）
+      this.state.quality = isQualityReportCurrent(output, this.state.workspace)
+        ? readQualityReport(this.state.workspace)
+        : null;
       this.setStatus("completed");
       this.log(logText("videoDone", { path: output }));
       this.emit();
