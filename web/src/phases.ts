@@ -31,7 +31,7 @@ export function indexOf(phase: Phase): number {
   return index < 0 ? 0 : index;
 }
 
-export const SCRIPT_STAGE_IDS = ["fetch", "write", "rewrite", "split"];
+export const SCRIPT_STAGE_IDS = ["fetch", "write", "split"];
 
 export const RENDER_STAGE_IDS = ["tts"];
 

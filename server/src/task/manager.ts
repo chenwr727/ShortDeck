@@ -82,8 +82,7 @@ import type {
 
 export const STAGE_DEFS: { id: string; label: string }[] = [
   { id: "fetch", label: "获取内容" },
-  { id: "write", label: "生成草稿" },
-  { id: "rewrite", label: "改写剧本" },
+  { id: "write", label: "生成剧本" },
   { id: "split", label: "拆分台词" },
   { id: "tts", label: "合成配音" },
   { id: "material", label: "匹配素材" },
@@ -1552,7 +1551,7 @@ class TaskManager {
    * 先 markStage("done") 再 log，这时它已经不再是当前阶段，那批行就落成 undefined，
    * 重跑时清日志会漏掉它们。
    *
-   * 所以给它一个默认 stage 兜底（脚本阶段有 fetch/write/rewrite/split 四个子阶段，
+   * 所以给它一个默认 stage 兜底（脚本阶段有 fetch/write/split 三个子阶段，
    * 保持 undefined 让它们各自归属；只有单阶段流水线才传 stageId）。
    */
   private makeCtx(controller: AbortController, stageId?: string): TaskContext | null {
@@ -1570,7 +1569,7 @@ class TaskManager {
   }
 
   private async execute(controller: AbortController): Promise<void> {
-    // 脚本阶段在 runScriptStages 内部按 fetch/write/rewrite/split 各自 markStage，
+    // 脚本阶段在 runScriptStages 内部按 fetch/write/split 各自 markStage，
     // 这里不固定 stage，让日志跟 currentStageId 走。
     const ctx = this.makeCtx(controller);
     if (!ctx) return;

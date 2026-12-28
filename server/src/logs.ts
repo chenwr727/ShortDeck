@@ -160,67 +160,29 @@ export const LOG_TEXT = {
     en: "Reusing the generated script (_transcript.json)",
   },
   reuseHtml: { zh: "复用已抓取的正文", en: "Reusing the fetched article" },
-  reuseDraft: { zh: "复用已生成的草稿", en: "Reusing the generated draft" },
-  writingDraft: { zh: "正在用「{style}」风格撰写草稿…", en: "Drafting in the “{style}” style…" },
-  planningScript: { zh: "先定问题和断面…", en: "Picking the one question and angle…" },
-  planReady: { zh: "主线：{question}", en: "Main line: {question}" },
-  planUnparsable: { zh: "策划结果无法解析，直接写稿", en: "Couldn't parse the plan; writing directly" },
-  planFailed: { zh: "策划失败，直接写稿：{reason}", en: "Planning failed; writing directly: {reason}" },
-  rulesMissed: {
-    zh: "剧本未达约束：{issue}{more}",
-    en: "Script missed the constraints: {issue}{more}",
+  reactStart: {
+    zh: "进入 ReAct 写稿：最多 {steps} 步（读原文 → 保存自检 → 审稿 → 提交）",
+    en: "ReAct writing started: up to {steps} steps (read → save & check → review → submit)",
   },
-  fixCallFailed: { zh: "修复调用失败：{reason}", en: "Repair call failed: {reason}" },
-  repairNotConverged: {
-    zh: "修复未收敛，保留原稿",
-    en: "Repair didn't converge, keeping the original",
+  reactTool: { zh: "工具 {tool}：{detail}", en: "Tool {tool}: {detail}" },
+  reactIdle: {
+    zh: "第 {step} 步模型没有调用工具，提醒后继续",
+    en: "Step {step}: the model called no tool; nudging it to continue",
   },
-  stillOff: {
-    zh: "修复后仍有 {n} 项偏差",
-    en: "Still {n} items off after the repair",
+  reactUnchanged: {
+    zh: "连续 {n} 次保存没有进展（内容原样或 issue 清单未变），已提醒模型真正修改",
+    en: "The model made no progress for {n} saves in a row (identical content or unchanged issues); reminded it to revise",
   },
-  rulesFixed: { zh: "约束已修正", en: "Constraints now satisfied" },
-  retryScript: { zh: "稿子不达标，重新生成一版", en: "Script missed constraints, generating another take" },
-  retryKept: { zh: "重新生成的版本更好，换成这一版", en: "The new take is better, keeping it" },
-  retryDropped: { zh: "重新生成的还不如原稿，保留原稿", en: "The new take is worse, keeping the first" },
-  retryFailed: {
-    zh: "重新生成失败，保留原稿：{reason}",
-    en: "The retry failed; keeping the first take: {reason}",
+  reactExplore: {
+    zh: "第 {step} 步还没保存第一版，提醒尽快动笔（超过 {cap} 步只接受 save_script）",
+    en: "Step {step}: no first draft yet; nudged to start writing (after {cap} steps only save_script is accepted)",
   },
-  critiqueUnparsable: {
-    zh: "审稿结果无法解析，跳过返修",
-    en: "Couldn't parse the review, skipping the repair",
+  reactFailed: { zh: "写稿调用失败：{reason}", en: "Writing call failed: {reason}" },
+  reactStepLimit: {
+    zh: "{steps} 步内没有得到通过审稿的剧本，任务停止",
+    en: "No reviewed script was accepted within {steps} steps; stopping",
   },
-  critiqueFailed: { zh: "审稿失败，跳过：{reason}", en: "Review failed, skipping: {reason}" },
-  critiqueMustFix: {
-    zh: "审稿判定必须返修：{issue}",
-    en: "The review requires a repair: {issue}",
-  },
-  critiqueFidelityLow: {
-    zh: "事实/口径分只有 {fidelity}（门槛 {gate}），总分够也返修",
-    en: "Factual fidelity scored {fidelity} (gate {gate}); repairing even though the overall score passes",
-  },
-  critiqueFactIssue: {
-    zh: "总分达标但审稿指出事实/口径问题，按事实问题返修：{issue}",
-    en: "The overall score passes, but the review flagged a factual issue; repairing it: {issue}",
-  },
-  repairReverted: {
-    zh: "返修版反而更差（{before} → {after} 分），退回返修前那一版",
-    en: "The repair made the script worse ({before} → {after}); reverting to the version before it",
-  },
-  critiqueScore: {
-    zh: "审稿评分 {score} 分（阈值 {threshold}）{first}",
-    en: "Review score {score} (threshold {threshold}){first}",
-  },
-  repairedOnce: { zh: "已按审稿意见返修一次", en: "Repaired once per the review" },
-  repairWorse: {
-    zh: "返修后约束变差，保留原稿",
-    en: "The repair made things worse; keeping the original",
-  },
-  repairShrunk: {
-    zh: "返修后篇幅明显缩水，保留原稿",
-    en: "The repair shrank the script noticeably; keeping the original",
-  },
+  reactSubmitted: { zh: "ReAct 提交通过：{title}", en: "ReAct script submitted: {title}" },
   scriptReadyLog: { zh: "剧本已就绪：{title}", en: "Script ready: {title}" },
 
   // ——— 配音（tts.ts）———

@@ -1,19 +1,25 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
-import type { RawTranscript } from "../types.js";
+import type { RawTranscript, TaskContext } from "../types.js";
+import type { LlmMessage, LlmReply, ReplyOptions } from "../services/llm.js";
 import {
   buildCriticInput,
-  buildRepairInput,
+  critiquePassed,
   factCertaintyIssues,
   factNumberIssues,
   hasFactualIssue,
   needsRepair,
-  reviewRegressed,
   normalizeRaw,
   parseCritique,
-  parsePlan,
+  runScriptStages,
+  scriptCueIssues,
   scriptIssues,
+  scriptMetrics,
   scriptRules,
+  subtitleCueLimits,
 } from "./script.js";
 
 const RULES = scriptRules("podcast", { main: "小简", guest: "老陈" });
@@ -200,40 +206,6 @@ test("空台词会被跳过，剩下的照常收下", () => {
   assert.deepEqual(raw.paragraphs[0]?.dialogues, [{ speaker: "老陈", content: "这句有效" }]);
 });
 
-test("策划结果要能解析出问题和断面", () => {
-  const plan = parsePlan(
-    '{"question":"大佬离职后为什么没人要","section":"2018年离职后降薪五百多万","mustKeep":["八百八十八万","两百八十万"],"drop":"互联网和AI"}',
-  );
-  assert.deepEqual(plan, {
-    question: "大佬离职后为什么没人要",
-    section: "2018年离职后降薪五百多万",
-    mustKeep: ["八百八十八万", "两百八十万"],
-    drop: "互联网和AI",
-  });
-  assert.equal(parsePlan('{"question":"只有问题"}'), null);
-  assert.equal(parsePlan("不是 JSON"), null);
-  assert.equal(parsePlan('{"question":"问题","section":"断面","mustKeep":["",3]}')?.mustKeep.length, 0);
-});
-
-test("相声策划结果用荒诞点和包袱链解析", () => {
-  const plan = parsePlan(
-    '{"absurdity":"同一天两个前高管","bitChain":["铺垫：都不回消息","加码：一个嫌烦一个嫌穷","底：九千九百九十九"],"bottom":"上午那位就是剩下的九千九百九十九","mustKeep":["八百万","两百八十万"],"drop":"互联网历史"}',
-  );
-  assert.equal(plan?.question, "同一天两个前高管");
-  assert.ok(plan?.section.includes("九千九百九十九"));
-  assert.ok(plan?.section.includes("底："));
-});
-
-test("脱口秀策划结果用态度、故事和段子线解析", () => {
-  const plan = parsePlan(
-    '{"attitude":"越智能的手机越不让你用","story":"我翻出十年前那台 4GB 的手机","bits":["内存涨价","配置倒退","底：诺亚方舟"],"bottom":"连微信都装不下","mustKeep":["4GB"],"drop":"手机发展史"}',
-  );
-  assert.equal(plan?.question, "越智能的手机越不让你用");
-  assert.ok(plan?.section.includes("我翻出十年前"));
-  assert.ok(plan?.section.includes("诺亚方舟"));
-  assert.ok(plan?.section.includes("底："));
-});
-
 test("脱口秀通篇没有第一人称要报问题", () => {
   const rules = scriptRules("talkshow", { main: "小简", guest: "老陈" });
   const script: RawTranscript = {
@@ -276,23 +248,14 @@ const ARTICLE = [
   "航运记录保守统计共 31 批、约 851 吨。其中韩国 Woongjin Booxen 占 165.7 吨（约 41.4 万册）。",
 ].join("\n");
 
-test("审稿输入带原文、草稿和待审剧本，三者各有位置", () => {
+test("审稿输入带原文和待审剧本，不再有草稿", () => {
   const script = { ...makeScript(1, 1), title: "标题" };
-  const input = JSON.parse(buildCriticInput("podcast", ["小简", "老陈"], ARTICLE, "小简：草稿正文", script));
+  const input = JSON.parse(buildCriticInput("podcast", ["小简", "老陈"], ARTICLE, script));
   assert.equal(input.style, "podcast");
   assert.deepEqual(input.speakers, ["小简", "老陈"]);
   assert.equal(input.source, ARTICLE);
-  assert.equal(input.draft, "小简：草稿正文");
   assert.deepEqual(input.script, script);
-});
-
-test("返修输入同样带原文，不再只有 draft 一个事实来源", () => {
-  const script = makeScript(1, 1);
-  const input = JSON.parse(buildRepairInput(ARTICLE, "小简：草稿正文", script, ["第 1 段数字写错"]));
-  assert.equal(input.source, ARTICLE);
-  assert.equal(input.draft, "小简：草稿正文");
-  assert.deepEqual(input.issues, ["第 1 段数字写错"]);
-  assert.deepEqual(input.script, script);
+  assert.ok(!("draft" in input));
 });
 
 test("数字锚点：原文里有的阿拉伯数字不报，原文里没有的报出来", () => {
@@ -500,52 +463,454 @@ test("事实问题文本兜底：点名数字口径/编造/原文没有的推断
   assert.equal(fb("结尾是两人互相附和式总结，且重复了前文，建议改为回扣具体数字或场景的收尾"), false);
 });
 
-test("返修退回：只有上一版本来干净、返修后明显变差时才退回", () => {
-  const cleanPassing = { overall: 0.86, issues: ["节奏偏慢"], mustFix: false, fidelity: 0.9, factual: false };
-  // final42 的真实路径：上一版 85 分但审稿标了事实问题 → 不退回，继续第二轮返修
-  const highWithFact = {
-    overall: 0.85,
-    issues: ["丢掉了「海外」这一限定"],
-    mustFix: false,
-    fidelity: 0.9,
-    factual: true,
+test("审稿通过：总分、mustFix、fidelity 与事实问题任一不过都不算通过", () => {
+  const ok = { overall: 0.88, issues: [], mustFix: false, fidelity: 0.9, factual: false };
+  assert.equal(critiquePassed(ok), true);
+  assert.equal(critiquePassed({ ...ok, overall: 0.7 }), false);
+  assert.equal(critiquePassed({ ...ok, mustFix: true, issues: ["结尾是总结"] }), false);
+  assert.equal(critiquePassed({ ...ok, fidelity: 0.5 }), false);
+  assert.equal(critiquePassed({ ...ok, factual: true, issues: ["把样本说成全体"] }), false);
+  // 没有 factual 字段时按文本兜底
+  const legacy = { overall: 0.88, issues: ["原文没有这个数字，是编造的"], mustFix: false, fidelity: 0.9 };
+  assert.equal(critiquePassed(legacy), false);
+});
+
+test("字幕行宽：与成片同一套算法，超过两行的拆句会报出来，短的不管", () => {
+  const limits = subtitleCueLimits(1080);
+  assert.equal(limits.maxCueChars, 17);
+  assert.equal(limits.twoLineLimit, 34);
+  // 空白或很短
+  const short: RawTranscript = {
+    title: "短标题",
+    paragraphs: [{ description: "", dialogues: [{ speaker: "小简", content: "这一句很短。" }] }],
   };
-  const worseFact = { overall: 0.65, issues: ["把两成说成拒了"], mustFix: true, fidelity: 0.45, factual: true };
-  assert.equal(reviewRegressed(highWithFact, worseFact), false);
-  // 上一版本没有事实问题、分数达标，返修后出现事实问题 → 退回
-  assert.equal(reviewRegressed(cleanPassing, worseFact), true);
-  // 上一版本干净，返修后总分掉了 10 分以上或 fidelity 降了 15 个点 → 退回
-  assert.equal(
-    reviewRegressed(cleanPassing, {
-      overall: 0.75,
-      issues: ["节奏偏慢"],
-      mustFix: false,
-      fidelity: 0.9,
-      factual: false,
-    }),
-    true,
-  );
-  assert.equal(
-    reviewRegressed(cleanPassing, {
-      overall: 0.86,
-      issues: ["节奏偏慢"],
-      mustFix: false,
-      fidelity: 0.7,
-      factual: false,
-    }),
-    true,
-  );
-  // 小幅波动不算：上一版 85 → 本轮 84，fidelity 0.9 → 0.85
-  assert.equal(
-    reviewRegressed(
-      { ...cleanPassing, overall: 0.85, fidelity: 0.9 },
-      { overall: 0.84, issues: ["节奏偏慢"], mustFix: false, fidelity: 0.85, factual: false },
-    ),
-    false,
-  );
-  // 上一年份本就有事实问题、返修后分数略降也没关系（没有更干净的版本可退）
-  assert.equal(
-    reviewRegressed(worseFact, { overall: 0.62, issues: ["节奏偏慢"], mustFix: true, fidelity: 0.45, factual: true }),
-    false,
-  );
+  assert.deepEqual(scriptCueIssues(short, limits), []);
+
+  // 40 个无标点的连续字符：宽 41，超过两行上限 34
+  const longLine = "一".repeat(40) + "。";
+  const long: RawTranscript = {
+    title: "短标题",
+    paragraphs: [{ description: "", dialogues: [{ speaker: "小简", content: longLine }] }],
+  };
+  const issues = scriptCueIssues(long, limits);
+  assert.equal(issues.length, 1);
+  assert.ok(issues[0]!.includes("第 1 段第 1 轮第 1 句"));
+  assert.ok(issues[0]!.includes("3 行"));
+  // 34 宽以内不报
+  const fits: RawTranscript = {
+    title: "短标题",
+    paragraphs: [{ description: "", dialogues: [{ speaker: "小简", content: "一".repeat(33) + "。" }] }],
+  };
+  assert.deepEqual(scriptCueIssues(fits, limits), []);
+
+  // 字宽算法：半角算 0.5
+  const metrics = scriptMetrics({
+    title: "t",
+    paragraphs: [
+      {
+        description: "",
+        dialogues: [
+          { speaker: "小简", content: "一二三四五。" },
+          { speaker: "老陈", content: "OK。" },
+        ],
+      },
+    ],
+  });
+  assert.equal(metrics.dialogues, 2);
+  assert.equal(metrics.cues, 2);
+  // 「一二三四五。」6 字 + 「OK。」3 字 = 9
+  assert.equal(metrics.chars, 9);
+  assert.equal(metrics.maxCueWidth, 6);
+});
+
+/* ——— ReAct 循环：用替身模型验证工具编排 ——— */
+
+function toolCall(name: string, args: Record<string, unknown>, id = `${name}-1`) {
+  return { id, type: "function" as const, function: { name, arguments: JSON.stringify(args) } };
+}
+
+const REACT_ARTICLE = [
+  "韩国出版协会调查了 121 家出版社。",
+  "其中 28 家收到过陌生买家的批量订单。",
+  "一家出版社说，不供货可能被标成缺货。",
+].join("\n\n");
+
+const REACT_SCRIPT: RawTranscript = {
+  title: "出版社为什么不敢拒绝",
+  paragraphs: [
+    {
+      description: "调查里最扎眼的数字",
+      dialogues: [
+        { speaker: "小简", content: "韩国出版协会调查了121家出版社。" },
+        { speaker: "老陈", content: "收到陌生订单的有几家？" },
+      ],
+    },
+    {
+      description: "不敢拒绝的原因",
+      dialogues: [
+        { speaker: "小简", content: "其中28家收到过陌生买家的批量订单。" },
+        { speaker: "老陈", content: "不接单不行吗？" },
+        { speaker: "小简", content: "一家出版社说，不供货可能被标成缺货。" },
+      ],
+    },
+  ],
+};
+
+interface FakeCall {
+  messages: LlmMessage[];
+  opts: ReplyOptions;
+  reply: LlmReply;
+}
+
+function makeFakeReply(queue: LlmReply[]): {
+  reply: (m: LlmMessage[], o: ReplyOptions) => Promise<LlmReply>;
+  calls: FakeCall[];
+} {
+  const calls: FakeCall[] = [];
+  const reply = async (messages: LlmMessage[], opts: ReplyOptions): Promise<LlmReply> => {
+    const next = queue.shift();
+    calls.push({ messages: [...messages], opts, reply: next ?? { content: "", toolCalls: [], finishReason: "stop" } });
+    if (!next) throw new Error("fake model ran out of replies");
+    return next;
+  };
+  return { reply, calls };
+}
+
+function makeReactCtx(workspace: string): { ctx: TaskContext; logs: string[]; stages: Map<string, string> } {
+  const logs: string[] = [];
+  const stages = new Map<string, string>();
+  const ctx = {
+    input: "https://example.com/article",
+    options: {
+      promptSource: "podcast",
+      speakers: { main: "小简", guest: "老陈" },
+      width: 1080,
+      fps: 24,
+      subtitleFontSize: 0,
+      ttsSpeed: 1.1,
+      ttsEngine: "edge",
+      voice: "",
+      materialSource: "pixabay",
+    },
+    workspace,
+    signal: new AbortController().signal,
+    log: (text: string | { zh: string; en: string }) => {
+      logs.push(typeof text === "string" ? text : text.zh);
+    },
+    markStage: (id: string, status: string) => {
+      stages.set(id, status);
+    },
+  } as unknown as TaskContext;
+  return { ctx, logs, stages };
+}
+
+test("ReAct：读原文 → 保存 → 审稿 → 提交，工具回填后产出剧本", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "script-react-"));
+  try {
+    fs.writeFileSync(path.join(dir, "_html.txt"), REACT_ARTICLE, "utf-8");
+    const { ctx, stages } = makeReactCtx(dir);
+    const passJson = JSON.stringify({ overall: 0.9, mustFix: false, factual: false, issues: [] });
+    const fake = makeFakeReply([
+      {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [toolCall("outline", {}), toolCall("read_paragraphs", { start: 1, count: 10 }, "read-1")],
+      },
+      {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [toolCall("save_script", { script: REACT_SCRIPT }, "save-1")],
+      },
+      {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [toolCall("critique_script", {}, "critique-1")],
+      },
+      // critique_script 内部对审稿模型的调用（无 tools）
+      { content: passJson, finishReason: "stop", toolCalls: [] },
+      {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [toolCall("submit_script", {}, "submit-1")],
+      },
+    ]);
+
+    const transcript = await runScriptStages(ctx, { reply: fake.reply });
+    assert.equal(transcript.title, REACT_SCRIPT.title);
+    assert.equal(transcript.paragraphs.length, 2);
+    assert.equal(transcript.paragraphs[0]?.dialogues[0]?.contents.length, 1);
+    assert.ok(fs.existsSync(path.join(dir, "_transcript.json")), "剧本应落盘");
+    assert.ok(fs.existsSync(path.join(dir, "_script-trace.json")), "工具轨迹应落盘");
+    assert.equal(stages.get("fetch"), "done");
+    assert.equal(stages.get("write"), "done");
+    assert.equal(stages.get("split"), "done");
+    // 工具定义在写稿调用里带上，审稿调用不带 tools
+    const first = fake.calls[0]!;
+    assert.equal(first.opts.tools?.length, 6);
+    assert.ok(first.messages[0]?.role === "system" && first.messages[0].content.includes("save_script"));
+    const criticCall = fake.calls.find((c) => c.opts.json);
+    assert.ok(criticCall, "应有一次审稿调用");
+    assert.equal(criticCall.opts.tools, undefined);
+    const criticUser = criticCall.messages[1];
+    assert.ok(criticUser?.role === "user" && typeof criticUser.content === "string");
+    assert.ok(criticUser.content.includes("source"));
+    // 工具结果回填：save_script 的返回里带机器校验 issues / stats
+    const toolMessages = fake.calls[2]!.messages.filter((m) => m.role === "tool");
+    assert.ok(toolMessages.length >= 3);
+    assert.ok(toolMessages.some((m) => m.role === "tool" && m.content.includes('"saved":true')));
+    // 审稿通过后收窄工具为只剩 submit_script
+    const submitCall = fake.calls[4]!;
+    assert.deepEqual(
+      submitCall.opts.tools?.map((t) => t.function.name),
+      ["submit_script"],
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ReAct：审稿未通过时 submit 被拒并给出 issues，改完再审才通过", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "script-react-"));
+  try {
+    fs.writeFileSync(path.join(dir, "_html.txt"), REACT_ARTICLE, "utf-8");
+    const { ctx } = makeReactCtx(dir);
+    const failJson = JSON.stringify({
+      overall: 0.9,
+      mustFix: true,
+      factual: true,
+      issues: ["结尾是总结，建议改成具体事实"],
+    });
+    const passJson = JSON.stringify({ overall: 0.88, mustFix: false, factual: false, issues: [] });
+    const fake = makeFakeReply([
+      {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [toolCall("save_script", { script: REACT_SCRIPT }, "save-1")],
+      },
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("critique_script", {}, "critique-1")] },
+      { content: failJson, finishReason: "stop", toolCalls: [] },
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("submit_script", {}, "submit-1")] },
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("critique_script", {}, "critique-2")] },
+      { content: passJson, finishReason: "stop", toolCalls: [] },
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("submit_script", {}, "submit-2")] },
+    ]);
+    const transcript = await runScriptStages(ctx, { reply: fake.reply });
+    assert.equal(transcript.title, REACT_SCRIPT.title);
+    // 第一次 submit 的返回应是拒绝，并带审稿 issues
+    const calls = fake.calls;
+    // 第一次提交被拒后模型继续改稿：从「第一次提交之后的那次调用」里能看到 submit 的工具回填
+    const afterFirstSubmit = calls[4]!;
+    const toolMsgs = afterFirstSubmit.messages.filter((m) => m.role === "tool");
+    const lastTool = toolMsgs[toolMsgs.length - 1]!;
+    assert.ok(lastTool.role === "tool" && lastTool.content.includes('"accepted":false'));
+    assert.ok(lastTool.role === "tool" && lastTool.content.includes("结尾是总结"));
+    // 第二次审稿通过后，下一次调用才收窄为只剩 submit_script
+    const narrowed = calls[6]!;
+    assert.deepEqual(
+      narrowed.opts.tools?.map((t) => t.function.name),
+      ["submit_script"],
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ReAct：步数用光仍未提交时报错，不落半成品剧本；已抓取的正文保留", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "script-react-"));
+  try {
+    fs.writeFileSync(path.join(dir, "_html.txt"), REACT_ARTICLE, "utf-8");
+    const { ctx, stages } = makeReactCtx(dir);
+    // 模型一直只读不写
+    const queue: LlmReply[] = Array.from({ length: 6 }, (_, i) => ({
+      content: "",
+      finishReason: "tool_calls",
+      toolCalls: [toolCall("outline", {}, `outline-${i}`)],
+    }));
+    const fake = makeFakeReply(queue);
+    await assert.rejects(() => runScriptStages(ctx, { reply: fake.reply, maxSteps: 2, graceSteps: 0 }), /写稿未完成/);
+    assert.ok(!fs.existsSync(path.join(dir, "_transcript.json")), "没提交就不该有剧本文件");
+    assert.ok(fs.existsSync(path.join(dir, "_html.txt")), "已抓取的正文保留用于重试");
+    assert.equal(stages.get("write"), "running");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ReAct：模型不调用工具时会提醒继续，不把正文当剧本", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "script-react-"));
+  try {
+    fs.writeFileSync(path.join(dir, "_html.txt"), REACT_ARTICLE, "utf-8");
+    const { ctx } = makeReactCtx(dir);
+    const passJson = JSON.stringify({ overall: 0.9, mustFix: false, factual: false, issues: [] });
+    const fake = makeFakeReply([
+      { content: "小简：这是直接输出的台词", finishReason: "stop", toolCalls: [] },
+      {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [toolCall("save_script", { script: REACT_SCRIPT }, "save-1")],
+      },
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("critique_script", {}, "critique-1")] },
+      { content: passJson, finishReason: "stop", toolCalls: [] },
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("submit_script", {}, "submit-1")] },
+    ]);
+    const transcript = await runScriptStages(ctx, { reply: fake.reply });
+    assert.equal(transcript.title, REACT_SCRIPT.title);
+    // 第二次调用前应有一条提醒（role=user）
+    const second = fake.calls[1]!;
+    const lastMessage = second.messages[second.messages.length - 1]!;
+    assert.equal(lastMessage.role, "user");
+    assert.ok(lastMessage.role === "user" && typeof lastMessage.content === "string");
+    assert.ok(lastMessage.content.includes("continue") || lastMessage.content.includes("继续"));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ReAct：审稿通过后强收窄，越权调用 save_script 被拒且不作废审稿结果", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "script-react-"));
+  try {
+    fs.writeFileSync(path.join(dir, "_html.txt"), REACT_ARTICLE, "utf-8");
+    const { ctx, logs } = makeReactCtx(dir);
+    const passJson = JSON.stringify({ overall: 0.9, mustFix: false, factual: false, issues: [] });
+    // 另一版内容：若被放行会覆盖当前剧本并作废审稿
+    const altered: RawTranscript = { ...REACT_SCRIPT, title: "另一个标题" };
+    const fake = makeFakeReply([
+      {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [toolCall("save_script", { script: REACT_SCRIPT }, "save-1")],
+      },
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("critique_script", {}, "critique-1")] },
+      { content: passJson, finishReason: "stop", toolCalls: [] },
+      // 审稿通过后模型越权改稿
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("save_script", { script: altered }, "save-2")] },
+      // 再越权审稿
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("critique_script", {}, "critique-2")] },
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("submit_script", {}, "submit-1")] },
+    ]);
+    const transcript = await runScriptStages(ctx, { reply: fake.reply });
+    // 未被越权改动：仍是审稿通过的那一版
+    assert.equal(transcript.title, REACT_SCRIPT.title);
+    // 越权调用的返回是错误提示，不是执行结果
+    const afterAlter = fake.calls[4]!;
+    const toolMsgs = afterAlter.messages.filter((m) => m.role === "tool");
+    const rejected = toolMsgs[toolMsgs.length - 1]!;
+    assert.ok(rejected.role === "tool" && rejected.content.includes("只能调用 submit_script"));
+    assert.ok(rejected.role === "tool" && !rejected.content.includes('"saved":true'));
+    // 没有因为越权审稿再调一次审稿模型：审稿模型只在第 3 步被调用一次
+    assert.equal(fake.calls.filter((c) => c.opts.json).length, 1);
+    // 越权被拒后依然能直接提交
+    const submitCall = fake.calls[5]!;
+    assert.deepEqual(
+      submitCall.opts.tools?.map((t) => t.function.name),
+      ["submit_script"],
+    );
+    assert.ok(logs.some((line) => line.includes("拒绝")));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ReAct：重复保存同一版不计新版本、不作废审稿，并在连续无进展时提醒", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "script-react-"));
+  try {
+    fs.writeFileSync(path.join(dir, "_html.txt"), REACT_ARTICLE, "utf-8");
+    const { ctx, logs } = makeReactCtx(dir);
+    const failJson = JSON.stringify({ overall: 0.7, mustFix: false, factual: false, issues: ["第 2 段有问题"] });
+    const passJson = JSON.stringify({ overall: 0.88, mustFix: false, factual: false, issues: [] });
+    const fake = makeFakeReply([
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("save_script", { script: REACT_SCRIPT }, "s1")] },
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("critique_script", {}, "c1")] },
+      { content: failJson, finishReason: "stop", toolCalls: [] },
+      // 原样再保存两次
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("save_script", { script: REACT_SCRIPT }, "s2")] },
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("save_script", { script: REACT_SCRIPT }, "s3")] },
+      // 不改稿直接提交：审稿未通过应被拒（若重复保存作废了审稿，这里会变成「还没审稿」）
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("submit_script", {}, "sub1")] },
+      // 真正改标题后保存，再提交应通过（审稿已通过？未通过 → 先再审）
+      {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [toolCall("save_script", { script: { ...REACT_SCRIPT, title: "新标题" } }, "s4")],
+      },
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("critique_script", {}, "c2")] },
+      { content: passJson, finishReason: "stop", toolCalls: [] },
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("submit_script", {}, "sub2")] },
+    ]);
+    const transcript = await runScriptStages(ctx, { reply: fake.reply });
+    assert.equal(transcript.title, "新标题");
+    // 第 4 次调用时模型能看到「与上一版逐字相同」的提示（第 3 步原样保存的结果在第 4 次调用的消息里）
+    const afterDup = fake.calls[4]!;
+    const dupTool = afterDup.messages.filter((m) => m.role === "tool").at(-1);
+    assert.ok(dupTool?.role === "tool" && dupTool.content.includes('"unchanged":true'));
+    assert.ok(dupTool?.role === "tool" && dupTool.content.includes('"saved":false'));
+    // 连续两次原样保存后（第 5 次调用前）应有一条 user 提醒
+    const beforeThird = fake.calls[5]!;
+    assert.ok(beforeThird.messages.some((m) => m.role === "user" && String(m.content).includes("与上一版完全相同")));
+    assert.ok(logs.some((line) => line.includes("连续") && line.includes("没有进展")));
+    // 第一次提交被拒的原因仍是审稿未通过，而不是审稿被重复保存清掉了
+    const submitTool = fake.calls[6]!.messages.filter((m) => m.role === "tool").at(-1);
+    assert.ok(submitTool?.role === "tool" && submitTool.content.includes("审稿未通过"));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ReAct：迟迟不保存第一版时提醒，超过探索上限只接受 save_script", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "script-react-"));
+  try {
+    fs.writeFileSync(path.join(dir, "_html.txt"), REACT_ARTICLE, "utf-8");
+    const { ctx, logs } = makeReactCtx(dir);
+    const passJson = JSON.stringify({ overall: 0.9, mustFix: false, factual: false, issues: [] });
+    // 前 3 步只读不写，之后被迫保存 → 审稿 → 提交
+    const fake = makeFakeReply([
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("outline", {}, "o1")] },
+      {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [toolCall("read_paragraphs", { start: 1, count: 5 }, "r1")],
+      },
+      // 第 3 步：应该已看到「尽快动笔」的提醒，工具仍允许读
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("search_article", { query: "出版社" }, "s1")] },
+      // 第 4 步：还没超过硬上限（maxSteps=8 → cap=4，step 5 起才只接受 save_script）
+      {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [toolCall("read_paragraphs", { start: 1, count: 5 }, "r2")],
+      },
+      // 第 5 步：只接受 save_script，模型先越权读一次 → 被拒
+      {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [toolCall("read_paragraphs", { start: 1, count: 5 }, "r3")],
+      },
+      {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [toolCall("save_script", { script: REACT_SCRIPT }, "sv1")],
+      },
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("critique_script", {}, "c1")] },
+      { content: passJson, finishReason: "stop", toolCalls: [] },
+      { content: "", finishReason: "tool_calls", toolCalls: [toolCall("submit_script", {}, "sub1")] },
+    ]);
+    const transcript = await runScriptStages(ctx, { reply: fake.reply, maxSteps: 8, graceSteps: 0 });
+    assert.equal(transcript.title, REACT_SCRIPT.title);
+    // 软上限 = max(3, ceil(8×0.25)) = 3：第 3 步之后（第 4 次调用前）应有「尽快动笔」的提醒
+    const call4 = fake.calls[3]!;
+    assert.ok(call4.messages.some((m) => m.role === "user" && String(m.content).includes("尽快动笔")));
+    // 第 5 步工具列表只剩 save_script
+    const call5 = fake.calls[4]!;
+    assert.deepEqual(
+      call5.opts.tools?.map((t) => t.function.name),
+      ["save_script"],
+    );
+    // 第 5 步越权读原文的返回是被拒，不是原文
+    const afterRead = fake.calls[5]!;
+    const toolMsgs = afterRead.messages.filter((m) => m.role === "tool");
+    const rejected = toolMsgs[toolMsgs.length - 1]!;
+    assert.ok(rejected.role === "tool" && rejected.content.includes("只接受 save_script"));
+    assert.ok(logs.some((line) => line.includes("只接受 save_script")));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -11,7 +11,6 @@ export const stage = {
   material: "Matching footage",
   noLog: "No log yet",
   openSettings: "Open preferences…",
-  rewrite: "Rewriting script",
   split: "Splitting lines",
   "summary.cards": "{n} cards",
   "summary.chars": "{n} chars",
@@ -20,5 +19,5 @@ export const stage = {
   "summary.sectionsSeconds": "{n} sections / {sec}s",
   "summary.sectionsSentences": "{n} sections / {sent} lines",
   tts: "Synthesizing voice",
-  write: "Drafting",
+  write: "Writing script",
 } satisfies Record<StageKey, string>;

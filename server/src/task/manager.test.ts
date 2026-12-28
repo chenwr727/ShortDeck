@@ -18,11 +18,10 @@ function makeState(overrides: {
   /** 上一轮遗留的卡片，故意与阶段状态脱钩 */
   hasCards?: boolean;
 }): TaskState {
-  const order = ["fetch", "write", "rewrite", "split", "tts", "material", "cards", "compose"];
+  const order = ["fetch", "write", "split", "tts", "material", "cards", "compose"];
   const labels: Record<string, string> = {
     fetch: "抓取",
-    write: "撰写",
-    rewrite: "改写",
+    write: "写稿",
     split: "分段",
     tts: "配音",
     material: "素材",

@@ -16,6 +16,46 @@ export interface ChatOptions {
   thinking?: boolean;
 }
 
+/** 模型发起的一次工具调用；arguments 是 JSON 字符串，可能不合法 */
+export interface LlmToolCall {
+  id: string;
+  type?: string;
+  function: { name: string; arguments: string };
+}
+
+export interface LlmTool {
+  type: "function";
+  function: { name: string; description: string; parameters: Record<string, unknown> };
+}
+
+export type LlmUserContent = string | (TextPart | ImagePart)[];
+
+/** 多轮对话消息：assistant 可以带 tool_calls，工具结果用 role=tool 回填 */
+export type LlmMessage =
+  | { role: "system"; content: string }
+  | { role: "user"; content: LlmUserContent }
+  | { role: "assistant"; content: string; tool_calls?: LlmToolCall[] }
+  | { role: "tool"; tool_call_id: string; content: string };
+
+export interface LlmReply {
+  content: string;
+  /** 空数组表示模型这轮没有调用工具 */
+  toolCalls: LlmToolCall[];
+  finishReason: string;
+}
+
+export interface ReplyOptions {
+  json?: boolean;
+  temperature?: number;
+  signal?: AbortSignal;
+  retries?: number;
+  timeoutMs?: number;
+  config?: AppConfig;
+  maxTokens?: number;
+  thinking?: boolean;
+  tools?: LlmTool[];
+}
+
 interface TextPart {
   type: "text";
   text: string;
@@ -51,6 +91,7 @@ interface ChatResponse {
     message?: {
       content?: string;
       reasoning_content?: string;
+      tool_calls?: LlmToolCall[];
     };
     finish_reason?: string;
   }[];
@@ -90,7 +131,7 @@ class EmptyReplyError extends Error {
   }
 }
 
-async function callOnce(cfg: AppConfig, system: string, user: string, opts: ChatOptions): Promise<string> {
+async function callOnce(cfg: AppConfig, messages: LlmMessage[], opts: ReplyOptions): Promise<LlmReply> {
   const timeout = AbortSignal.timeout(opts.timeoutMs ?? 180_000);
   const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
 
@@ -100,13 +141,14 @@ async function callOnce(cfg: AppConfig, system: string, user: string, opts: Chat
 
   const body: Record<string, unknown> = {
     model: cfg.LLM_MODEL,
-    messages: [
-      { role: "system", content: system },
-      { role: "user", content: userContent(user, opts.images) },
-    ],
+    messages,
   };
   if (opts.json) body.response_format = { type: "json_object" };
   if (typeof opts.temperature === "number") body.temperature = opts.temperature;
+  if (opts.tools && opts.tools.length > 0) {
+    body.tools = opts.tools;
+    body.tool_choice = "auto";
+  }
   // 服务端默认值太小会把长 JSON 截断，必须显式给
   const maxTokens = Math.min(opts.maxTokens ?? defaultMaxTokens(), MAX_TOKENS_CAP);
   body.max_tokens = maxTokens;
@@ -148,7 +190,11 @@ async function callOnce(cfg: AppConfig, system: string, user: string, opts: Chat
 
   const choice = data.choices?.[0];
   const content = choice?.message?.content ?? "";
-  if (content.trim()) return content;
+  const toolCalls = choice?.message?.tool_calls ?? [];
+  // 工具调用轮里 content 通常是空的，有 tool_calls 就是有效回复
+  if (content.trim() || toolCalls.length > 0) {
+    return { content, toolCalls, finishReason: choice?.finish_reason ?? "stop" };
+  }
 
   const finish = choice?.finish_reason ?? "unknown";
   const reasoning = choice?.message?.reasoning_content ?? "";
@@ -176,8 +222,8 @@ async function callOnce(cfg: AppConfig, system: string, user: string, opts: Chat
   throw new EmptyReplyError(`LLM 返回内容为空（${detail}）：${data.error?.message ?? text.slice(0, 200)}`);
 }
 
-/** 调用 chat/completions，失败时按退避重试 */
-export async function chat(system: string, user: string, opts: ChatOptions = {}): Promise<string> {
+/** 多轮对话 / 工具调用：失败时按退避重试，返回正文、tool_calls 和结束原因 */
+export async function chatReply(messages: LlmMessage[], opts: ReplyOptions = {}): Promise<LlmReply> {
   const cfg = opts.config ?? loadConfig();
   if (!cfg.LLM_API_KEY) {
     throw userError("noLlmKey", 500);
@@ -189,7 +235,7 @@ export async function chat(system: string, user: string, opts: ChatOptions = {})
 
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      return await callOnce(cfg, system, user, { ...opts, maxTokens });
+      return await callOnce(cfg, messages, { ...opts, maxTokens });
     } catch (e) {
       lastError = e;
       if (opts.signal?.aborted) throw e;
@@ -199,6 +245,16 @@ export async function chat(system: string, user: string, opts: ChatOptions = {})
   }
 
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
+}
+
+/** 单轮调用 chat/completions，返回正文；失败时按退避重试 */
+export async function chat(system: string, user: string, opts: ChatOptions = {}): Promise<string> {
+  const messages: LlmMessage[] = [
+    { role: "system", content: system },
+    { role: "user", content: userContent(user, opts.images) },
+  ];
+  const reply = await chatReply(messages, opts);
+  return reply.content;
 }
 
 /** 抽出第一个完整 JSON 数组 */

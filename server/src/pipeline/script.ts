@@ -1,30 +1,75 @@
+/**
+ * 剧本生成：ReAct 工具循环。
+ *
+ * 抓取原文 → 模型用工具（看结构 / 读段落 / 搜关键词 / 保存并拿到机器校验 / 调审稿）反复修改 →
+ * submit_script 只有在硬性校验零问题且审稿通过时才接受 → 拆句。
+ *
+ * 旧版「策划 → 写稿 → 改写 → 规则返修 → 审稿 → 审稿返修」的固定流水线已移除：
+ * 写几版、何时审稿、读哪些段落、何时交稿都由模型在循环里自己决定。
+ */
 import fs from "node:fs";
 import path from "node:path";
-import { chat, extractJsonObject } from "../services/llm.js";
+import { autoSubtitleFontSize, SUBTITLE_WIDTH_RATIO } from "../config.js";
+import {
+  chatReply,
+  extractJsonObject,
+  type LlmMessage,
+  type LlmReply,
+  type LlmTool,
+  type ReplyOptions,
+} from "../services/llm.js";
 import { fetchContent } from "../services/fetcher.js";
-import { loadCriticPrompts, loadPrompts } from "../services/prompts.js";
+import { loadCriticPrompts, loadScriptPrompts } from "../services/prompts.js";
 import { splitContent } from "./split.js";
+import { charsPerLine, MAX_SUBTITLE_LINES, textWidth } from "../services/subtitle.js";
 import type { PromptSource, RawTranscript, TaskContext, Transcript } from "../types.js";
 import { stageText, userError } from "../errors.js";
+import type { Bilingual } from "../i18n.js";
 import { logText } from "../logs.js";
 
 const FILES = {
   html: "_html.txt",
-  plan: "_plan.json",
-  draft: "_transcript.txt",
   script: "_transcript.json",
+  trace: "_script-trace.json",
 } as const;
 
-const SCRIPT_STAGES = ["fetch", "write", "rewrite", "split"] as const;
+const SCRIPT_STAGES = ["fetch", "write", "split"] as const;
 /** 动作、情绪注释常用这些括号开头 */
 const BRACKETS = ["（", "(", "【", "["];
 
-/** 审稿低于阈值时按意见返修一次；SHORTDECK_SCRIPT_REVIEW=0 关闭 */
-const REVIEW_ENABLED = process.env.SHORTDECK_SCRIPT_REVIEW !== "0";
+/** 审稿通过分；另外 fidelity 低于门槛或审稿点了事实问题同样不算通过 */
 const REVIEW_THRESHOLD = (() => {
   const value = Number(process.env.SHORTDECK_SCRIPT_REVIEW_THRESHOLD);
   return Number.isFinite(value) && value > 0 && value <= 1 ? value : 0.82;
 })();
+/** fidelity 低于这条线说明还有事实、口径或编造问题，不能因为其他维度分高就放过 */
+const FACT_GATE = 0.6;
+
+/** ReAct 循环的步数上限：每一步是一次模型调用，可以包含多个工具调用 */
+const MAX_REACT_STEPS = (() => {
+  const value = Number(process.env.SHORTDECK_SCRIPT_MAX_STEPS);
+  return Number.isFinite(value) && value >= 4 && value <= 100 ? Math.floor(value) : 40;
+})();
+/** 审稿通过后的收尾步：工具收窄为只剩 submit_script，避免把步数用光来不及交稿 */
+const GRACE_STEPS = 3;
+
+/**
+ * 保存第一版之前的探索预算：实测模型可能用几十步通读全文、反复搜索核查，把步数花光还没保存过一版。
+ * 到软上限时提醒一次，超过硬上限只接受 save_script。
+ */
+function exploreSoft(maxSteps: number): number {
+  return Math.max(3, Math.ceil(maxSteps * 0.25));
+}
+function exploreCap(maxSteps: number): number {
+  return Math.max(4, Math.ceil(maxSteps * 0.5));
+}
+
+/** 各风格的篇幅提示（字，含标点） */
+const LENGTH_RANGE: Record<PromptSource, [number, number]> = {
+  podcast: [550, 750],
+  talkshow: [550, 750],
+  crosstalk: [600, 800],
+};
 
 export interface ScriptRules {
   source: PromptSource;
@@ -342,138 +387,93 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function parseScript(answer: string): RawTranscript {
-  const json = extractJsonObject(answer);
-  if (!json) throw userError("rewriteNoJson", 500);
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(json);
-  } catch {
-    throw userError("rewriteBadJson", 500, { detail: json.slice(0, 300) });
-  }
-  return normalizeRaw(parsed);
+function preview(text: string, max = 160): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max)}…` : flat;
 }
 
-async function requestScript(
-  ctx: TaskContext,
-  system: string,
-  user: string,
-  temperature: number,
-): Promise<RawTranscript> {
-  const answer = await chat(system, user, { json: true, signal: ctx.signal, temperature });
-  return parseScript(answer);
+/* ------------------------------ 字幕行宽校验 ------------------------------ */
+
+export interface CueLimits {
+  /** 单行最多几个全角字宽 */
+  maxCueChars: number;
+  /** 两行合计的字宽上限 */
+  twoLineLimit: number;
 }
 
-/** 带上问题清单修一次，调用失败返回 null */
-async function fixScript(
-  ctx: TaskContext,
-  prompt: string,
-  script: RawTranscript,
-  issues: string[],
-  draft: string,
-  source: string,
-  temperature: number,
-): Promise<RawTranscript | null> {
-  try {
-    // 交给模型的问题清单不必太长，前 8 条足够定位；比较好坏时用的是全量
-    return await requestScript(ctx, prompt, buildRepairInput(source, draft, script, issues.slice(0, 8)), temperature);
-  } catch (error) {
-    if (ctx.signal.aborted) throw error;
-    ctx.log(logText("fixCallFailed", { reason: errorText(error) }), "warn");
-    return null;
-  }
+/** 与成片烧字幕同一套算法：按画宽与自动 / 指定字号算每行容量 */
+export function subtitleCueLimits(width: number, subtitleFontSize?: number): CueLimits {
+  const area = Math.round(width * SUBTITLE_WIDTH_RATIO);
+  const fontSize =
+    subtitleFontSize !== undefined && subtitleFontSize > 0 ? Math.round(subtitleFontSize) : autoSubtitleFontSize(width);
+  const maxCueChars = charsPerLine(area, fontSize);
+  return { maxCueChars, twoLineLimit: maxCueChars * MAX_SUBTITLE_LINES };
 }
 
-/** 未达约束时最多修几次，每次都在上一版基础上继续收敛 */
-const REPAIR_ROUNDS = 3;
-
-/** 问题越少越好：返修后条数变少就采纳 */
-function isBetter(candidate: string[], current: string[]): boolean {
-  return candidate.length < current.length;
+export interface ScriptMetrics {
+  paragraphs: number;
+  dialogues: number;
+  cues: number;
+  /** 台词字数（含标点） */
+  chars: number;
+  maxCueWidth: number;
 }
 
-/** 稿子体量：台词总显示宽度与段落数 */
-function scriptSize(raw: RawTranscript): { width: number; paragraphs: number } {
-  const width = raw.paragraphs.reduce((sum, p) => sum + p.dialogues.reduce((s, d) => s + countChars(d.content), 0), 0);
-  return { width, paragraphs: raw.paragraphs.length };
+export function scriptMetrics(raw: RawTranscript): ScriptMetrics {
+  let dialogues = 0;
+  let cues = 0;
+  let chars = 0;
+  let maxCueWidth = 0;
+  raw.paragraphs.forEach((paragraph) => {
+    paragraph.dialogues.forEach((dialogue) => {
+      dialogues += 1;
+      chars += dialogue.content.length;
+      let parts: string[];
+      try {
+        parts = splitContent(dialogue.content);
+      } catch {
+        parts = [dialogue.content];
+      }
+      parts.forEach((cue) => {
+        cues += 1;
+        maxCueWidth = Math.max(maxCueWidth, textWidth(cue));
+      });
+    });
+  });
+  return { paragraphs: raw.paragraphs.length, dialogues, cues, chars, maxCueWidth };
 }
 
-/** 返修稿明显缩水说明内容被讲丢了，问题再少也不能换 */
-function isShrunk(candidate: RawTranscript, baseline: RawTranscript): boolean {
-  const before = scriptSize(baseline);
-  const after = scriptSize(candidate);
-  return after.paragraphs < before.paragraphs || after.width < before.width * 0.8;
+/** 单条字幕拆句后超过两行（或宽过两行上限）的，逐条报出来 */
+export function scriptCueIssues(raw: RawTranscript, limits: CueLimits): string[] {
+  const issues: string[] = [];
+  raw.paragraphs.forEach((paragraph, pi) => {
+    paragraph.dialogues.forEach((dialogue, di) => {
+      let parts: string[];
+      try {
+        parts = splitContent(dialogue.content);
+      } catch {
+        parts = [dialogue.content];
+      }
+      parts.forEach((cue, ci) => {
+        /*
+         * 只按字宽判：超过两行上限（两行容量的字宽之和）就一定排不下。
+         * 不调用 wrapLines 做真实折行 —— 分词折行遇到没有标点的长串会退化得很慢，
+         * 校验必须在毫秒级返回，宁可按字宽保守判。
+         */
+        const width = textWidth(cue);
+        if (width > limits.twoLineLimit) {
+          const lines = Math.ceil(width / Math.max(1, limits.maxCueChars));
+          issues.push(
+            `第 ${pi + 1} 段第 ${di + 1} 轮第 ${ci + 1} 句字幕大约会占 ${lines} 行（上限 ${MAX_SUBTITLE_LINES} 行，宽 ${width}，两行上限 ${limits.twoLineLimit}）：「${preview(cue, 40)}」`,
+          );
+        }
+      });
+    });
+  });
+  return issues;
 }
 
-/**
- * 审稿返修的缩水线要宽松得多：删掉一段编造的内容，篇幅本来就会变短，
- * 不能因为「比原稿短」就把修正挡掉；只要没缩成半截稿就接受。
- */
-function isGutted(candidate: RawTranscript, baseline: RawTranscript): boolean {
-  const before = scriptSize(baseline);
-  const after = scriptSize(candidate);
-  return after.width < before.width * 0.5 || after.paragraphs < Math.max(1, Math.ceil(before.paragraphs * 0.5));
-}
-
-/** 未达约束时反复修，保留节奏不恶化的那版 */
-async function enforceRules(
-  ctx: TaskContext,
-  prompt: string,
-  script: RawTranscript,
-  rules: ScriptRules,
-  draft: string,
-  source: string,
-): Promise<RawTranscript> {
-  const issues = scriptIssues(script, rules);
-  if (issues.length === 0) return script;
-
-  ctx.log(
-    logText("rulesMissed", {
-      issue: issues[0] ?? "",
-      more: issues.length > 1 ? { zh: `（共 ${issues.length} 项）`, en: ` (${issues.length} issues)` } : "",
-    }),
-    "warn",
-  );
-  ctx.markStage("rewrite", "running", stageText("fixing"));
-
-  let best = script;
-  let bestIssues = issues;
-
-  for (let round = 0; round < REPAIR_ROUNDS; round += 1) {
-    if (ctx.signal.aborted) return best;
-
-    const fixed = await fixScript(ctx, prompt, best, bestIssues, draft, source, 0.5);
-    if (!fixed) break;
-
-    if (isShrunk(fixed, script)) {
-      ctx.log(logText("repairShrunk"), "warn");
-      break;
-    }
-
-    const left = scriptIssues(fixed, rules);
-    if (left.length === 0) {
-      ctx.log(logText("rulesFixed"), "info");
-      return fixed;
-    }
-
-    if (!isBetter(left, bestIssues)) {
-      ctx.log(logText("repairWorse"), "warn");
-      break;
-    }
-
-    best = fixed;
-    bestIssues = left;
-  }
-
-  if (bestIssues.length === issues.length) {
-    ctx.log(logText("repairNotConverged"), "warn");
-  } else {
-    ctx.log(logText("stillOff", { n: bestIssues.length }), "warn");
-  }
-
-  return best;
-}
+/* --------------------------------- 审稿 --------------------------------- */
 
 export interface Critique {
   overall: number;
@@ -486,11 +486,6 @@ export interface Critique {
   factual?: boolean;
 }
 
-/** fidelity 低于这条线说明还有事实、口径或编造问题，不能因为其他维度分高就放过 */
-const FACT_GATE = 0.6;
-/** 审稿返修最多做几次（每次返修后重新审一遍，防止返修自己改出新错误） */
-const MAX_REVIEW_REPAIRS = 2;
-
 export function needsRepair(critique: Critique, threshold = REVIEW_THRESHOLD): boolean {
   return critique.overall < threshold || critique.mustFix || (critique.fidelity ?? 1) < FACT_GATE;
 }
@@ -500,8 +495,7 @@ export function needsRepair(critique: Critique, threshold = REVIEW_THRESHOLD): b
  * 实测模型会给「整体 86 分、fidelity 0.85」的同时在 issues 里指出数字口径错位，不能因为分高就放过。
  *
  * 优先信审稿在 JSON 里显式给的 `factual` 字段。旧提示词或模型漏给时才用下面的文本兜底，
- * 而且必须避开「节奏、笑点、措辞」这类不带事实错的句子：早先的写法把「数字」「说成」「原文」
- * 当关键字，连「把本段第2轮的数字复述一遍」「建议说成『专业与学术类出版社高达55.6%』」都算事实问题。
+ * 而且必须避开「节奏、笑点、措辞」这类不带事实错的句子。
  */
 const FACT_ISSUE_PATTERNS: readonly RegExp[] = [
   // 明说捏造
@@ -536,45 +530,22 @@ export function hasFactualIssue(critique: Critique): boolean {
   return critique.issues.some((issue) => FACT_ISSUE_PATTERNS.some((pattern) => pattern.test(issue)));
 }
 
-function shouldRepair(critique: Critique): boolean {
-  return needsRepair(critique) || hasFactualIssue(critique);
-}
-
-/** 有事实/口径硬伤：mustFix、fidelity 低于门槛，或审稿 issues 里点了事实问题 */
-function isFactBad(critique: Critique): boolean {
-  return critique.mustFix || (critique.fidelity ?? 1) < FACT_GATE || hasFactualIssue(critique);
+/** 审稿通过：总分达标、没有 mustFix、fidelity 达标，并且没有事实/口径问题 */
+export function critiquePassed(critique: Critique): boolean {
+  return !needsRepair(critique) && !hasFactualIssue(critique);
 }
 
 /**
- * 返修后的新一版是否明显比上一版差：上一版没有事实硬伤，这一版有了事实硬伤，
- * 或者总分掉了 0.1 以上、fidelity 掉了 0.15 以上。上一版自己就有事实硬伤时不退回——
- * 那正是返修要改的东西，退回去只会把问题留下。
- */
-export function reviewRegressed(previous: Critique, next: Critique): boolean {
-  if (isFactBad(previous)) return false;
-  if (isFactBad(next)) return true;
-  const scoreDrop = previous.overall - next.overall;
-  const fidelityDrop = (previous.fidelity ?? 1) - (next.fidelity ?? 1);
-  return scoreDrop >= 0.1 || fidelityDrop >= 0.15;
-}
-
-/**
- * 审稿输入：原文、草稿、待审剧本三者都给。
- * 草稿只是写手的初稿，本身就可能写错；事实基准必须是原文 source。
+ * 审稿输入：原文与待审剧本。
+ * ReAct 流程没有独立草稿，候选稿就是 script 本身。
  */
 export function buildCriticInput(
   style: PromptSource,
   speakers: string[],
   source: string,
-  draft: string,
   script: RawTranscript,
 ): string {
-  return JSON.stringify({ style, speakers, source, draft, script });
-}
-
-/** 返修输入：同样带上原文，事实问题以原文为准而不是以 draft 为准 */
-export function buildRepairInput(source: string, draft: string, script: RawTranscript, issues: string[]): string {
-  return JSON.stringify({ source, draft, script, issues });
+  return JSON.stringify({ style, speakers, source, script });
 }
 
 export function parseCritique(answer: string): Critique | null {
@@ -626,87 +597,699 @@ export function parseCritique(answer: string): Critique | null {
   }
 }
 
-/** 审稿失败不阻塞出稿 */
-async function critiqueScript(
+function describeCritique(critique: Critique): {
+  overall: number;
+  threshold: number;
+  fidelity?: number;
+  mustFix: boolean;
+  factual?: boolean;
+  issues: string[];
+  passed: boolean;
+} {
+  return {
+    overall: Math.round(critique.overall * 100),
+    threshold: Math.round(REVIEW_THRESHOLD * 100),
+    ...(critique.fidelity !== undefined ? { fidelity: critique.fidelity } : {}),
+    mustFix: critique.mustFix,
+    ...(critique.factual !== undefined ? { factual: critique.factual } : {}),
+    issues: critique.issues,
+    passed: critiquePassed(critique),
+  };
+}
+
+/* ------------------------------ ReAct 工具定义 ------------------------------ */
+
+const SCRIPT_TOOLS: LlmTool[] = [
+  {
+    type: "function",
+    function: {
+      name: "outline",
+      description:
+        "列出原文总字数、总段数和识别出的标题/小标题（段号从 1 开始）。先调用它了解全文结构，再决定读哪些段落。",
+      parameters: { type: "object", properties: {} },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "read_paragraphs",
+      description: "按段号读原文。一次最多 40 段、约 8000 字；需要更多就分批读。",
+      parameters: {
+        type: "object",
+        properties: {
+          start: { type: "integer", description: "起始段号，从 1 开始，默认 1" },
+          count: { type: "integer", description: "读取段数，默认 20，最多 40" },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "search_article",
+      description:
+        "在原文里搜索关键词（空格分隔多个词表示同时包含），返回命中的段号和上下文片段。核对数字、人名、原话、限定语时用。",
+      parameters: {
+        type: "object",
+        properties: { query: { type: "string", description: "关键词；空格分隔多个词表示同时包含" } },
+        required: ["query"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "save_script",
+      description:
+        "保存一版剧本并返回机器校验结果：结构、标题宽度、说话人、括号/Markdown/表情、结尾总结句、数字锚点、确定性用词、单条字幕行数、字数。issues 非空就按条修改后再存。",
+      parameters: {
+        type: "object",
+        properties: {
+          script: {
+            type: "object",
+            description: "完整剧本：{title, paragraphs:[{description, dialogues:[{speaker, content}]}]}",
+            properties: {
+              title: { type: "string" },
+              paragraphs: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    description: { type: "string" },
+                    dialogues: {
+                      type: "array",
+                      items: {
+                        type: "object",
+                        properties: { speaker: { type: "string" }, content: { type: "string" } },
+                        required: ["speaker", "content"],
+                      },
+                    },
+                  },
+                  required: ["description", "dialogues"],
+                },
+              },
+            },
+            required: ["title", "paragraphs"],
+          },
+        },
+        required: ["script"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "critique_script",
+      description: "让审稿模型对当前保存的剧本打分并列出问题（事实/口径/结构/文风）。不修改剧本，只返回评分和 issues。",
+      parameters: { type: "object", properties: {} },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "submit_script",
+      description:
+        "提交当前保存的剧本。只有硬性校验零问题、且审稿通过（总分 ≥ 82、无 mustFix、无事实问题）才会被接受。",
+      parameters: { type: "object", properties: {} },
+    },
+  },
+];
+
+/** 拼在写作提示词后面的工具使用说明 */
+function buildGuide(speakers: { main: string; guest: string }, maxSteps: number, limits: CueLimits): string {
+  return [
+    "━━━━━━━━━━━━━━━━━━━━",
+    "💻 本次工作方式：通过工具完成，不直接输出成稿",
+    "",
+    `原文不会贴在对话里。请用工具阅读、检索、保存、自检、审稿、提交；系统会返回每次工具调用的结果。最多 ${maxSteps} 步，只有 submit_script 通过才会结束。`,
+    "",
+    "可用工具：",
+    "- outline：列出原文总字数、总段数和标题/小标题。",
+    "- read_paragraphs(start, count)：按段号读原文（从 1 开始，一次最多 40 段）。",
+    "- search_article(query)：搜索关键词，返回命中段号和上下文；空格分隔多个词表示同时包含。",
+    "- save_script(script)：保存剧本并立刻返回机器校验结果（结构、标题宽度、说话人、括号/Markdown/表情、结尾总结句、数字锚点、确定性用词、单条字幕行数、字数）。",
+    "- critique_script()：让审稿模型对当前剧本打分并列出 issues（事实/口径/结构/文风），不改稿。",
+    "- submit_script()：提交当前剧本；硬性校验零问题且审稿通过（总分 ≥ 82、无 mustFix、无事实问题）才接受。",
+    "",
+    "建议流程（时间预算：读原文别超过总步数的四分之一，之后只按 issues 局部补读）：",
+    "1. 先 outline 看全文结构，挑一个有反差、两分半能讲透的断面；用 search_article / read_paragraphs 把相关段落、数字、人名和限定语读准。不要按年份复述全文。",
+    "2. 按上面的写作要求写成稿：{title, paragraphs:[{description, dialogues:[{speaker, content}]}]}。",
+    "3. 调用 save_script 保存，按返回的 issues 逐条修改，直到硬性问题清零；篇幅按提示词要求控制（notes 会提示）。",
+    "4. 调用 critique_script；按 issues 先改事实口径，再改结构文风；每次改完先 save_script 再重新 critique_script（旧审稿结果会作废），直到审稿通过。",
+    "5. 审稿通过后立即调用 submit_script 提交，不要再改稿或重新审稿：系统只接受 submit_script，其它调用会被拒绝。",
+    "6. save_script 返回 unchanged:true 说明你提交的剧本与上一版逐字相同、没有保存；要真正改动 issues 指出的台词再保存。",
+    "",
+    "硬性规则（机器校验，不通过 submit_script 不收）：",
+    `- speaker 只能是「${speakers.main}」（主讲）和「${speakers.guest}」（追问）。`,
+    "- title 显示宽度 ≤ 20（汉字算 1，半角字符算 0.5）。",
+    `- 每条台词拆句后，单条字幕最多占两行（每行约 ${limits.maxCueChars} 个全角字宽，两行约 ${limits.twoLineLimit}）。`,
+    "- 不出现括号注释、Markdown、表情符号、序号、旁白。",
+    "- 稿件里的阿拉伯数字必须都能在原文里找到；原文没写的动机、心理、猜测、场景不要写。",
+    "",
+    "save_script 的 script 参数示例：",
+    `{"title":"…","paragraphs":[{"description":"…","dialogues":[{"speaker":"${speakers.main}","content":"…"},{"speaker":"${speakers.guest}","content":"…"}]}]}`,
+  ].join("\n");
+}
+
+/** 执行一个工具调用，返回给模型的 JSON 字符串和给日志看的一句摘要 */
+async function executeTool(
+  name: string,
+  rawArgs: string,
+  ctx: {
+    article: string;
+    paragraphs: string[];
+    headings: { n: number; text: string }[];
+    rules: ScriptRules;
+    limits: CueLimits;
+    style: PromptSource;
+    criticPrompt: string;
+    reply: (messages: LlmMessage[], opts: ReplyOptions) => Promise<LlmReply>;
+    signal: AbortSignal;
+    state: {
+      script: RawTranscript | null;
+      critique: Critique | null;
+      submitted: boolean;
+      saveCount: number;
+      /** 连续没有进展的保存次数：内容与上一版逐字相同，或保存后 issue 清单一字未变 */
+      stuckStreak: number;
+      /** 上一次保存的 issue 签名，用于判断这次保存有没有进展 */
+      lastIssues: string | null;
+    };
+  },
+): Promise<{ result: string; detail: Bilingual }> {
+  let toolArgs: Record<string, unknown> = {};
+  if (rawArgs.trim()) {
+    try {
+      const parsed = JSON.parse(rawArgs) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return {
+          result: JSON.stringify({ error: "arguments 必须是 JSON 对象" }),
+          detail: { zh: "参数不是 JSON 对象", en: "arguments must be a JSON object" },
+        };
+      }
+      toolArgs = parsed as Record<string, unknown>;
+    } catch {
+      return {
+        result: JSON.stringify({ error: `arguments 不是合法 JSON：${preview(rawArgs, 120)}` }),
+        detail: { zh: "参数不是合法 JSON", en: "arguments are not valid JSON" },
+      };
+    }
+  }
+
+  const evaluate = (raw: RawTranscript) => {
+    const stats = scriptMetrics(raw);
+    const issues = [...new Set([...scriptIssues(raw, ctx.rules), ...scriptCueIssues(raw, ctx.limits)])];
+    const notes: string[] = [];
+    const [min, max] = LENGTH_RANGE[ctx.style];
+    if (stats.chars < min - 50) notes.push(`篇幅偏短：当前 ${stats.chars} 字（提示词要求约 ${min}~${max} 字）`);
+    else if (stats.chars > max + 100) notes.push(`篇幅偏长：当前 ${stats.chars} 字（提示词要求约 ${min}~${max} 字）`);
+    return { stats, issues, notes };
+  };
+
+  switch (name) {
+    case "outline":
+      return {
+        result: JSON.stringify({
+          chars: ctx.article.length,
+          paragraphs: ctx.paragraphs.length,
+          headings: ctx.headings,
+          hint: "用 read_paragraphs(start, count) 读原文，段号从 1 开始；用 search_article 定位关键词。",
+        }),
+        detail: { zh: "查看原文结构", en: "outlined the article" },
+      };
+
+    case "read_paragraphs": {
+      const rawStart = Number(toolArgs.start ?? 1);
+      const rawCount = Number(toolArgs.count ?? 20);
+      const start = Math.max(1, Math.trunc(Number.isFinite(rawStart) ? rawStart : 1));
+      const count = Math.min(40, Math.max(1, Math.trunc(Number.isFinite(rawCount) ? rawCount : 20)));
+      const picked: { n: number; text: string }[] = [];
+      let used = 0;
+      let truncated = false;
+      for (let n = start; n <= ctx.paragraphs.length && picked.length < count; n++) {
+        const text = ctx.paragraphs[n - 1] ?? "";
+        if (picked.length > 0 && used + text.length > 8000) {
+          truncated = true;
+          break;
+        }
+        picked.push({ n, text });
+        used += text.length;
+      }
+      const lastItem = picked[picked.length - 1];
+      const last = lastItem ? lastItem.n : start - 1;
+      return {
+        result: JSON.stringify({
+          from: start,
+          to: last,
+          total: ctx.paragraphs.length,
+          truncated,
+          paragraphs: picked,
+          next: last + 1,
+        }),
+        detail: { zh: `读原文 第 ${start}-${last} 段`, en: `read paragraphs ${start}-${last}` },
+      };
+    }
+
+    case "search_article": {
+      const query = typeof toolArgs.query === "string" ? toolArgs.query.trim() : "";
+      if (!query) {
+        return {
+          result: JSON.stringify({ error: "query 不能为空" }),
+          detail: { zh: "搜索词为空", en: "empty query" },
+        };
+      }
+      const terms = query
+        .split(/[\s|]+/)
+        .map((term) => term.trim().toLowerCase())
+        .filter(Boolean);
+      const matches: { n: number; snippet: string }[] = [];
+      for (let n = 1; n <= ctx.paragraphs.length; n++) {
+        const text = ctx.paragraphs[n - 1] ?? "";
+        const lower = text.toLowerCase();
+        if (!terms.every((term) => lower.includes(term))) continue;
+        const first = terms[0] ?? "";
+        const at = lower.indexOf(first);
+        const from = Math.max(0, at - 50);
+        const to = Math.min(text.length, at + first.length + 80);
+        matches.push({
+          n,
+          snippet: `${from > 0 ? "…" : ""}${text.slice(from, to)}${to < text.length ? "…" : ""}`,
+        });
+        if (matches.length >= 12) break;
+      }
+      return {
+        result: JSON.stringify({
+          query,
+          terms,
+          matches,
+          returned: matches.length,
+          ...(matches.length >= 12 ? { note: "命中超过 12 段，只返回前 12 段；可加关键词缩小范围" } : {}),
+        }),
+        detail: { zh: `搜索「${query}」命中 ${matches.length} 段`, en: `searched "${query}" (${matches.length} hits)` },
+      };
+    }
+
+    case "save_script": {
+      let raw: RawTranscript;
+      try {
+        raw = normalizeRaw(toolArgs.script);
+      } catch (error) {
+        return {
+          result: JSON.stringify({ saved: false, error: `剧本结构不合法：${errorText(error)}` }),
+          detail: { zh: "保存失败：剧本结构不合法", en: "save failed: invalid script structure" },
+        };
+      }
+      // 规范化后与上一版逐字相同：不消耗版本号、不作废已有审稿结果，只提醒模型真正去改
+      const sameAsLast = ctx.state.script !== null && JSON.stringify(raw) === JSON.stringify(ctx.state.script);
+      if (sameAsLast) {
+        ctx.state.stuckStreak += 1;
+        const report = evaluate(raw);
+        return {
+          result: JSON.stringify({
+            saved: false,
+            unchanged: true,
+            saveCount: ctx.state.saveCount,
+            ...report,
+            hint: report.issues.length
+              ? "这一版和上一版逐字相同，没有保存出新版本。请先按 issues 真正改动对应台词：字幕太长的句子在「。！？；」处拆成两句，或删短到两行以内（只加逗号不会拆成两条字幕）；改完再调用 save_script。"
+              : "这一版和上一版逐字相同，没有保存出新版本。硬性问题已清零，接下来调用 critique_script 审稿。",
+          }),
+          detail: {
+            zh: `与上一版完全相同（未计新版本，硬性问题 ${report.issues.length} 项）`,
+            en: `identical to the previous version (not counted, ${report.issues.length} hard issue(s))`,
+          },
+        };
+      }
+      ctx.state.script = raw;
+      ctx.state.critique = null;
+      ctx.state.saveCount += 1;
+      const report = evaluate(raw);
+      const signature = report.issues.join("\n");
+      ctx.state.stuckStreak = ctx.state.lastIssues === signature && signature !== "" ? ctx.state.stuckStreak + 1 : 0;
+      ctx.state.lastIssues = signature;
+      const cueIssue = report.issues.some((issue) => issue.includes("字幕"));
+      return {
+        result: JSON.stringify({
+          saved: true,
+          saveCount: ctx.state.saveCount,
+          ...report,
+          hint: report.issues.length
+            ? cueIssue
+              ? "按 issues 逐条修改后再次调用 save_script；字幕太长的句子在「。！？；」处拆成两句，或删短到两行以内（只加逗号不会拆成两条字幕）"
+              : "按 issues 逐条修改后再次调用 save_script"
+            : "硬性问题已清零，可调用 critique_script 审稿",
+        }),
+        detail: {
+          zh: `保存第 ${ctx.state.saveCount} 版：${report.stats.chars} 字，硬性问题 ${report.issues.length} 项`,
+          en: `saved version ${ctx.state.saveCount}: ${report.stats.chars} chars, ${report.issues.length} hard issue(s)`,
+        },
+      };
+    }
+
+    case "critique_script": {
+      if (!ctx.state.script) {
+        return {
+          result: JSON.stringify({ error: "还没有保存过剧本，先调用 save_script" }),
+          detail: { zh: "审稿跳过：还没有保存过剧本", en: "review skipped: no saved script yet" },
+        };
+      }
+      const input = buildCriticInput(ctx.style, ctx.rules.speakers, ctx.article, ctx.state.script);
+      let answer: LlmReply;
+      try {
+        answer = await ctx.reply(
+          [
+            { role: "system", content: ctx.criticPrompt },
+            { role: "user", content: input },
+          ],
+          { temperature: 0.2, json: true, signal: ctx.signal },
+        );
+      } catch (error) {
+        if (ctx.signal.aborted) throw error;
+        return {
+          result: JSON.stringify({ error: `审稿调用失败：${errorText(error)}（可稍后重试 critique_script）` }),
+          detail: { zh: "审稿调用失败", en: "review call failed" },
+        };
+      }
+      const critique = parseCritique(answer.content);
+      if (!critique) {
+        return {
+          result: JSON.stringify({ error: `审稿输出无法解析：${preview(answer.content, 160)}` }),
+          detail: { zh: "审稿输出无法解析", en: "review output couldn't be parsed" },
+        };
+      }
+      ctx.state.critique = critique;
+      const verdict = describeCritique(critique);
+      return {
+        result: JSON.stringify({
+          ...verdict,
+          ...(verdict.passed
+            ? {
+                hint: "审稿已通过。立即调用 submit_script 提交，不要再调用 save_script 或 critique_script：任何改动都会作废这次审稿结果，而且接下来系统只接受 submit_script。",
+              }
+            : { hint: "按 issues 修改（事实口径优先），改完重新 save_script → critique_script" }),
+        }),
+        detail: {
+          zh: `审稿 ${verdict.overall} 分（${verdict.passed ? "通过" : "未通过"}）`,
+          en: `review ${verdict.overall} (${verdict.passed ? "passed" : "not passed"})`,
+        },
+      };
+    }
+
+    case "submit_script": {
+      if (!ctx.state.script) {
+        return {
+          result: JSON.stringify({ accepted: false, error: "还没有可提交的剧本，先调用 save_script" }),
+          detail: { zh: "提交失败：还没有可提交的剧本", en: "submit failed: no script to submit" },
+        };
+      }
+      const report = evaluate(ctx.state.script);
+      if (report.issues.length > 0) {
+        return {
+          result: JSON.stringify({
+            accepted: false,
+            stage: "rules",
+            issues: report.issues,
+            stats: report.stats,
+            hint: "还有硬性问题，改完重新调用 save_script",
+          }),
+          detail: { zh: "提交未通过：还有硬性问题", en: "submit rejected: hard issues remain" },
+        };
+      }
+      if (!ctx.state.critique) {
+        return {
+          result: JSON.stringify({
+            accepted: false,
+            stage: "critique",
+            stats: report.stats,
+            hint: "硬性校验已通过，但还没有审稿结果，先调用 critique_script",
+          }),
+          detail: { zh: "提交未通过：还没审稿", en: "submit rejected: not reviewed yet" },
+        };
+      }
+      const verdict = describeCritique(ctx.state.critique);
+      if (!verdict.passed) {
+        return {
+          result: JSON.stringify({
+            accepted: false,
+            stage: "critique",
+            critique: verdict,
+            stats: report.stats,
+            hint: "审稿未通过，按 issues 修改后重新调用 save_script → critique_script",
+          }),
+          detail: { zh: "提交未通过：审稿未通过", en: "submit rejected: review didn't pass" },
+        };
+      }
+      ctx.state.submitted = true;
+      return {
+        result: JSON.stringify({
+          accepted: true,
+          title: ctx.state.script.title,
+          stats: report.stats,
+          critique: verdict,
+        }),
+        detail: { zh: "提交通过", en: "submitted" },
+      };
+    }
+
+    default:
+      return {
+        result: JSON.stringify({
+          error: `未知工具「${name}」，可用：outline / read_paragraphs / search_article / save_script / critique_script / submit_script`,
+        }),
+        detail: { zh: `未知工具 ${name}`, en: `unknown tool ${name}` },
+      };
+  }
+}
+
+export interface ScriptRunOptions {
+  /** 单测注入替身；缺省走真实 LLM */
+  reply?: (messages: LlmMessage[], opts: ReplyOptions) => Promise<LlmReply>;
+  /** 覆盖 SHORTDECK_SCRIPT_MAX_STEPS */
+  maxSteps?: number;
+  /** 审稿通过后的收尾步数 */
+  graceSteps?: number;
+}
+
+interface TraceStep {
+  step: number;
+  ms: number;
+  finishReason: string;
+  content: string;
+  calls: { name: string; args: string; result: string }[];
+}
+
+/** ReAct 主循环：模型自行读原文、保存、审稿、提交；只有 submit_script 通过才返回成稿 */
+async function runReactScript(
   ctx: TaskContext,
-  prompt: string,
-  script: RawTranscript,
-  draft: string,
-  source: string,
-): Promise<Critique | null> {
-  try {
-    // 单口只有主讲一个人，传上嘉宾会让审稿误判成角色缺失
-    const speakers = scriptRules(ctx.options.promptSource, ctx.options.speakers).speakers;
-    const input = buildCriticInput(ctx.options.promptSource, speakers, source, draft, script);
-    const answer = await chat(prompt, input, { json: true, signal: ctx.signal, temperature: 0.2 });
-    const critique = parseCritique(answer);
-    if (!critique) ctx.log(logText("critiqueUnparsable"), "warn");
-    return critique;
-  } catch (error) {
-    if (ctx.signal.aborted) throw error;
-    ctx.log(logText("critiqueFailed", { reason: errorText(error) }), "warn");
-    return null;
-  }
-}
+  content: string,
+  rules: ScriptRules,
+  options: ScriptRunOptions,
+): Promise<RawTranscript> {
+  const paragraphs = content
+    .split(/\n{2,}/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const headings = paragraphs
+    .map((text, index) => ({ n: index + 1, text }))
+    .filter(({ text }) => text.length <= 28 && !/[。！？；]/.test(text));
 
-export interface ScriptPlan {
-  /** 这条视频只回答的问题 */
-  question: string;
-  /** 只讲透的一个断面 */
-  section: string;
-  /** 必须保留的具体细节、数字或原话 */
-  mustKeep: string[];
-  /** 明确不讲的背景 */
-  drop: string;
-}
+  const limits = subtitleCueLimits(ctx.options.width || 1080, ctx.options.subtitleFontSize);
+  const prompts = loadScriptPrompts(ctx.options.promptSource, ctx.options.speakers);
+  const criticPrompt = loadCriticPrompts().critic;
+  const maxSteps = options.maxSteps ?? MAX_REACT_STEPS;
+  const graceSteps = options.graceSteps ?? GRACE_STEPS;
+  const reply = options.reply ?? chatReply;
 
-/**
- * 解析策划结果；问题是播客的主线，相声用 absurdity 表示荒诞点。
- * 相声的包袱链由 bitChain + bottom 拼成 section。
- */
-export function parsePlan(answer: string): ScriptPlan | null {
-  const json = extractJsonObject(answer);
-  if (!json) return null;
-  try {
-    const data = JSON.parse(json) as Record<string, unknown>;
-    const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
-    const question = text(data.question) || text(data.absurdity) || text(data.attitude);
-    const chain = Array.isArray(data.bitChain)
-      ? data.bitChain.filter((v): v is string => typeof v === "string" && v.trim().length > 0).join(" → ")
-      : Array.isArray(data.bits)
-        ? data.bits.filter((v): v is string => typeof v === "string" && v.trim().length > 0).join(" → ")
-        : text(data.bitChain);
-    const story = text(data.story);
-    const bottom = text(data.bottom);
-    const section = text(data.section) || [story, chain, bottom ? `底：${bottom}` : ""].filter(Boolean).join("；");
-    if (!question || !section) return null;
-    const mustKeep = Array.isArray(data.mustKeep)
-      ? data.mustKeep.filter((v): v is string => typeof v === "string" && v.trim().length > 0).slice(0, 6)
-      : [];
-    const drop = typeof data.drop === "string" ? data.drop.trim() : "";
-    return { question, section, mustKeep, drop };
-  } catch {
-    return null;
-  }
-}
+  const styleLabel: Record<PromptSource, string> = {
+    podcast: "播客（两人对谈）",
+    talkshow: "脱口秀（单人）",
+    crosstalk: "相声（两人）",
+  };
+  const speakers = {
+    main: ctx.options.speakers.main,
+    guest: ctx.options.speakers.guest,
+  };
+  const [min, max] = LENGTH_RANGE[ctx.options.promptSource];
+  const systemPrompt = `${prompts.writer}\n\n${buildGuide(speakers, maxSteps, limits)}`;
+  const userPrompt = [
+    `请把这篇网页原文改写成一条短视频口播稿，风格：${styleLabel[ctx.options.promptSource]}；${speakers.main} 主讲、${speakers.guest} 追问，约两分半、${min}~${max} 字。`,
+    `原文信息：约 ${content.length} 字、${paragraphs.length} 段；原文没有贴在对话里，请用工具阅读。`,
+    "先看结构、读准事实，再动笔；写好后用 save_script 保存并查看校验结果，审稿通过后用 submit_script 提交。",
+  ].join("\n");
 
-/** 把策划结论拼在正文/草稿前面，writer 和 rewriter 共用 */
-function withPlan(plan: ScriptPlan, body: string, label: string, source: PromptSource): string {
-  const crosstalk = source === "crosstalk";
-  const talkshow = source === "talkshow";
-  const lines = [
-    crosstalk ? "【已定荒诞点和包袱链】" : talkshow ? "【已定态度和段子线】" : "【已定问题和断面】",
-    `${crosstalk ? "荒诞点" : talkshow ? "态度" : "问题"}：${plan.question}`,
-    `${crosstalk ? "包袱链" : talkshow ? "故事与段子线" : "断面"}：${plan.section}`,
+  const messages: LlmMessage[] = [
+    { role: "system", content: systemPrompt },
+    { role: "user", content: userPrompt },
   ];
-  if (plan.mustKeep.length > 0) lines.push(`必须保留：${plan.mustKeep.join("；")}`);
-  if (plan.drop) lines.push(`明确不讲：${plan.drop}`);
-  lines.push("", `【${label}】`, "", body);
-  return lines.join("\n");
+
+  const state = {
+    script: null as RawTranscript | null,
+    critique: null as Critique | null,
+    submitted: false,
+    saveCount: 0,
+    stuckStreak: 0,
+    lastIssues: null as string | null,
+  };
+  const toolCtx = {
+    article: content,
+    paragraphs,
+    headings,
+    rules,
+    limits,
+    style: ctx.options.promptSource,
+    criticPrompt,
+    reply,
+    signal: ctx.signal,
+    state,
+  };
+  const steps: TraceStep[] = [];
+
+  const readyToSubmit = (): boolean => {
+    if (!state.script || !state.critique || state.submitted) return false;
+    if (!critiquePassed(state.critique)) return false;
+    return scriptIssues(state.script, rules).length === 0 && scriptCueIssues(state.script, limits).length === 0;
+  };
+
+  ctx.log(logText("reactStart", { steps: maxSteps }));
+  let nudges = 0;
+  const soft = exploreSoft(maxSteps);
+  const cap = exploreCap(maxSteps);
+  let exploreNudged = false;
+  for (let step = 1; step <= maxSteps + graceSteps && !state.submitted; step++) {
+    const finishing = readyToSubmit();
+    if (step > maxSteps && !finishing) break;
+    // 一直没保存过第一版，又已经读了很多步：只接受 save_script，逼模型动笔
+    const mustWrite = !state.script && step > cap;
+    const tools = finishing
+      ? SCRIPT_TOOLS.filter((tool) => tool.function.name === "submit_script")
+      : mustWrite
+        ? SCRIPT_TOOLS.filter((tool) => tool.function.name === "save_script")
+        : SCRIPT_TOOLS;
+    const t0 = Date.now();
+    let answer: LlmReply;
+    try {
+      answer = await reply(messages, { temperature: 0.7, tools, signal: ctx.signal });
+    } catch (error) {
+      if (ctx.signal.aborted) throw error;
+      ctx.log(logText("reactFailed", { reason: errorText(error) }), "error");
+      throw error;
+    }
+    const stepLog: TraceStep = {
+      step,
+      ms: Date.now() - t0,
+      finishReason: answer.finishReason,
+      content: preview(answer.content, 400),
+      calls: [],
+    };
+    steps.push(stepLog);
+    messages.push({
+      role: "assistant",
+      content: answer.content,
+      ...(answer.toolCalls.length > 0 ? { tool_calls: answer.toolCalls } : {}),
+    });
+
+    if (answer.toolCalls.length === 0) {
+      nudges += 1;
+      ctx.log(logText("reactIdle", { step }), "warn");
+      if (nudges > 2) break;
+      messages.push({
+        role: "user",
+        content: finishing
+          ? "审稿已通过、硬性校验零问题。请调用 submit_script 提交当前剧本。"
+          : mustWrite
+            ? "现在只接受 save_script。请立刻把你写好的剧本保存成第一版，再看校验结果修改。"
+            : "请不要直接输出成稿或停止；继续用工具工作：需要修改就调用 save_script，需要审稿就调用 critique_script，通过后调用 submit_script 提交。",
+      });
+      continue;
+    }
+    nudges = 0;
+
+    for (const call of answer.toolCalls) {
+      const name = call.function?.name ?? "";
+      const rawArgs = call.function?.arguments ?? "";
+      let outcome: { result: string; detail: Bilingual };
+      /*
+       * 收窄成只剩 submit_script 后仍要服务端强制白名单：
+       * 模型看得到历史里 save_script / critique_script 的名字，会继续调用它们。
+       * 如果放行，就会把刚通过的审稿作废，白白把步数耗光。
+       */
+      if (finishing && name !== "submit_script") {
+        outcome = {
+          result: JSON.stringify({
+            error: `当前只能调用 submit_script：审稿已通过且硬性校验零问题，剧本不能再改。请立即调用 submit_script。`,
+          }),
+          detail: { zh: `收尾阶段拒绝 ${name}，只接受 submit_script`, en: `rejected ${name} in finishing state` },
+        };
+      } else if (mustWrite && name !== "save_script") {
+        outcome = {
+          result: JSON.stringify({
+            error: `已经用掉 ${step - 1} 步还没保存过第一版，现在只接受 save_script。请把已经写好的剧本保存出来（{title, paragraphs:[{description, dialogues:[{speaker, content}]}]}），拿到校验结果再看要不要补读原文。`,
+          }),
+          detail: {
+            zh: `探索预算用尽，拒绝 ${name}，只接受 save_script`,
+            en: `exploration budget spent; rejected ${name}`,
+          },
+        };
+      } else {
+        try {
+          outcome = await executeTool(name, rawArgs, toolCtx);
+        } catch (error) {
+          outcome = {
+            result: JSON.stringify({ error: `工具执行异常：${errorText(error)}` }),
+            detail: { zh: "工具执行异常", en: "tool execution failed" },
+          };
+        }
+      }
+      messages.push({ role: "tool", tool_call_id: call.id, content: outcome.result });
+      stepLog.calls.push({ name, args: preview(rawArgs, 2000), result: preview(outcome.result, 1500) });
+      ctx.log(logText("reactTool", { tool: name, detail: outcome.detail }));
+    }
+
+    // 第一版还没保存，阅读步数已到软上限：提醒一次，别把步数全花在读原文上
+    if (!state.script && step >= soft && !exploreNudged && !state.submitted) {
+      exploreNudged = true;
+      ctx.log(logText("reactExplore", { step, cap }), "warn");
+      messages.push({
+        role: "user",
+        content: `已用 ${step} 步读原文和检索。请尽快动笔并用 save_script 保存第一版（最多再用 ${cap - step} 步就只能调用 save_script）；写完再按 issues 和审稿意见局部核查、修改，不要把所有段落都通读一遍才写。`,
+      });
+    }
+
+    // 连续没有进展（原样保存，或 issue 清单纹丝不动）：在对话里再给一条更直白的提醒
+    if (state.stuckStreak >= 2 && !state.submitted) {
+      ctx.log(logText("reactUnchanged", { n: state.stuckStreak }), "warn");
+      messages.push({
+        role: "user",
+        content:
+          state.stuckStreak >= 3
+            ? "你已经连续多版没有进展：内容原样保存，或 issues 清单一字未变。不要再重复同样的改法：逐字读 issues 指出的那句台词，把它在「。！？；」处拆成两句、或删短到两行以内（只加逗号不会拆成两条字幕），确认文本真的变了再保存。"
+            : "刚才的保存没有进展（与上一版完全相同，或 issues 清单没变）。请按 issues 真正改动它指出的那句台词后再保存。",
+      });
+    }
+  }
+
+  // 工具调用轨迹落盘，便于排查模型怎么读、怎么改的
+  try {
+    const traceFile = path.join(ctx.workspace, FILES.trace);
+    fs.writeFileSync(
+      traceFile,
+      JSON.stringify({ steps, accepted: state.submitted, saveCount: state.saveCount }, null, 2),
+      "utf-8",
+    );
+  } catch {
+    // 轨迹只是调试产物，写不进去不影响出稿
+  }
+
+  if (!state.submitted || !state.script) {
+    ctx.log(logText("reactStepLimit", { steps: maxSteps }), "warn");
+    throw userError("scriptUnfinished", 500, { steps: maxSteps });
+  }
+  ctx.log(logText("reactSubmitted", { title: state.script.title }));
+  return state.script;
 }
 
-/** 抓取 → 写草稿 → 改写 → 校验/审稿 → 分句，每步落盘并可复用 */
-export async function runScriptStages(ctx: TaskContext): Promise<Transcript> {
+/** 抓取 → ReAct 写稿（含自检与审稿）→ 分句，每步落盘并可复用 */
+export async function runScriptStages(ctx: TaskContext, options: ScriptRunOptions = {}): Promise<Transcript> {
   const scriptFile = path.join(ctx.workspace, FILES.script);
 
   if (fs.existsSync(scriptFile)) {
@@ -720,8 +1303,6 @@ export async function runScriptStages(ctx: TaskContext): Promise<Transcript> {
     });
     return transcript;
   }
-
-  const prompts = loadPrompts(ctx.options.promptSource, ctx.options.speakers);
 
   ctx.markStage("fetch", "running");
   const htmlFile = path.join(ctx.workspace, FILES.html);
@@ -738,168 +1319,10 @@ export async function runScriptStages(ctx: TaskContext): Promise<Transcript> {
   const rules = scriptRules(ctx.options.promptSource, ctx.options.speakers, content);
 
   ctx.markStage("write", "running");
-  const draftFile = path.join(ctx.workspace, FILES.draft);
-  const planFile = path.join(ctx.workspace, FILES.plan);
-  // 空文件不算命中缓存
-  const cachedDraft = fs.existsSync(draftFile) ? fs.readFileSync(draftFile, "utf-8") : "";
-
-  // 旧工作区可能没有策划文件；有就沿用，不重跑
-  let plan: ScriptPlan | null = null;
-  if (fs.existsSync(planFile)) {
-    try {
-      plan = parsePlan(fs.readFileSync(planFile, "utf-8"));
-    } catch {
-      plan = null;
-    }
-  }
-
-  let draft: string;
-  if (cachedDraft.trim()) {
-    draft = cachedDraft;
-    ctx.log(logText("reuseDraft"));
-  } else {
-    // 先定问题和断面再写稿：否则模型容易顺着原文结构写成编年史
-    if (!plan && prompts.planner) {
-      ctx.log(logText("planningScript"));
-      try {
-        const answer = await chat(prompts.planner, content, { json: true, signal: ctx.signal, temperature: 0.7 });
-        plan = parsePlan(answer);
-        if (plan) {
-          fs.writeFileSync(planFile, JSON.stringify(plan, null, 2), "utf-8");
-          ctx.log(logText("planReady", { question: plan.question }));
-        } else {
-          ctx.log(logText("planUnparsable"), "warn");
-        }
-      } catch (error) {
-        if (ctx.signal.aborted) throw error;
-        ctx.log(logText("planFailed", { reason: errorText(error) }), "warn");
-      }
-    }
-    ctx.log(logText("writingDraft", { style: ctx.options.promptSource }));
-    const writerInput = plan ? withPlan(plan, content, "正文", ctx.options.promptSource) : content;
-    draft = await chat(prompts.writer, writerInput, { signal: ctx.signal, temperature: 0.9 });
-    fs.writeFileSync(draftFile, draft, "utf-8");
-  }
-  ctx.markStage("write", "done", undefined, { chars: draft.length });
-
-  ctx.markStage("rewrite", "running");
-  const review = loadCriticPrompts();
-  const rewriteInput = plan ? withPlan(plan, draft, "草稿", ctx.options.promptSource) : draft;
-  let script = await requestScript(ctx, prompts.rewriter, rewriteInput, 0.8);
-
-  /*
-   * 一次没写好就再生成一版，比让模型在坏稿上改更有效。
-   * 实测返修经常「越改越差，保留原稿」，而同一篇文章两次生成的字数和结尾能差很多。
-   */
-  const firstIssues = scriptIssues(script, rules);
-  if (firstIssues.length > 0 && !ctx.signal.aborted) {
-    ctx.log(logText("retryScript"), "info");
-    try {
-      const second = await requestScript(ctx, prompts.rewriter, rewriteInput, 0.8);
-      const secondIssues = scriptIssues(second, rules);
-      if (!isShrunk(second, script) && isBetter(secondIssues, firstIssues)) {
-        ctx.log(logText("retryKept"), "info");
-        script = second;
-      } else {
-        ctx.log(logText("retryDropped"), "info");
-      }
-    } catch (error) {
-      // 第二稿解析失败不能连累已经拿到的第一稿
-      if (ctx.signal.aborted) throw error;
-      ctx.log(logText("retryFailed", { reason: errorText(error) }), "warn");
-    }
-  }
-
-  script = await enforceRules(ctx, review.repair, script, rules, draft, content);
-
-  if (REVIEW_ENABLED) {
-    ctx.markStage("rewrite", "running", stageText("reviewing"));
-    let critique = await critiqueScript(ctx, review.critic, script, draft, content);
-    let repaired = 0;
-    while (critique) {
-      const score = Math.round(critique.overall * 100);
-      ctx.log(
-        logText("critiqueScore", {
-          score,
-          threshold: Math.round(REVIEW_THRESHOLD * 100),
-          first: critique.issues[0] ? { zh: `：${critique.issues[0]}`, en: `: ${critique.issues[0]}` } : "",
-        }),
-        shouldRepair(critique) ? "warn" : "info",
-      );
-      // 结尾总结、讲成编年史这类问题观众一眼能看出来，不能因为总分高就放过
-      if (critique.mustFix) {
-        ctx.log(logText("critiqueMustFix", { issue: critique.issues[0] ?? "" }), "warn");
-      } else if (critique.overall >= REVIEW_THRESHOLD && !needsRepair(critique) && hasFactualIssue(critique)) {
-        // 分数不低但审稿自己点了事实/口径问题：同样返修
-        ctx.log(
-          logText("critiqueFactIssue", {
-            issue: critique.factual
-              ? (critique.issues[0] ?? "")
-              : (critique.issues.find((i) => FACT_ISSUE_PATTERNS.some((p) => p.test(i))) ?? ""),
-          }),
-          "warn",
-        );
-      } else if (critique.overall >= REVIEW_THRESHOLD && (critique.fidelity ?? 1) < FACT_GATE) {
-        // 事实错了再多技巧也补不回来：总分够也照样返修
-        ctx.log(
-          logText("critiqueFidelityLow", {
-            fidelity: Math.round((critique.fidelity ?? 0) * 100),
-            gate: Math.round(FACT_GATE * 100),
-          }),
-          "warn",
-        );
-      }
-
-      if (!shouldRepair(critique) || critique.issues.length === 0 || repaired >= MAX_REVIEW_REPAIRS) break;
-
-      ctx.markStage("rewrite", "running", stageText("repairing"));
-      const beforeRepair = script;
-      const revised = await fixScript(ctx, review.repair, script, critique.issues, draft, content, 0.6);
-      const gutted = revised ? isGutted(revised, script) : false;
-      /*
-       * 比较时先不看 title 字数：审稿返修优先保事实，模型常把事实改对了、标题却多出一两个字；
-       * 因为超字数就把整份修正退回去，等于留着事实错误。title 用规则返修收尾。
-       */
-      const bodyIssues = (raw: RawTranscript) => scriptIssues(raw, rules).filter((issue) => !issue.startsWith("title"));
-      if (revised && !gutted && bodyIssues(revised).length <= bodyIssues(script).length) {
-        script = revised;
-        repaired += 1;
-        ctx.log(logText("repairedOnce"));
-        script = await enforceRules(ctx, review.repair, script, rules, draft, content);
-      } else {
-        if (revised) ctx.log(logText(gutted ? "repairShrunk" : "repairWorse"), "warn");
-        break;
-      }
-
-      // 返修本身也可能改出新错误：返修后再审一遍，最多 MAX_REVIEW_REPAIRS 轮
-      if (repaired >= MAX_REVIEW_REPAIRS) break;
-      ctx.markStage("rewrite", "running", stageText("reviewing"));
-      const next = await critiqueScript(ctx, review.critic, script, draft, content);
-      if (!next) break;
-      /*
-       * 返修版要是比上一版明显更差，就退回上一版：实测模型会把「没有人敢接」这种和 78.6% 出货
-       * 直接矛盾的话当结尾，或者把已经改对的内容又改坏；退回上一版至少不比返修前差。
-       * 注意上一版自己也有事实硬伤时不退回——那时没有「更干净的上一版」可退，继续按第二轮审稿返修。
-       * 退回后还要用规则返修把标题等格式收拾干净，保持与正常采纳路径一致。
-       */
-      if (reviewRegressed(critique, next)) {
-        ctx.log(
-          logText("repairReverted", {
-            before: Math.round(critique.overall * 100),
-            after: Math.round(next.overall * 100),
-          }),
-          "warn",
-        );
-        script = beforeRepair;
-        script = await enforceRules(ctx, review.repair, script, rules, draft, content);
-        break;
-      }
-      critique = next;
-    }
-  }
-
+  const script = await runReactScript(ctx, content, rules, options);
   fs.writeFileSync(scriptFile, JSON.stringify(script, null, 2), "utf-8");
-  ctx.markStage("rewrite", "done", undefined, { sections: script.paragraphs.length });
+  const metrics = scriptMetrics(script);
+  ctx.markStage("write", "done", undefined, { chars: metrics.chars });
 
   ctx.markStage("split", "running");
   const transcript = toTranscript(script);

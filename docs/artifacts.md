@@ -7,8 +7,8 @@
 ```
 20261115-214501/
   _html.txt          # 抓取到的原文
-  _transcript.txt    # LLM 草稿
-  _transcript.json   # 确认后的结构化剧本
+  _script-trace.json # ReAct 写稿轨迹：每一步的工具调用与返回（只用于排查，可删）
+  _transcript.json   # 结构化剧本（ReAct 提交通过的版本，确认后用于配音）
   _terms.json        # 每段素材检索词
   *.mp3              # 分句配音，命名为 段_句_分片
   _durations.json    # 配音时长

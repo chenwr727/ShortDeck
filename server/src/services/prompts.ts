@@ -7,9 +7,6 @@ import { userError } from "../errors.js";
 
 export interface PromptPair {
   writer: string;
-  rewriter: string;
-  /** 先定问题和断面的策划提示；旧 prompt 文件没有这个键时为 undefined */
-  planner?: string;
 }
 
 /** 运行时替换的角色名占位符 */
@@ -91,29 +88,23 @@ export function applyPromptVars(template: string, vars: Record<string, string>):
   return template.replace(/\{\{([A-Z0-9_]+)\}\}/g, (match, key: string) => vars[key] ?? match);
 }
 
-/** 读取 <风格>.json，填充角色名占位符 */
-export function loadPrompts(source: string, speakers?: SpeakerNames): PromptPair {
+/** 读取 <风格>.json 的写稿提示词，填充角色名占位符；ReAct 工具说明由流水线追加 */
+export function loadScriptPrompts(source: string, speakers?: SpeakerNames): PromptPair {
   const names = speakers ?? speakerNames();
   const file = `${source}.json`;
-  // 策划是可选步骤：没有这个键的风格维持原来的一步写稿
-  const planner = pickFrom(userPath(file), "prompt_planner") ?? pickFrom(builtinPath(file), "prompt_planner");
   return {
     writer: applySpeakers(readPrompt(file, "prompt_writer"), names),
-    rewriter: applySpeakers(readPrompt(file, "prompt_rewriter"), names),
-    ...(planner ? { planner: applySpeakers(planner, names) } : {}),
   };
 }
 
 export interface CriticPrompts {
   critic: string;
-  repair: string;
 }
 
-/** 审稿与按意见修复，风格无关 */
+/** 审稿提示词，风格无关；ReAct 流程里改稿由模型按 issues 自己完成 */
 export function loadCriticPrompts(): CriticPrompts {
   return {
     critic: readPrompt("critic.json", "prompt_critic"),
-    repair: readPrompt("critic.json", "prompt_repair"),
   };
 }
 
@@ -193,22 +184,17 @@ const DOC_TEXTS: DocText[] = [
     file: "podcast.json",
     title: { zh: "播客", en: "Podcast" },
     description: {
-      zh: "两人对谈。改这里会影响下一次写稿，已生成的任务不受影响。",
-      en: "Two-host chat. Edits apply to the next script; finished tasks keep their version.",
+      zh: "两人对谈。写稿提示词决定结构、段数与语气；工具说明、校验与审稿由程序追加。改这里会影响下一次写稿，已生成的任务不受影响。",
+      en: "Two-host chat. The writer prompt sets structure, segment count and tone; tool instructions, validation and review are appended by the app. Edits apply to the next script; finished tasks keep their version.",
     },
     fields: [
       {
         key: "prompt_writer",
-        label: { zh: "写稿", en: "Draft" },
+        label: { zh: "写稿", en: "Writer" },
         hint: {
           zh: "决定结构、段数与语气；{{SPEAKER_MAIN}}、{{SPEAKER_GUEST}} 会替换成主讲、追问的角色名",
           en: "Sets structure, paragraph count and tone; {{SPEAKER_MAIN}} and {{SPEAKER_GUEST}} are replaced with the host and guest names",
         },
-      },
-      {
-        key: "prompt_rewriter",
-        label: { zh: "润色", en: "Polish" },
-        hint: { zh: "压字数、改口语，容易磨平人味", en: "Trims length and colloquializes; can flatten personality" },
       },
     ],
   },
@@ -219,16 +205,11 @@ const DOC_TEXTS: DocText[] = [
     fields: [
       {
         key: "prompt_writer",
-        label: { zh: "写稿", en: "Draft" },
+        label: { zh: "写稿", en: "Writer" },
         hint: {
           zh: "决定结构与包袱密度；{{SPEAKER_MAIN}}、{{SPEAKER_GUEST}} 会替换成逗哏、捧哏的角色名",
           en: "Sets structure and punchline density; {{SPEAKER_MAIN}} and {{SPEAKER_GUEST}} are replaced with the comic and straight-man names",
         },
-      },
-      {
-        key: "prompt_rewriter",
-        label: { zh: "润色", en: "Polish" },
-        hint: { zh: "压字数、改口语", en: "Trims length, colloquializes" },
       },
     ],
   },
@@ -239,41 +220,28 @@ const DOC_TEXTS: DocText[] = [
     fields: [
       {
         key: "prompt_writer",
-        label: { zh: "写稿", en: "Draft" },
+        label: { zh: "写稿", en: "Writer" },
         hint: {
           zh: "决定结构与吐槽方式；{{SPEAKER_MAIN}} 会替换成主讲的角色名（单口没有第二个角色）",
           en: "Sets structure and comedic angle; {{SPEAKER_MAIN}} is replaced with the performer's name (solo act, no second role)",
         },
       },
-      {
-        key: "prompt_rewriter",
-        label: { zh: "润色", en: "Polish" },
-        hint: { zh: "压字数、改口语", en: "Trims length, colloquializes" },
-      },
     ],
   },
   {
     file: "critic.json",
-    title: { zh: "审稿与返修", en: "Review and repair" },
+    title: { zh: "审稿", en: "Review" },
     description: {
-      zh: "所有风格共用。事实基准是输入里的 source（网页原文），不是写手的 draft；分数低于阈值、fidelity 低于 60、审稿在 issues 里点了事实/口径问题，都会触发返修，返修后会再审一遍（最多两轮）。返修提示词写得太严会把稿子改回工整。",
-      en: "Shared by all styles. Facts are checked against source (the fetched article), not the writer's draft. Repair triggers on a score below the threshold, fidelity under 60, or any factual issue listed in issues, and the script is reviewed again afterwards (up to two rounds). An over-strict repair prompt makes scripts stilted again.",
+      zh: "所有风格共用。事实基准是输入里的 source（网页原文）；分数低于阈值、fidelity 低于 60、审稿在 issues 里点了事实/口径问题，都不算通过。模型看到评分与 issues 后自行改稿并重新送审，直到通过才提交。",
+      en: "Shared by all styles. Facts are checked against source (the fetched article). A score below the threshold, fidelity under 60, or any factual issue listed in issues all mean the script hasn't passed. The model revises and resubmits for review until it passes.",
     },
     fields: [
       {
         key: "prompt_critic",
         label: { zh: "审稿", en: "Review" },
         hint: {
-          zh: "输入含 source / draft / script；事实错误 fidelity 封顶 0.45 且必须返修",
-          en: "Inputs: source, draft, script; factual errors cap fidelity at 0.45 and require repair",
-        },
-      },
-      {
-        key: "prompt_repair",
-        label: { zh: "按意见返修", en: "Apply feedback" },
-        hint: {
-          zh: "输入含 source / draft / script / issues；事实问题一律以 source 为准",
-          en: "Inputs: source, draft, script, issues; factual fixes follow source",
+          zh: "输入含 style / speakers / source / script；事实错误 fidelity 封顶 0.45 且必须返修",
+          en: "Inputs: style, speakers, source, script; factual errors cap fidelity at 0.45 and require a fix",
         },
       },
     ],

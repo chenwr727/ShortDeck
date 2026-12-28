@@ -32,7 +32,7 @@ function makeState(overrides: {
   hasCards?: boolean;
   hasAudio?: boolean | "partial";
 }): Fake {
-  const order = ["fetch", "write", "rewrite", "split", "tts", "material", "cards", "compose"];
+  const order = ["fetch", "write", "split", "tts", "material", "cards", "compose"];
   const statuses = overrides.stages ?? {};
   return {
     id: "t",

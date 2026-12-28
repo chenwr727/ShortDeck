@@ -21,7 +21,6 @@ const ICON: Record<StageState["status"], string> = {
 const STAGE_LABEL: Record<string, MessageKey> = {
   fetch: "stage.fetch",
   write: "stage.write",
-  rewrite: "stage.rewrite",
   split: "stage.split",
   tts: "stage.tts",
   material: "stage.material",

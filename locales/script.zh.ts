@@ -23,7 +23,7 @@ export const script = {
   speakerGuest: "老陈",
   speakerMain: "小简",
   start: "开始生成剧本",
-  stopped: "已停止。抓取和写稿都是分步落盘的，点「继续」会从断掉的那一步接着跑。",
+  stopped: "已停止。已抓取的正文会保留，点「继续」会重新进入写稿。",
   stopRunning: "停止生成",
   styleLabel: "脚本风格",
   styleUnset: "未选风格",

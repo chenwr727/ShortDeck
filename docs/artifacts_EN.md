@@ -7,8 +7,8 @@ Each task keeps a full set of intermediate files under `<data dir>/workspaces/<t
 ```
 20261115-214501/
   _html.txt          # fetched article
-  _transcript.txt    # LLM draft
-  _transcript.json   # confirmed structured script
+  _script-trace.json # ReAct writing trace: tool calls and results per step (debug only, safe to delete)
+  _transcript.json   # structured script (the version submitted by ReAct; used for voice-over once confirmed)
   _terms.json        # search terms per segment
   *.mp3              # per-sentence audio, named segment_sentence_part
   _durations.json    # audio durations

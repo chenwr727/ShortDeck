@@ -9,7 +9,6 @@ export const stage = {
   material: "匹配素材",
   noLog: "暂无日志",
   openSettings: "打开首选项…",
-  rewrite: "改写剧本",
   split: "拆分台词",
   "summary.cards": "{n} 张",
   "summary.chars": "{n} 字",
@@ -18,7 +17,7 @@ export const stage = {
   "summary.sectionsSeconds": "{n} 段 / {sec}s",
   "summary.sectionsSentences": "{n} 段 / {sent} 句",
   tts: "合成配音",
-  write: "生成草稿",
+  write: "生成剧本",
 } satisfies Record<string, string>;
 
 export type StageKey = keyof typeof stage;

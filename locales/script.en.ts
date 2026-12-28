@@ -29,7 +29,7 @@ export const script = {
   speakerGuest: "Guest",
   speakerMain: "Host",
   start: "Start writing",
-  stopped: "Stopped. Fetching and writing save progress step by step — Continue picks up from the last finished step.",
+  stopped: "Stopped. The fetched article is kept; Continue starts writing again.",
   stopRunning: "Stop",
   styleLabel: "Script style",
   styleUnset: "No style selected",

@@ -75,13 +75,9 @@ export const ERRORS = {
     zh: "剧本格式错误：没有有效对话",
     en: "Bad script format: no usable dialogue at all",
   },
-  rewriteNoJson: {
-    zh: "剧本改写失败：模型没有返回合法 JSON",
-    en: "Script rewrite failed: the model didn't return valid JSON",
-  },
-  rewriteBadJson: {
-    zh: "剧本改写失败：JSON 解析出错\n{detail}",
-    en: "Script rewrite failed: the returned JSON doesn't parse\n{detail}",
+  scriptUnfinished: {
+    zh: "写稿未完成：{steps} 步内没有提交通过审稿的剧本",
+    en: "Writing didn't finish: no reviewed script was submitted within {steps} steps",
   },
 
   // 配音
@@ -361,9 +357,6 @@ export const STAGE_TEXT = {
   renderIntro: { zh: "渲染片头", en: "Rendering intro" },
   renderOutro: { zh: "渲染片尾", en: "Rendering outro" },
   merging: { zh: "合并片段", en: "Merging clips" },
-  reviewing: { zh: "审稿中", en: "Reviewing" },
-  repairing: { zh: "按审稿意见返修", en: "Repairing per review" },
-  fixing: { zh: "按约束修复", en: "Fixing per constraints" },
   designingCards: { zh: "AI 设计版式", en: "AI drafting cards" },
   cardsFailed: { zh: "生成失败，本次不带卡片", en: "Generation failed, skipping cards" },
   appQuit: { zh: "应用退出时中断", en: "Interrupted when the app quit" },
