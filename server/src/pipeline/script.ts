@@ -735,7 +735,7 @@ function buildGuide(speakers: { main: string; guest: string }, maxSteps: number,
     "1. 先 outline 看全文结构，挑一个有反差、两分半能讲透的断面；用 search_article / read_paragraphs 把相关段落、数字、人名和限定语读准。不要按年份复述全文。",
     "2. 按上面的写作要求写成稿：{title, paragraphs:[{description, dialogues:[{speaker, content}]}]}。",
     "3. 调用 save_script 保存，按返回的 issues 逐条修改，直到硬性问题清零；篇幅按提示词要求控制（notes 会提示）。",
-    "4. 调用 critique_script；按 issues 先改事实口径，再改结构文风；每次改完先 save_script 再重新 critique_script（旧审稿结果会作废），直到审稿通过。",
+    "4. 调用 critique_script；按 issues 先改事实口径，再改结构文风。每次只改 issues 指出的那几句台词，其余台词保持原样（整段重写容易把原文限定改丢、改出新的措辞问题）；审稿结果里 factual=true 时的事实类问题必须改对，factual=false 时只是节奏/结尾/追问这类文风意见，按需取舍，不要为了文风把事实句子改错。每次改完先 save_script 再重新 critique_script（旧审稿结果会作废），直到审稿通过。",
     "5. 审稿通过后立即调用 submit_script 提交，不要再改稿或重新审稿：系统只接受 submit_script，其它调用会被拒绝。",
     "6. save_script 返回 unchanged:true 说明你提交的剧本与上一版逐字相同、没有保存；要真正改动 issues 指出的台词再保存。",
     "",
@@ -987,6 +987,15 @@ async function executeTool(
       // 拿到审稿结果算一次实质进展，清掉之前的停滞计数
       ctx.state.stuckStreak = 0;
       const verdict = describeCritique(critique);
+      const why = verdict.passed
+        ? ""
+        : verdict.factual
+          ? "：事实/口径问题"
+          : verdict.mustFix
+            ? "：有必须改的项"
+            : verdict.fidelity !== undefined && verdict.fidelity < FACT_GATE
+              ? "：事实分偏低"
+              : "：总分未达标";
       return {
         result: JSON.stringify({
           ...verdict,
@@ -994,10 +1003,14 @@ async function executeTool(
             ? {
                 hint: "审稿已通过。立即调用 submit_script 提交，不要再调用 save_script 或 critique_script：任何改动都会作废这次审稿结果，而且接下来系统只接受 submit_script。",
               }
-            : { hint: "按 issues 修改（事实口径优先），改完重新 save_script → critique_script" }),
+            : {
+                hint: verdict.factual
+                  ? "审稿未通过（有事实/口径问题）：只改 issues 指出的那几句，数字、日期、限定、归属、引语照原文改回；其余台词保持原样，改完重新 save_script → critique_script。"
+                  : "审稿未通过（无事实问题，只是节奏/结尾/追问等文风意见）：只改 issues 指出的那几句，其余台词保持原样，改完重新 save_script → critique_script。",
+              }),
         }),
         detail: {
-          zh: `审稿 ${verdict.overall} 分（${verdict.passed ? "通过" : "未通过"}）`,
+          zh: `审稿 ${verdict.overall} 分（${verdict.passed ? "通过" : `未通过${why}`}）`,
           en: `review ${verdict.overall} (${verdict.passed ? "passed" : "not passed"})`,
         },
       };

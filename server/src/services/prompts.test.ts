@@ -55,6 +55,20 @@ test("审稿以网页原文为唯一事实基准，输入里没有草稿", () =>
   assert.ok(critic.includes("评分封顶") && critic.includes("fidelity 最多 0.45"), "审稿没有事实错误的评分封顶");
 });
 
+test("审稿区分事实错误与口语改写：同义改写、人称转述不算事实错误，风格意见不封顶 fidelity", () => {
+  const { critic } = loadCriticPrompts();
+  // 明确列出不算事实错误的情形，避免把口语改写当编造
+  assert.ok(critic.includes("不算事实错误"), "审稿没有「不算事实错误」清单");
+  assert.ok(critic.includes("看到→刷到"), "没有举同义改写的例子");
+  assert.ok(critic.includes("人称转述"), "没有说明人称转述不算事实错误");
+  // 风格问题与事实问题分开处理
+  assert.ok(critic.includes("不要因此把 factual 置 true"), "风格问题仍可能被标成 factual");
+  assert.ok(critic.includes("只扣 story 分，不置 mustFix"), "结尾不够有力仍可能被判 mustFix");
+  // 事实类意见要两侧引原话，风格类限量
+  assert.ok(critic.includes("同时引出稿件里的原话和 source 里的原句"), "事实类意见没有要求引用两边的原句");
+  assert.ok(critic.includes("风格类（节奏、结尾、追问）最多列 2 条"), "风格类意见没有限量");
+});
+
 test("三种风格的写稿都有事实底线与结尾约束", () => {
   for (const style of ["podcast", "crosstalk", "talkshow"] as const) {
     const { writer } = loadScriptPrompts(style, NAMES);
