@@ -70,7 +70,7 @@ Usually unnecessary; useful for troubleshooting or custom deployments:
 | `SHORTDECK_OPEN_DEVTOOLS=1` | Auto-open DevTools in dev mode |
 | `SHORTDECK_LOG_LEVEL` | Backend log level, default `info` |
 | `SHORTDECK_CACHE_MAX_MB` | Footage cache limit in MB, default 2048; least recently used files are evicted |
-| `SHORTDECK_SCRIPT_MAX_STEPS` | Step limit for the ReAct writing loop (one model call per step), default 40, adjustable 4–100. Before the first save the model is nudged to start writing after about 1/4 of the steps and only save_script is accepted after 1/2; once review passes only submit_script is accepted. If nothing is submitted within the limit the task fails; the fetched article is kept and Continue reruns writing |
+| `SHORTDECK_SCRIPT_MAX_STEPS` | Main step limit for the ReAct writing loop (one model call per step), default 40, adjustable 4–100. Before the first save the model is nudged to start writing after about 1/4 of the steps and only save_script is accepted after 1/2; once review passes only submit_script is accepted. If the main budget is exhausted without submission but review has passed and the hard checks are clean, at most 3 additional closing steps are allowed, so the total is at most `maxSteps + 3` model calls; otherwise the loop stops when the main budget is exhausted. If nothing is submitted, the task fails; the fetched article is kept and Continue reruns writing |
 | `SHORTDECK_SCRIPT_REVIEW_THRESHOLD` | Review pass score, 0~1, default 0.82. Two factual gates also block a pass even when the score is high: fidelity below 0.6, or any factual/attribution/fabrication issue listed in issues |
 
 How the prompt override layer works is covered in [prompts_EN.md](prompts_EN.md).

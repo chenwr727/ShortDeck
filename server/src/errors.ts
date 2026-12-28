@@ -79,6 +79,14 @@ export const ERRORS = {
     zh: "写稿未完成：{steps} 步内没有提交通过审稿的剧本",
     en: "Writing didn't finish: no reviewed script was submitted within {steps} steps",
   },
+  scriptIdle: {
+    zh: "写稿未完成：模型连续 3 次没有调用工具，在第 {steps} 步提前停止（还可以点「继续」重试写稿）",
+    en: "Writing didn't finish: the model called no tool 3 times in a row, so it stopped early at step {steps}",
+  },
+  scriptReviewStalled: {
+    zh: "写稿未完成：审稿连续 3 轮没有比历史最高分更高，在第 {steps} 步停止（历史最高 {best} 分，最后一轮 {last} 分）",
+    en: "Writing didn't finish: review didn't beat its best score for 3 rounds; stopped at step {steps} (best {best}, last {last})",
+  },
 
   // 配音
   noTranscriptForTts: {

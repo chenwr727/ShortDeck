@@ -44,6 +44,14 @@ const REVIEW_THRESHOLD = (() => {
 })();
 /** fidelity 低于这条线说明还有事实、口径或编造问题，不能因为其他维度分高就放过 */
 const FACT_GATE = 0.6;
+/** 工具说明和提示词跟着真实校验门槛走，不能在文案里另写一份分数 */
+const REVIEW_PASS_RULE = `审稿结果的 overall 达到 threshold（当前为 ${Math.round(REVIEW_THRESHOLD * 100)}，百分制）、无 mustFix、fidelity ≥ ${FACT_GATE}（0~1 分制）、无事实/口径问题`;
+/** 连续几次审稿都没有比历史最高分更高，就判定审稿停滞，不再继续烧步数 */
+const REVIEW_STALL_LIMIT = 3;
+/** 连续保存了几版干净稿还没送审，就强制只接受 critique_script */
+const CLEAN_SAVES_BEFORE_REVIEW = 3;
+/** 单轮冻结原因的优先级：后面的状态覆盖前面的（提交 > 收尾 > 锁稿 > 审稿 > 动笔 > 正常） */
+type ReactGuard = "normal" | "mustWrite" | "mustReview" | "frozen" | "finishing" | "submitted";
 
 /** ReAct 循环的步数上限：每一步是一次模型调用，可以包含多个工具调用 */
 const MAX_REACT_STEPS = (() => {
@@ -127,7 +135,8 @@ function numberTokens(text: string): string[] {
   return [...normalized.matchAll(/\d+(?:\.\d+)?/g)].map((match) => {
     const [int = "", dec] = match[0].split(".");
     const trimmed = int.replace(/^0+(?=\d)/, "");
-    return dec ? `${trimmed}.${dec}` : trimmed;
+    // 23.10% 与 23.1% 是同一个数，末尾的小数零不能制造「原文没有这个数字」的误报
+    return dec ? `${trimmed}.${dec}`.replace(/0+$/, "").replace(/\.$/, "") : trimmed;
   });
 }
 
@@ -535,6 +544,16 @@ export function critiquePassed(critique: Critique): boolean {
   return !needsRepair(critique) && !hasFactualIssue(critique);
 }
 
+/** 审稿未通过的实际原因，按事实优先列出；与 critiquePassed 共用同一组闸门 */
+function critiqueFailureReasons(critique: Critique): string[] {
+  const reasons: string[] = [];
+  if (hasFactualIssue(critique)) reasons.push("事实/口径问题");
+  if (critique.mustFix) reasons.push("有必须修改的项");
+  if ((critique.fidelity ?? 1) < FACT_GATE) reasons.push("事实分偏低");
+  if (critique.overall < REVIEW_THRESHOLD) reasons.push("总分未达标");
+  return reasons;
+}
+
 /**
  * 审稿输入：原文与待审剧本。
  * ReAct 流程没有独立草稿，候选稿就是 script 本身。
@@ -633,12 +652,13 @@ const SCRIPT_TOOLS: LlmTool[] = [
     type: "function",
     function: {
       name: "read_paragraphs",
-      description: "按段号读原文。一次最多 40 段、约 8000 字；需要更多就分批读。",
+      description: "按段号读原文。一次最多 40 段、约 8000 字；超长段会分段返回，用 nextOffset 续读。",
       parameters: {
         type: "object",
         properties: {
           start: { type: "integer", description: "起始段号，从 1 开始，默认 1" },
           count: { type: "integer", description: "读取段数，默认 20，最多 40" },
+          offset: { type: "integer", description: "起始段内部的字符偏移，默认 0；续读时填上次返回的 nextOffset" },
         },
       },
     },
@@ -708,46 +728,62 @@ const SCRIPT_TOOLS: LlmTool[] = [
     type: "function",
     function: {
       name: "submit_script",
-      description:
-        "提交当前保存的剧本。只有硬性校验零问题、且审稿通过（总分 ≥ 82、无 mustFix、无事实问题）才会被接受。",
+      description: `提交当前保存的剧本。只有硬性校验零问题、且审稿通过（${REVIEW_PASS_RULE}）才会被接受。`,
       parameters: { type: "object", properties: {} },
     },
   },
 ];
 
 /** 拼在写作提示词后面的工具使用说明 */
-function buildGuide(speakers: { main: string; guest: string }, maxSteps: number, limits: CueLimits): string {
+function buildGuide(
+  style: PromptSource,
+  speakers: { main: string; guest: string },
+  maxSteps: number,
+  graceSteps: number,
+  limits: CueLimits,
+): string {
+  const solo = style === "talkshow";
+  const partnerRole = style === "crosstalk" ? "捧哏" : "追问";
+  const speakerRule = solo
+    ? `speaker 只能是「${speakers.main}」（单人脱口秀的主讲，不写第二个角色）。`
+    : `speaker 只能是「${speakers.main}」（主讲）和「${speakers.guest}」（${partnerRole}）。`;
+  const exampleDialogues = solo
+    ? [{ speaker: speakers.main, content: "…" }]
+    : [
+        { speaker: speakers.main, content: "…" },
+        { speaker: speakers.guest, content: "…" },
+      ];
   return [
     "━━━━━━━━━━━━━━━━━━━━",
     "💻 本次工作方式：通过工具完成，不直接输出成稿",
     "",
-    `原文不会贴在对话里。请用工具阅读、检索、保存、自检、审稿、提交；系统会返回每次工具调用的结果。最多 ${maxSteps} 步，只有 submit_script 通过才会结束。`,
+    `原文不会贴在对话里。请用工具阅读、检索、保存、自检、审稿、提交；系统会返回每次工具调用的结果。主循环最多 ${maxSteps} 步；审稿通过且硬性校验零问题后，若还没提交，最多再给 ${graceSteps} 步收尾（总计最多 ${maxSteps + graceSteps} 次模型调用，收尾只接受 submit_script）。只有 submit_script 通过才会产稿。`,
     "",
     "可用工具：",
     "- outline：列出原文总字数、总段数和标题/小标题。",
-    "- read_paragraphs(start, count)：按段号读原文（从 1 开始，一次最多 40 段）。",
+    "- read_paragraphs(start, count, offset)：按段号读原文（从 1 开始，一次最多 40 段、约 8000 字；超长段用返回的 nextOffset 续读）。",
     "- search_article(query)：搜索关键词，返回命中段号和上下文；空格分隔多个词表示同时包含。",
     "- save_script(script)：保存剧本并立刻返回机器校验结果（结构、标题宽度、说话人、括号/Markdown/表情、结尾总结句、数字锚点、确定性用词、单条字幕行数、字数）。",
     "- critique_script()：让审稿模型对当前剧本打分并列出 issues（事实/口径/结构/文风），不改稿。",
-    "- submit_script()：提交当前剧本；硬性校验零问题且审稿通过（总分 ≥ 82、无 mustFix、无事实问题）才接受。",
+    `- submit_script()：提交当前剧本；硬性校验零问题且审稿通过（${REVIEW_PASS_RULE}）才接受。`,
     "",
     "建议流程（时间预算：读原文别超过总步数的四分之一，之后只按 issues 局部补读）：",
     "1. 先 outline 看全文结构，挑一个有反差、两分半能讲透的断面；用 search_article / read_paragraphs 把相关段落、数字、人名和限定语读准。不要按年份复述全文。",
     "2. 按上面的写作要求写成稿：{title, paragraphs:[{description, dialogues:[{speaker, content}]}]}。",
     "3. 调用 save_script 保存，按返回的 issues 逐条修改，直到硬性问题清零；篇幅按提示词要求控制（notes 会提示）。",
-    "4. 调用 critique_script；按 issues 先改事实口径，再改结构文风。每次只改 issues 指出的那几句台词，其余台词保持原样（整段重写容易把原文限定改丢、改出新的措辞问题）；审稿结果里 factual=true 时的事实类问题必须改对，factual=false 时只是节奏/结尾/追问这类文风意见，按需取舍，不要为了文风把事实句子改错。每次改完先 save_script 再重新 critique_script（旧审稿结果会作废），直到审稿通过。",
+    "4. 调用 critique_script；按 issues 先改事实口径，再改结构文风。每次只改 issues 指出的那几句台词，其余台词保持原样（整段重写容易把原文限定改丢、改出新的措辞问题）；factual=true 时的事实类问题必须改对，factual=false 时不要为了文风把事实句子改错，但 mustFix=true、总分未达标或 fidelity 偏低时仍须按 issues 继续修改。每次改完先 save_script 再重新 critique_script（旧审稿结果会作废），直到审稿通过。",
     "5. 审稿通过后立即调用 submit_script 提交，不要再改稿或重新审稿：系统只接受 submit_script，其它调用会被拒绝。",
     "6. save_script 返回 unchanged:true 说明你提交的剧本与上一版逐字相同、没有保存；要真正改动 issues 指出的台词再保存。",
     "",
     "硬性规则（机器校验，不通过 submit_script 不收）：",
-    `- speaker 只能是「${speakers.main}」（主讲）和「${speakers.guest}」（追问）。`,
+    `- ${speakerRule}`,
     "- title 显示宽度 ≤ 20（汉字算 1，半角字符算 0.5）。",
     `- 每条台词拆句后，单条字幕最多占两行（每行约 ${limits.maxCueChars} 个全角字宽，两行约 ${limits.twoLineLimit}）。`,
     "- 不出现括号注释、Markdown、表情符号、序号、旁白。",
     "- 稿件里的阿拉伯数字必须都能在原文里找到；原文没写的动机、心理、猜测、场景不要写。",
     "",
     "save_script 的 script 参数示例：",
-    `{"title":"…","paragraphs":[{"description":"…","dialogues":[{"speaker":"${speakers.main}","content":"…"},{"speaker":"${speakers.guest}","content":"…"}]}]}`,
+    JSON.stringify({ title: "…", paragraphs: [{ description: "…", dialogues: exampleDialogues }] }),
   ].join("\n");
 }
 
@@ -774,6 +810,16 @@ async function executeTool(
       stuckStreak: number;
       /** 上一次保存的 issue 签名，用于判断这次保存有没有进展 */
       lastIssues: string | null;
+      /** 最近一次审稿之后，连续保存了多少版不同的干净稿 */
+      cleanSaves: number;
+      /** 历史最高审稿分（0~1），用于判断新一次审稿有没有比之前更好 */
+      bestReview: number;
+      /** 最近一次审稿的分数（0~1） */
+      lastReview: number;
+      /** 连续几次审稿没有刷新 bestReview */
+      reviewStall: number;
+      /** 审稿连续停滞到上限：循环应停止，不再浪费步数 */
+      reviewStalled: boolean;
     };
   },
 ): Promise<{ result: string; detail: Bilingual }> {
@@ -813,7 +859,7 @@ async function executeTool(
           chars: ctx.article.length,
           paragraphs: ctx.paragraphs.length,
           headings: ctx.headings,
-          hint: "用 read_paragraphs(start, count) 读原文，段号从 1 开始；用 search_article 定位关键词。",
+          hint: "用 read_paragraphs(start, count, offset) 读原文，段号从 1 开始；用 search_article 定位关键词。",
         }),
         detail: { zh: "查看原文结构", en: "outlined the article" },
       };
@@ -821,19 +867,40 @@ async function executeTool(
     case "read_paragraphs": {
       const rawStart = Number(toolArgs.start ?? 1);
       const rawCount = Number(toolArgs.count ?? 20);
+      const rawOffset = Number(toolArgs.offset ?? 0);
       const start = Math.max(1, Math.trunc(Number.isFinite(rawStart) ? rawStart : 1));
       const count = Math.min(40, Math.max(1, Math.trunc(Number.isFinite(rawCount) ? rawCount : 20)));
-      const picked: { n: number; text: string }[] = [];
+      const offset = Math.max(0, Math.trunc(Number.isFinite(rawOffset) ? rawOffset : 0));
+      const firstText = ctx.paragraphs[start - 1];
+      if (firstText !== undefined && offset > 0 && offset >= firstText.length) {
+        return {
+          result: JSON.stringify({ error: `offset 超出起始段可读范围（0~${firstText.length - 1}）` }),
+          detail: { zh: "读取偏移超出起始段", en: "paragraph offset out of range" },
+        };
+      }
+      const picked: { n: number; text: string; offset?: number }[] = [];
       let used = 0;
       let truncated = false;
+      let nextOffset: number | undefined;
       for (let n = start; n <= ctx.paragraphs.length && picked.length < count; n++) {
-        const text = ctx.paragraphs[n - 1] ?? "";
+        const original = ctx.paragraphs[n - 1] ?? "";
+        // offset 只作用于起始段；后面的段从第一个字符完整读起
+        const itemOffset = n === start ? offset : 0;
+        const text = original.slice(itemOffset);
         if (picked.length > 0 && used + text.length > 8000) {
           truncated = true;
           break;
         }
-        picked.push({ n, text });
-        used += text.length;
+        let shown = text.slice(0, 8000 - used);
+        // 截断点不能落在代理对中间；续读偏移按原文的 UTF-16 下标计算
+        if (shown.length < text.length && /[\uD800-\uDBFF]$/.test(shown)) shown = shown.slice(0, -1);
+        picked.push({ n, text: shown, ...(itemOffset > 0 ? { offset: itemOffset } : {}) });
+        used += shown.length;
+        if (shown.length < text.length) {
+          truncated = true;
+          nextOffset = itemOffset + shown.length;
+          break;
+        }
       }
       const lastItem = picked[picked.length - 1];
       const last = lastItem ? lastItem.n : start - 1;
@@ -844,7 +911,8 @@ async function executeTool(
           total: ctx.paragraphs.length,
           truncated,
           paragraphs: picked,
-          next: last + 1,
+          next: nextOffset !== undefined ? last : last + 1,
+          ...(nextOffset !== undefined ? { nextOffset } : {}),
         }),
         detail: { zh: `读原文 第 ${start}-${last} 段`, en: `read paragraphs ${start}-${last}` },
       };
@@ -930,6 +998,8 @@ async function executeTool(
       const signature = report.issues.join("\n");
       ctx.state.stuckStreak = ctx.state.lastIssues === signature && signature !== "" ? ctx.state.stuckStreak + 1 : 0;
       ctx.state.lastIssues = signature;
+      // 只有硬性问题清零的新版本才算向审稿推进的一步
+      ctx.state.cleanSaves += 1;
       const cueIssue = report.issues.some((issue) => issue.includes("字幕"));
       const lengthNote = report.notes.some((note) => note.includes("篇幅"));
       return {
@@ -959,6 +1029,20 @@ async function executeTool(
           detail: { zh: "审稿跳过：还没有保存过剧本", en: "review skipped: no saved script yet" },
         };
       }
+      // 同一版重复审稿直接复用上次结果：save 改稿会清空 critique，所以非空即当前稿已审过
+      if (ctx.state.critique !== null) {
+        const cached = describeCritique(ctx.state.critique);
+        return {
+          result: JSON.stringify({
+            ...cached,
+            cached: true,
+            hint: cached.passed
+              ? "这一版已经审过且通过，结果同上。直接调用 submit_script 提交，不要再改稿或重审；改稿会作废这次审稿结果。"
+              : "这一版已经审过，结果同上；改了稿再 save_script 后重审。",
+          }),
+          detail: { zh: "复用上次审稿结果", en: "reused the previous review result" },
+        };
+      }
       const input = buildCriticInput(ctx.style, ctx.rules.speakers, ctx.article, ctx.state.script);
       let answer: LlmReply;
       try {
@@ -984,29 +1068,57 @@ async function executeTool(
         };
       }
       ctx.state.critique = critique;
-      // 拿到审稿结果算一次实质进展，清掉之前的停滞计数
+      // 拿到审稿结果算一次实质进展，清掉之前的保存停滞计数与干净稿计数
       ctx.state.stuckStreak = 0;
+      ctx.state.cleanSaves = 0;
+      // 审稿停滞护栏：只有分数比历史最高更高才算有进展，否则累计停滞次数，到上限就让主循环停下
+      const overall = critique.overall;
+      ctx.state.lastReview = overall;
+      let stalledNow = false;
+      if (critiquePassed(critique)) {
+        ctx.state.bestReview = Math.max(ctx.state.bestReview, overall);
+        ctx.state.reviewStall = 0;
+      } else if (overall > ctx.state.bestReview + 1e-9) {
+        ctx.state.bestReview = overall;
+        ctx.state.reviewStall = 0;
+      } else {
+        ctx.state.reviewStall += 1;
+        stalledNow = ctx.state.reviewStall >= REVIEW_STALL_LIMIT;
+      }
+      if (stalledNow) ctx.state.reviewStalled = true;
       const verdict = describeCritique(critique);
-      const why = verdict.passed
-        ? ""
-        : verdict.factual
-          ? "：事实/口径问题"
-          : verdict.mustFix
-            ? "：有必须改的项"
-            : verdict.fidelity !== undefined && verdict.fidelity < FACT_GATE
-              ? "：事实分偏低"
-              : "：总分未达标";
+      const reasons = critiqueFailureReasons(critique);
+      const why = verdict.passed ? "" : `：${reasons.join("、") || "未达到审稿门槛"}`;
+      const factualFailure = reasons.includes("事实/口径问题") || reasons.includes("事实分偏低");
       return {
         result: JSON.stringify({
           ...verdict,
+          ...(ctx.state.reviewStall > 0 ? { reviewStall: ctx.state.reviewStall } : {}),
+          ...(ctx.state.reviewStalled
+            ? {
+                stalled: true,
+                hint: `审稿已连续 ${ctx.state.reviewStall} 轮没有比历史最高分更高，停止继续循环。`,
+              }
+            : {}),
           ...(verdict.passed
             ? {
                 hint: "审稿已通过。立即调用 submit_script 提交，不要再调用 save_script 或 critique_script：任何改动都会作废这次审稿结果，而且接下来系统只接受 submit_script。",
               }
             : {
-                hint: verdict.factual
-                  ? "审稿未通过（有事实/口径问题）：只改 issues 指出的那几句，数字、日期、限定、归属、引语照原文改回；其余台词保持原样，改完重新 save_script → critique_script。"
-                  : "审稿未通过（无事实问题，只是节奏/结尾/追问等文风意见）：只改 issues 指出的那几句，其余台词保持原样，改完重新 save_script → critique_script。",
+                ...(factualFailure
+                  ? critique.issues.length
+                    ? {
+                        hint: "审稿未通过（事实/口径或事实分未达标）：只改 issues 指出的那几句，数字、日期、限定、归属、引语照原文改回；其余台词保持原样，改完重新 save_script → critique_script。",
+                      }
+                    : {
+                        hint: "审稿未通过（事实/口径或事实分未达标）：逐条核对稿件的事实性表述，数字、日期、限定、归属、引语照原文改回；其余台词保持原样，改完重新 save_script → critique_script。",
+                      }
+                  : {
+                      hint: `审稿未通过（${reasons.join("、") || "未达到审稿门槛"}）：按 issues 逐条修改后重新 save_script → critique_script；修改时不要为了文风把事实句子改错。`,
+                    }),
+                ...(ctx.state.reviewStall === 2
+                  ? { stallNote: "已经连续 2 轮审稿分数没有比历史最高更高；下一轮再没有提升将停止继续循环。" }
+                  : {}),
               }),
         }),
         detail: {
@@ -1131,9 +1243,15 @@ async function runReactScript(
     guest: ctx.options.speakers.guest,
   };
   const [min, max] = LENGTH_RANGE[ctx.options.promptSource];
-  const systemPrompt = `${prompts.writer}\n\n${buildGuide(speakers, maxSteps, limits)}`;
+  const systemPrompt = `${prompts.writer}\n\n${buildGuide(ctx.options.promptSource, speakers, maxSteps, graceSteps, limits)}`;
+  const cast =
+    ctx.options.promptSource === "talkshow"
+      ? `${speakers.main} 单人第一人称讲述`
+      : ctx.options.promptSource === "crosstalk"
+        ? `${speakers.main} 逗哏、${speakers.guest} 捧哏`
+        : `${speakers.main} 主讲、${speakers.guest} 追问`;
   const userPrompt = [
-    `请把这篇网页原文改写成一条短视频口播稿，风格：${styleLabel[ctx.options.promptSource]}；${speakers.main} 主讲、${speakers.guest} 追问，约两分半、${min}~${max} 字。`,
+    `请把这篇网页原文改写成一条短视频口播稿，风格：${styleLabel[ctx.options.promptSource]}；${cast}，约两分半、${min}~${max} 字。`,
     `原文信息：约 ${content.length} 字、${paragraphs.length} 段；原文没有贴在对话里，请用工具阅读。`,
     "先看结构、读准事实，再动笔；写好后用 save_script 保存并查看校验结果，审稿通过后用 submit_script 提交。",
   ].join("\n");
@@ -1150,6 +1268,11 @@ async function runReactScript(
     saveCount: 0,
     stuckStreak: 0,
     lastIssues: null as string | null,
+    cleanSaves: 0,
+    bestReview: 0,
+    lastReview: 0,
+    reviewStall: 0,
+    reviewStalled: false,
   };
   const toolCtx = {
     article: content,
@@ -1175,166 +1298,297 @@ async function runReactScript(
     state.script !== null &&
     scriptIssues(state.script, rules).length === 0 &&
     scriptCueIssues(state.script, limits).length === 0;
+  type ReactState = typeof state;
+  /** 实时判定这条工具调用该处在哪种约束下：同一步里前面的调用可能已经改稿、审稿或提交 */
+  const guardFor = (step: number, current: ReactState): ReactGuard => {
+    if (current.submitted) return "submitted";
+    if (current.reviewStalled) return "frozen";
+    // 审稿通过且硬性校验零问题：只剩提交，模型不能改稿把审稿结果作废
+    const ready =
+      current.script !== null &&
+      current.critique !== null &&
+      critiquePassed(current.critique) &&
+      scriptIssues(current.script, rules).length === 0 &&
+      scriptCueIssues(current.script, limits).length === 0;
+    if (ready) return "finishing";
+    // 一直没保存过第一版，又已经读了很多步：只接受 save_script，逼模型动笔
+    if (!current.script && step > cap) return "mustWrite";
+    /*
+     * 还没审稿、硬性问题已清零：连续原样保存，或者连续保存了几版干净稿却没去审稿，
+     * 都只接受 critique_script，避免模型把步数全耗在保存和逐字微调上。
+     */
+    const clean =
+      current.script !== null &&
+      scriptIssues(current.script, rules).length === 0 &&
+      scriptCueIssues(current.script, limits).length === 0;
+    if (
+      current.critique === null &&
+      clean &&
+      (current.stuckStreak >= 2 || current.cleanSaves >= CLEAN_SAVES_BEFORE_REVIEW)
+    ) {
+      return "mustReview";
+    }
+    return "normal";
+  };
+  const toolsFor = (guard: ReactGuard): LlmTool[] => {
+    switch (guard) {
+      case "finishing":
+      case "submitted":
+        return SCRIPT_TOOLS.filter((tool) => tool.function.name === "submit_script");
+      case "mustWrite":
+        return SCRIPT_TOOLS.filter((tool) => tool.function.name === "save_script");
+      case "mustReview":
+        return SCRIPT_TOOLS.filter((tool) => tool.function.name === "critique_script");
+      default:
+        return SCRIPT_TOOLS;
+    }
+  };
 
-  ctx.log(logText("reactStart", { steps: maxSteps }));
+  const totalSteps = maxSteps + graceSteps;
+  const abortError = (): Error => {
+    const reason: unknown = ctx.signal.reason;
+    return reason instanceof Error && reason.name === "AbortError" ? reason : new DOMException("已取消", "AbortError");
+  };
+  const throwIfAborted = () => {
+    if (ctx.signal.aborted) throw abortError();
+  };
+  ctx.log(logText("reactStart", { steps: totalSteps }));
   let nudges = 0;
   const soft = exploreSoft(maxSteps);
   const cap = exploreCap(maxSteps);
   let exploreNudged = false;
-  for (let step = 1; step <= maxSteps + graceSteps && !state.submitted; step++) {
-    const finishing = readyToSubmit();
-    if (step > maxSteps && !finishing) break;
-    // 一直没保存过第一版，又已经读了很多步：只接受 save_script，逼模型动笔
-    const mustWrite = !state.script && step > cap;
-    /*
-     * 硬性问题已清零、这一版还没审过，却连续多次原地保存（或反复改几个字）：
-     * 实测模型会因为 notes 里的篇幅建议反复逐字微调、原样重发，把步数全耗在保存上。
-     * 此时只接受 critique_script，逼它拿审稿意见。
-     */
-    const mustReview = !finishing && !mustWrite && state.critique === null && state.stuckStreak >= 2 && cleanDraft();
-    const tools = finishing
-      ? SCRIPT_TOOLS.filter((tool) => tool.function.name === "submit_script")
-      : mustWrite
-        ? SCRIPT_TOOLS.filter((tool) => tool.function.name === "save_script")
-        : mustReview
-          ? SCRIPT_TOOLS.filter((tool) => tool.function.name === "critique_script")
-          : SCRIPT_TOOLS;
-    const t0 = Date.now();
-    let answer: LlmReply;
-    try {
-      answer = await reply(messages, { temperature: 0.7, tools, signal: ctx.signal });
-    } catch (error) {
-      if (ctx.signal.aborted) throw error;
-      ctx.log(logText("reactFailed", { reason: errorText(error) }), "error");
-      throw error;
-    }
-    const stepLog: TraceStep = {
-      step,
-      ms: Date.now() - t0,
-      finishReason: answer.finishReason,
-      content: preview(answer.content, 400),
-      calls: [],
-    };
-    steps.push(stepLog);
-    messages.push({
-      role: "assistant",
-      content: answer.content,
-      ...(answer.toolCalls.length > 0 ? { tool_calls: answer.toolCalls } : {}),
-    });
-
-    if (answer.toolCalls.length === 0) {
-      nudges += 1;
-      ctx.log(logText("reactIdle", { step }), "warn");
-      if (nudges > 2) break;
-      messages.push({
-        role: "user",
-        content: finishing
-          ? "审稿已通过、硬性校验零问题。请调用 submit_script 提交当前剧本。"
-          : mustWrite
-            ? "现在只接受 save_script。请立刻把你写好的剧本保存成第一版，再看校验结果修改。"
-            : mustReview
-              ? "现在只接受 critique_script。硬性问题已清零，立刻调用 critique_script 拿审稿意见；不要再保存同样或只改几个字的内容。"
-              : "请不要直接输出成稿或停止；继续用工具工作：需要修改就调用 save_script，需要审稿就调用 critique_script，通过后调用 submit_script 提交。",
-      });
-      continue;
-    }
-    nudges = 0;
-
-    const stuckBefore = state.stuckStreak;
-    for (const call of answer.toolCalls) {
-      const name = call.function?.name ?? "";
-      const rawArgs = call.function?.arguments ?? "";
-      let outcome: { result: string; detail: Bilingual };
-      /*
-       * 收窄成只剩 submit_script 后仍要服务端强制白名单：
-       * 模型看得到历史里 save_script / critique_script 的名字，会继续调用它们。
-       * 如果放行，就会把刚通过的审稿作废，白白把步数耗光。
-       */
-      if (finishing && name !== "submit_script") {
-        outcome = {
-          result: JSON.stringify({
-            error: `当前只能调用 submit_script：审稿已通过且硬性校验零问题，剧本不能再改。请立即调用 submit_script。`,
-          }),
-          detail: { zh: `收尾阶段拒绝 ${name}，只接受 submit_script`, en: `rejected ${name} in finishing state` },
-        };
-      } else if (mustWrite && name !== "save_script") {
-        outcome = {
-          result: JSON.stringify({
-            error: `已经用掉 ${step - 1} 步还没保存过第一版，现在只接受 save_script。请把已经写好的剧本保存出来（{title, paragraphs:[{description, dialogues:[{speaker, content}]}]}），拿到校验结果再看要不要补读原文。`,
-          }),
-          detail: {
-            zh: `探索预算用尽，拒绝 ${name}，只接受 save_script`,
-            en: `exploration budget spent; rejected ${name}`,
-          },
-        };
-      } else if (mustReview && name !== "critique_script") {
-        outcome = {
-          result: JSON.stringify({
-            error: `硬性问题已清零，现在只接受 critique_script：不要再保存或微调同一版内容，立刻调用 critique_script 拿审稿意见。`,
-          }),
-          detail: {
-            zh: `连续保存无进展且硬性问题已清零，拒绝 ${name}，只接受 critique_script`,
-            en: `stuck saving with a clean draft; rejected ${name}, only critique_script accepted`,
-          },
-        };
-      } else {
-        try {
-          outcome = await executeTool(name, rawArgs, toolCtx);
-        } catch (error) {
-          outcome = {
-            result: JSON.stringify({ error: `工具执行异常：${errorText(error)}` }),
-            detail: { zh: "工具执行异常", en: "tool execution failed" },
-          };
-        }
-      }
-      messages.push({ role: "tool", tool_call_id: call.id, content: outcome.result });
-      stepLog.calls.push({ name, args: preview(rawArgs, 2000), result: preview(outcome.result, 1500) });
-      ctx.log(logText("reactTool", { tool: name, detail: outcome.detail }));
-    }
-
-    // 第一版还没保存，阅读步数已到软上限：提醒一次，别把步数全花在读原文上
-    if (!state.script && step >= soft && !exploreNudged && !state.submitted) {
-      exploreNudged = true;
-      ctx.log(logText("reactExplore", { step, cap }), "warn");
-      messages.push({
-        role: "user",
-        content: `已用 ${step} 步读原文和检索。请尽快动笔并用 save_script 保存第一版（最多再用 ${cap - step} 步就只能调用 save_script）；写完再按 issues 和审稿意见局部核查、修改，不要把所有段落都通读一遍才写。`,
-      });
-    }
-
-    // 连续没有进展（原样保存，或 issue 清单纹丝不动）：只在这次保存又没进展时提醒一次，不每步重复
-    if (state.stuckStreak > stuckBefore && state.stuckStreak >= 2 && !state.submitted) {
-      ctx.log(logText("reactUnchanged", { n: state.stuckStreak }), "warn");
-      const clean = cleanDraft();
-      const failedReview = state.critique !== null && !critiquePassed(state.critique);
-      messages.push({
-        role: "user",
-        content: clean
-          ? failedReview
-            ? `你已经连续 ${state.stuckStreak} 次保存没有进展（原样保存或改了几个字）。硬性问题已清零但审稿未通过：逐条读审稿 issues，只改它指出的台词，改完 save_script 再 critique_script。`
-            : `你已经连续 ${state.stuckStreak} 次保存没有进展（原样保存或改了几个字）。硬性问题已清零，不要再原样保存或逐字微调：立即调用 critique_script 审稿。notes 里的篇幅只是建议，不是硬性闸门。`
-          : state.stuckStreak >= 3
-            ? `你已经连续 ${state.stuckStreak} 版没有进展：issues 清单一字未变。不要重复同样的改法：逐字读 issues 指出的那句台词，真正改动它（字幕太长就在「。！？；」处拆句或删短，只加逗号不算拆句），确认文本变了再保存。`
-            : "刚才的保存没有进展（与上一版完全相同，或 issues 清单没变）。请按 issues 真正改动它指出的那句台词后再保存。",
-      });
-    }
-  }
-
-  // 工具调用轨迹落盘，便于排查模型怎么读、怎么改的
+  /** 实际用掉的步数与停止原因，写进轨迹和错误信息，避免把早停都说成「步数用光」 */
+  let stopReason: "submitted" | "step_limit" | "idle" | "review_stalled" | "aborted" = "step_limit";
+  let stepsUsed = 0;
   try {
-    const traceFile = path.join(ctx.workspace, FILES.trace);
-    fs.writeFileSync(
-      traceFile,
-      JSON.stringify({ steps, accepted: state.submitted, saveCount: state.saveCount }, null, 2),
-      "utf-8",
-    );
-  } catch {
-    // 轨迹只是调试产物，写不进去不影响出稿
+    for (let step = 1; step <= totalSteps && !state.submitted; step++) {
+      throwIfAborted();
+      if (state.reviewStalled) {
+        stopReason = "review_stalled";
+        break;
+      }
+      const stepGuard = guardFor(step, state);
+      if (step > maxSteps && stepGuard !== "finishing") break;
+      const tools = toolsFor(stepGuard);
+      stepsUsed = step;
+      const t0 = Date.now();
+      let answer: LlmReply;
+      try {
+        answer = await reply(messages, { temperature: 0.7, tools, signal: ctx.signal });
+      } catch (error) {
+        if (ctx.signal.aborted) throw abortError();
+        ctx.log(logText("reactFailed", { reason: errorText(error) }), "error");
+        throw error;
+      }
+      throwIfAborted();
+      const stepLog: TraceStep = {
+        step,
+        ms: Date.now() - t0,
+        finishReason: answer.finishReason,
+        content: preview(answer.content, 400),
+        calls: [],
+      };
+      steps.push(stepLog);
+      messages.push({
+        role: "assistant",
+        content: answer.content,
+        ...(answer.toolCalls.length > 0 ? { tool_calls: answer.toolCalls } : {}),
+      });
+
+      if (answer.toolCalls.length === 0) {
+        nudges += 1;
+        ctx.log(logText("reactIdle", { step }), "warn");
+        /*
+         * 收尾阶段（finishing）本来只剩 submit_script，模型偶尔会只回一句文字；
+         * 这里仍提醒，但不在宽限步内提前放弃，交给宽限步数走完后的自动提交兜底。
+         */
+        if (nudges > 2 && guardFor(step, state) !== "finishing") {
+          stopReason = "idle";
+          break;
+        }
+        const guard = guardFor(step, state);
+        messages.push({
+          role: "user",
+          content:
+            guard === "finishing"
+              ? "审稿已通过、硬性校验零问题。请调用 submit_script 提交当前剧本。"
+              : guard === "mustWrite"
+                ? "现在只接受 save_script。请立刻把你写好的剧本保存成第一版，再看校验结果修改。"
+                : guard === "mustReview"
+                  ? "现在只接受 critique_script。硬性问题已清零，立刻调用 critique_script 拿审稿意见；不要再保存同样或只改几个字的内容。"
+                  : "请不要直接输出成稿或停止；继续用工具工作：需要修改就调用 save_script，需要审稿就调用 critique_script，通过后调用 submit_script 提交。",
+        });
+        continue;
+      }
+      nudges = 0;
+
+      const stuckBefore = state.stuckStreak;
+      const savedBefore = state.saveCount;
+      for (const call of answer.toolCalls) {
+        throwIfAborted();
+        const name = call.function?.name ?? "";
+        const rawArgs = call.function?.arguments ?? "";
+        // 每条调用前按当前 state 重新判定，不沿用步骤开头或上一条调用前的快照
+        const guard = guardFor(step, state);
+        let outcome: { result: string; detail: Bilingual };
+        if (guard === "submitted") {
+          // 同一轮可能返回多个工具调用；提交成功后整个稿件立即冻结，后续调用一律拒绝
+          outcome = {
+            result: JSON.stringify({
+              locked: true,
+              error: "submit_script 已提交成功，当前剧本已锁定，本次运行随即结束；不要再调用任何工具。",
+            }),
+            detail: { zh: `提交已通过，拒绝后续 ${name}`, en: `submission already accepted; rejected ${name}` },
+          };
+        } else if (guard === "frozen") {
+          outcome = {
+            result: JSON.stringify({
+              stalled: true,
+              error: "审稿连续多轮没有进展，本次写稿即将停止，不再接受工具调用。",
+            }),
+            detail: { zh: `审稿停滞，拒绝 ${name}`, en: `review stalled; rejected ${name}` },
+          };
+        } else if (guard === "finishing" && name !== "submit_script") {
+          outcome = {
+            result: JSON.stringify({
+              error: "当前只能调用 submit_script：审稿已通过且硬性校验零问题，剧本不能再改。请立即调用 submit_script。",
+            }),
+            detail: { zh: `收尾阶段拒绝 ${name}，只接受 submit_script`, en: `rejected ${name} in finishing state` },
+          };
+        } else if (guard === "mustWrite" && name !== "save_script") {
+          outcome = {
+            result: JSON.stringify({
+              error: `已经用掉 ${step - 1} 步还没保存过第一版，现在只接受 save_script。请把已经写好的剧本保存出来（{title, paragraphs:[{description, dialogues:[{speaker, content}]}]}），拿到校验结果再看要不要补读原文。`,
+            }),
+            detail: {
+              zh: `探索预算用尽，拒绝 ${name}，只接受 save_script`,
+              en: `exploration budget spent; rejected ${name}`,
+            },
+          };
+        } else if (guard === "mustReview" && name !== "critique_script") {
+          outcome = {
+            result: JSON.stringify({
+              error: `硬性问题已清零，现在只接受 critique_script：不要再保存或微调同一版内容，立刻调用 critique_script 拿审稿意见。`,
+            }),
+            detail: {
+              zh: `连续保存无进展且硬性问题已清零，拒绝 ${name}，只接受 critique_script`,
+              en: `stuck saving with a clean draft; rejected ${name}, only critique_script accepted`,
+            },
+          };
+        } else {
+          try {
+            outcome = await executeTool(name, rawArgs, toolCtx);
+          } catch (error) {
+            // 取消不是一次可修复的工具错误，不能被转换成普通工具结果继续循环
+            if (ctx.signal.aborted) throw abortError();
+            outcome = {
+              result: JSON.stringify({ error: `工具执行异常：${errorText(error)}` }),
+              detail: { zh: "工具执行异常", en: "tool execution failed" },
+            };
+          }
+        }
+        messages.push({ role: "tool", tool_call_id: call.id, content: outcome.result });
+        stepLog.calls.push({ name, args: preview(rawArgs, 2000), result: preview(outcome.result, 1500) });
+        ctx.log(logText("reactTool", { tool: name, detail: outcome.detail }));
+        throwIfAborted();
+      }
+      // 同一步里前一条调用已经提交或触发停滞：立刻停下，不再跑步末提醒
+      if (state.submitted || state.reviewStalled) {
+        if (state.reviewStalled) stopReason = "review_stalled";
+        break;
+      }
+      // 同一步里前一条调用已经通过审稿、当前稿满足提交条件：步末提醒直接进入收尾，不再催模型改稿
+      if (readyToSubmit()) continue;
+
+      // 第一版还没保存，阅读步数已到软上限：提醒一次，别把步数全花在读原文上
+      if (!state.script && step >= soft && !exploreNudged && !state.submitted) {
+        exploreNudged = true;
+        ctx.log(logText("reactExplore", { step, cap }), "warn");
+        messages.push({
+          role: "user",
+          content: `已用 ${step} 步读原文和检索。请尽快动笔并用 save_script 保存第一版（最多再用 ${cap - step} 步就只能调用 save_script）；写完再按 issues 和审稿意见局部核查、修改，不要把所有段落都通读一遍才写。`,
+        });
+      }
+
+      // 连续没有进展（原样保存，或 issue 清单纹丝不动）：只在这次保存又没进展时提醒一次，不每步重复
+      if (state.stuckStreak > stuckBefore && state.stuckStreak >= 2 && !state.submitted) {
+        ctx.log(logText("reactUnchanged", { n: state.stuckStreak }), "warn");
+        const clean = cleanDraft();
+        const failedReview = state.critique !== null && !critiquePassed(state.critique);
+        messages.push({
+          role: "user",
+          content: clean
+            ? failedReview
+              ? `你已经连续 ${state.stuckStreak} 次保存没有进展（原样保存或改了几个字）。硬性问题已清零但审稿未通过：逐条读审稿 issues，只改它指出的台词，改完 save_script 再 critique_script。`
+              : `你已经连续 ${state.stuckStreak} 次保存没有进展（原样保存或改了几个字）。硬性问题已清零，不要再原样保存或逐字微调：立即调用 critique_script 审稿。notes 里的篇幅只是建议，不是硬性闸门。`
+            : state.stuckStreak >= 3
+              ? `你已经连续 ${state.stuckStreak} 版没有进展：issues 清单一字未变。不要重复同样的改法：逐字读 issues 指出的那句台词，真正改动它（字幕太长就在「。！？；」处拆句或删短，只加逗号不算拆句），确认文本变了再保存。`
+              : "刚才的保存没有进展（与上一版完全相同，或 issues 清单没变）。请按 issues 真正改动它指出的那句台词后再保存。",
+        });
+      } else if (
+        state.saveCount > savedBefore &&
+        state.cleanSaves === CLEAN_SAVES_BEFORE_REVIEW &&
+        state.critique === null
+      ) {
+        ctx.log(logText("reactCleanSave", { n: state.cleanSaves }), "warn");
+        messages.push({
+          role: "user",
+          content: `你已经连续保存 ${state.cleanSaves} 版硬性问题清零的稿子，却还没有审稿。接下来只接受 critique_script：立即调用 critique_script 拿审稿结果，不要继续小改保存。`,
+        });
+      }
+    }
+  } catch (error) {
+    // 模型调用抛错、取消或意外异常时保留已有的步骤轨迹，便于事后排查
+    if (ctx.signal.aborted || (error instanceof Error && error.name === "AbortError")) stopReason = "aborted";
+    throw error;
+  } finally {
+    /*
+     * 已经有审稿通过、硬性校验零问题的成稿，只是模型在收尾时不停说话或耗完宽限步：
+     * 直接自动提交，不能把已经合格的稿子判成「写稿未完成」。取消/异常时不自动提交。
+     */
+    if (state.submitted && stopReason !== "aborted") stopReason = "submitted";
+    if (!state.submitted && stopReason !== "aborted" && readyToSubmit() && state.script) {
+      state.submitted = true;
+      stopReason = "submitted";
+      ctx.log(logText("reactAutoSubmitted", { title: state.script.title }));
+    }
+    const trace = {
+      steps,
+      accepted: state.submitted,
+      saveCount: state.saveCount,
+      stepsUsed,
+      stopReason,
+    };
+    try {
+      fs.writeFileSync(path.join(ctx.workspace, FILES.trace), JSON.stringify(trace, null, 2), "utf-8");
+    } catch {
+      // 轨迹只是调试产物，写不进去不影响出稿
+    }
   }
 
   if (!state.submitted || !state.script) {
-    ctx.log(logText("reactStepLimit", { steps: maxSteps }), "warn");
-    throw userError("scriptUnfinished", 500, { steps: maxSteps });
+    const stepsShown = stopReason === "review_stalled" ? stepsUsed : totalSteps;
+    if (stopReason === "review_stalled") {
+      ctx.log(
+        logText("reactReviewStalled", {
+          best: Math.round(state.bestReview * 100),
+          last: Math.round(state.lastReview * 100),
+          steps: stepsUsed,
+        }),
+        "warn",
+      );
+      throw userError("scriptReviewStalled", 500, {
+        steps: stepsUsed,
+        best: Math.round(state.bestReview * 100),
+        last: Math.round(state.lastReview * 100),
+      });
+    }
+    if (stopReason === "idle") {
+      ctx.log(logText("reactIdleStop", { steps: stepsUsed }), "warn");
+      throw userError("scriptIdle", 500, { steps: stepsUsed });
+    }
+    ctx.log(logText("reactStepLimit", { steps: stepsShown }), "warn");
+    throw userError("scriptUnfinished", 500, { steps: stepsShown });
   }
   ctx.log(logText("reactSubmitted", { title: state.script.title }));
   return state.script;

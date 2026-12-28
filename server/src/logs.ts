@@ -178,6 +178,22 @@ export const LOG_TEXT = {
     en: "Step {step}: no first draft yet; nudged to start writing (after {cap} steps only save_script is accepted)",
   },
   reactFailed: { zh: "写稿调用失败：{reason}", en: "Writing call failed: {reason}" },
+  reactCleanSave: {
+    zh: "已保存 {n} 版硬性问题清零的稿子仍未审稿，下一步只接受 critique_script",
+    en: "{n} clean scripts saved without review; only critique_script is accepted next",
+  },
+  reactReviewStalled: {
+    zh: "审稿连续 3 轮没有进展，已停止：第 {steps} 步，历史最高 {best} 分，最后一轮 {last} 分",
+    en: "Review made no progress for 3 rounds; stopped at step {steps}, best {best}, last {last}",
+  },
+  reactIdleStop: {
+    zh: "模型连续 3 次没有调用工具，第 {steps} 步提前停止",
+    en: "The model called no tool 3 times in a row; stopped early at step {steps}",
+  },
+  reactAutoSubmitted: {
+    zh: "审稿已通过且硬性校验零问题，模型未提交，已自动提交：{title}",
+    en: "Review passed and the draft is clean, but the model didn't submit; auto-submitted: {title}",
+  },
   reactStepLimit: {
     zh: "{steps} 步内没有得到通过审稿的剧本，任务停止",
     en: "No reviewed script was accepted within {steps} steps; stopping",

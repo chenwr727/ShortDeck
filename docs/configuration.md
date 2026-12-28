@@ -70,7 +70,7 @@
 | `SHORTDECK_OPEN_DEVTOOLS=1` | 开发态自动打开 DevTools |
 | `SHORTDECK_LOG_LEVEL` | 后端日志级别，默认 `info` |
 | `SHORTDECK_CACHE_MAX_MB` | 素材缓存上限（MB），默认 2048，超出按最久未用淘汰 |
-| `SHORTDECK_SCRIPT_MAX_STEPS` | ReAct 写稿循环的步数上限（每一步是一次模型调用），默认 40，可设 4~100。保存第一版前只在约 1/4 步数内提醒动笔、超过 1/2 后只接受 save_script；审稿通过后只接受 submit_script。步数用光仍未提交会判失败；已抓取的正文保留，可点「继续」重跑写稿 |
+| `SHORTDECK_SCRIPT_MAX_STEPS` | ReAct 写稿循环的主步数上限（每一步是一次模型调用），默认 40，可设 4~100。保存第一版前只在约 1/4 步数内提醒动笔、超过 1/2 后只接受 save_script；审稿通过后只接受 submit_script。若主步数用光时仍未提交但已通过审稿并满足硬性校验，最多再给 3 步收尾，因此总计最多调用 `maxSteps + 3` 次；其它情况在主步数用光后停止。仍未提交会判失败；已抓取的正文保留，可点「继续」重跑写稿 |
 | `SHORTDECK_SCRIPT_REVIEW_THRESHOLD` | 审稿通过分，0~1，默认 0.82。另有两道事实闸门：审稿的 fidelity 低于 0.6，或 issues 里出现事实/口径/编造类问题，总分达标也不算通过 |
 
 提示词覆盖层机制见 [prompts.md](prompts.md)。
