@@ -17,6 +17,10 @@ import { TitleCard, type TitleCardProps } from "./TitleCard";
 import { TitleHero } from "./TitleHero";
 import { UnderlineCard, type UnderlineCardProps } from "./UnderlineCard";
 import { WheelCard, type WheelCardProps } from "./WheelCard";
+import { FunnelCard, type FunnelCardProps } from "./FunnelCard";
+import { PyramidCard, type PyramidCardProps } from "./PyramidCard";
+import { CycleCard, type CycleCardProps } from "./CycleCard";
+import { MatrixCard, type MatrixCardProps } from "./MatrixCard";
 
 /**
  * 所有卡片的画幅/帧率/时长都由 props 决定，Studio 只做预览。
@@ -132,6 +136,63 @@ const listDefaults: ListCardProps = {
   height: 1920,
   fps: 24,
   durationInFrames: 72,
+};
+
+const funnelDefaults: FunnelCardProps = {
+  title: "逐层转化",
+  diagram: [
+    { label: "询盘", text: "121家" },
+    { label: "问过", text: "51家" },
+    { label: "接单", text: "28家" },
+  ],
+  diagramAt: [],
+  label: "漏斗",
+  accent: "#ff5a3c",
+  width: 1080,
+  height: 1920,
+  fps: 24,
+  durationInFrames: 84,
+};
+
+const pyramidDefaults: PyramidCardProps = {
+  title: "需求层级",
+  diagram: [{ label: "自我实现" }, { label: "尊重" }, { label: "归属", text: "社交" }, { label: "生理", text: "温饱" }],
+  diagramAt: [],
+  label: "金字塔",
+  accent: "#ff5a3c",
+  width: 1080,
+  height: 1920,
+  fps: 24,
+  durationInFrames: 84,
+};
+
+const cycleDefaults: CycleCardProps = {
+  title: "恶性循环",
+  diagram: [{ label: "降价" }, { label: "抢量" }, { label: "断货" }, { label: "涨价" }],
+  diagramAt: [],
+  label: "循环",
+  accent: "#ff5a3c",
+  width: 1080,
+  height: 1920,
+  fps: 24,
+  durationInFrames: 84,
+};
+
+const matrixDefaults: MatrixCardProps = {
+  title: "谁在买",
+  diagram: [
+    { label: "个人读者", text: "自用" },
+    { label: "大学", text: "预约采购" },
+    { label: "转卖", text: "二手市场" },
+    { label: "囤积", text: "等升值" },
+  ],
+  diagramAt: [],
+  label: "矩阵",
+  accent: "#ff5a3c",
+  width: 1080,
+  height: 1920,
+  fps: 24,
+  durationInFrames: 84,
 };
 
 const statementDefaults: StatementCardProps = {
@@ -443,6 +504,47 @@ export const RemotionRoot: React.FC = () => (
       fps={statDefaults.fps}
       durationInFrames={statDefaults.durationInFrames}
       defaultProps={statDefaults}
+      calculateMetadata={calculateMetadata}
+    />
+    {/* 图示卡：漏斗 / 金字塔 / 循环 / 四象限矩阵 */}
+    <Composition
+      id="FunnelCard"
+      component={FunnelCard}
+      width={funnelDefaults.width}
+      height={funnelDefaults.height}
+      fps={funnelDefaults.fps}
+      durationInFrames={funnelDefaults.durationInFrames}
+      defaultProps={funnelDefaults}
+      calculateMetadata={calculateMetadata}
+    />
+    <Composition
+      id="PyramidCard"
+      component={PyramidCard}
+      width={pyramidDefaults.width}
+      height={pyramidDefaults.height}
+      fps={pyramidDefaults.fps}
+      durationInFrames={pyramidDefaults.durationInFrames}
+      defaultProps={pyramidDefaults}
+      calculateMetadata={calculateMetadata}
+    />
+    <Composition
+      id="CycleCard"
+      component={CycleCard}
+      width={cycleDefaults.width}
+      height={cycleDefaults.height}
+      fps={cycleDefaults.fps}
+      durationInFrames={cycleDefaults.durationInFrames}
+      defaultProps={cycleDefaults}
+      calculateMetadata={calculateMetadata}
+    />
+    <Composition
+      id="MatrixCard"
+      component={MatrixCard}
+      width={matrixDefaults.width}
+      height={matrixDefaults.height}
+      fps={matrixDefaults.fps}
+      durationInFrames={matrixDefaults.durationInFrames}
+      defaultProps={matrixDefaults}
       calculateMetadata={calculateMetadata}
     />
     {/* 透明字幕层：输出 VP9 + alpha，合流时 overlay 到成片上 */}

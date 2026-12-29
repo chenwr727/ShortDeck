@@ -48,6 +48,8 @@ node render.mjs @props.json
 
 版式阶段会按每张卡自己的 `compositionId` 渲染，备用模板为 `TitleHero`、`ChapterSplit`、`OutroMinimal`，清单在 `server/src/card-templates.ts`，新增模板要同时注册到 `src/Root.tsx`。
 
+信息卡里的图示类模板 `FunnelCard`（转化漏斗）/ `PyramidCard`（金字塔）/ `CycleCard`（循环图）/ `MatrixCard`（四象限矩阵）走同一套 `diagram` 数据（`label` + 可选 `text` + `quote`），节点数分别限制 3~5 / 3~4 / 3~4 / 固定 4，后端用 `diagramAt` 把每个节点的 `quote` 定位到台词秒数，组件按 `diagramAt` 或固定节奏逐节点点亮；叠加形态（透明层）与整屏形态共用组件，窄板时由 `OverlayPlate` 的 `fit` 自动等比缩小兜底。
+
 渲染完成后后端会用 ffmpeg 补一条静音轨并统一编码参数，让卡片能和正文片段一起走转场拼接。
 
 任何一步失败都会回退（片头回退到 ASS 大字标题，片尾直接不加），不会中断出片。

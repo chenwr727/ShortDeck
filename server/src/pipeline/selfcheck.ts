@@ -127,6 +127,10 @@ const LIMITS = {
   wheelItem: 8,
   /** scenes.ts MAX_WHEEL_NOTE */
   wheelNote: 16,
+  /** cards.ts MAX_DIAGRAM_LABEL（图示卡节点名） */
+  diagramLabel: 10,
+  /** cards.ts MAX_DIAGRAM_TEXT（图示卡节点说明） */
+  diagramText: 16,
 } as const;
 
 type EmitIssue = (level: ContractLevel, code: ContractCode, paragraph: number | undefined, message: string) => void;
@@ -300,6 +304,12 @@ function checkCardTextOverflow(
       });
     }
     checkWidth(spec.wheel.note, LIMITS.wheelNote, "wheel.note", label, paragraph, emit);
+  }
+  if (Array.isArray(spec.diagram)) {
+    spec.diagram.forEach((node, index) => {
+      checkWidth(node?.label, LIMITS.diagramLabel, `diagram[${index}].label`, label, paragraph, emit);
+      checkWidth(node?.text, LIMITS.diagramText, `diagram[${index}].text`, label, paragraph, emit);
+    });
   }
   checkWidth(spec.role, LIMITS.role, "role", label, paragraph, emit);
   checkWidth(spec.line, LIMITS.stance, "line", label, paragraph, emit);

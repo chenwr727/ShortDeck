@@ -23,6 +23,8 @@ import {
   type DraftInfoCard,
 } from "./cards.js";
 import type { CardSpec } from "../types.js";
+import { CARD_TEMPLATES, isTemplateFor } from "../card-templates.js";
+import fs from "node:fs";
 
 const ACCENT = "#ff5a3c";
 
@@ -2516,4 +2518,185 @@ test("数据卡图表进指纹：同一组数字换 kind（柱状 / 折线 / 饼
       )!,
     ),
   );
+});
+
+/* ───────────── 图示卡（漏斗 / 金字塔 / 循环 / 矩阵） ───────────── */
+
+const funnelDraft: DraftInfoCard = {
+  template: "FunnelCard",
+  title: "报价环节逐层筛人",
+  diagram: [
+    { label: "询盘", text: "121家出版社" },
+    { label: "问过", text: "51家" },
+    { label: "接单", text: "28家" },
+  ],
+};
+
+test("漏斗卡：节点按顺序保留、字段完整，title 与节点重名时清空", () => {
+  const spec = draftInfoToSpec(funnelDraft, ACCENT, 20, 2)!;
+  assert.equal(spec.compositionId, "FunnelCard");
+  assert.equal(spec.title, "报价环节逐层筛人");
+  assert.deepEqual(
+    spec.diagram?.map((n) => [n.label, n.text]),
+    [
+      ["询盘", "121家出版社"],
+      ["问过", "51家"],
+      ["接单", "28家"],
+    ],
+  );
+  // title 与某个节点同名时不重复，直接清掉让标题不再复述
+  const dup = draftInfoToSpec({ ...funnelDraft, title: "询盘" }, ACCENT, 20, 2)!;
+  assert.equal(dup.title, "");
+});
+
+test("图示卡节点数校验：漏斗 3~5、金字塔 3~4、循环 3~4、矩阵必须 4 格，不足的丢掉", () => {
+  const base = (template: string, n: number) => ({
+    template,
+    title: "测试",
+    diagram: Array.from({ length: n }, (_, i) => ({ label: "节点" + (i + 1), text: "说明" + (i + 1) })),
+  });
+  assert.ok(draftInfoToSpec(base("FunnelCard", 3) as DraftInfoCard, ACCENT, 20, 1));
+  assert.ok(draftInfoToSpec(base("FunnelCard", 5) as DraftInfoCard, ACCENT, 20, 1));
+  assert.equal(draftInfoToSpec(base("FunnelCard", 2) as DraftInfoCard, ACCENT, 20, 1), null);
+  assert.ok(draftInfoToSpec(base("PyramidCard", 3) as DraftInfoCard, ACCENT, 20, 1));
+  assert.ok(draftInfoToSpec(base("PyramidCard", 4) as DraftInfoCard, ACCENT, 20, 1));
+  assert.equal(draftInfoToSpec(base("PyramidCard", 5) as DraftInfoCard, ACCENT, 20, 1)?.diagram?.length, 4);
+  assert.ok(draftInfoToSpec(base("CycleCard", 3) as DraftInfoCard, ACCENT, 20, 1));
+  assert.equal(draftInfoToSpec(base("CycleCard", 2) as DraftInfoCard, ACCENT, 20, 1), null);
+  assert.ok(draftInfoToSpec(base("MatrixCard", 4) as DraftInfoCard, ACCENT, 20, 1));
+  assert.equal(draftInfoToSpec(base("MatrixCard", 3) as DraftInfoCard, ACCENT, 20, 1), null);
+});
+
+test("图示卡：空标签 / 同名节点被剔除；无出处的节点整段拒绝", () => {
+  const bad = draftInfoToSpec(
+    {
+      template: "FunnelCard",
+      title: "测试",
+      diagram: [
+        { label: "询盘", text: "121家" },
+        { label: "", text: "空标签" },
+        { label: "询盘", text: "同名" },
+        { label: "问过", text: "51家" },
+        { label: "接单", text: "28家" },
+      ],
+    },
+    ACCENT,
+    20,
+    1,
+  )!;
+  assert.deepEqual(
+    bad.diagram?.map((n) => n.label),
+    ["询盘", "问过", "接单"],
+  );
+  // 有 ground 时每个节点都必须能溯源
+  const ground = "询盘121家 问过51家 接单28家";
+  const grounded = draftInfoToSpec(
+    {
+      template: "FunnelCard",
+      title: "报价环节",
+      diagram: [
+        { label: "询盘", quote: "询盘121家" },
+        { label: "问过", quote: "问过51家" },
+        { label: "接单", quote: "接单28家" },
+      ],
+    },
+    ACCENT,
+    20,
+    1,
+    [],
+    ground,
+  )!;
+  assert.ok(grounded);
+  assert.equal(
+    draftInfoToSpec(
+      {
+        template: "FunnelCard",
+        title: "报价环节",
+        diagram: [
+          { label: "询盘", quote: "询盘121家" },
+          { label: "问过", quote: "没这句" },
+          { label: "接单", quote: "接单28家" },
+        ],
+      },
+      ACCENT,
+      20,
+      1,
+      [],
+      ground,
+    ),
+    null,
+  );
+});
+
+test("图示卡节点没写出处时用整卡 diagramQuote 兜底；矩阵四个节点各有出处", () => {
+  const spec = draftInfoToSpec(
+    {
+      template: "CycleCard",
+      title: "循环",
+      diagramQuote: "一年之后",
+      diagram: [{ label: "A" }, { label: "B" }, { label: "C" }],
+    },
+    ACCENT,
+    20,
+    1,
+  )!;
+  assert.ok(spec.diagram?.every((n) => n.quote === "一年之后"));
+  const matrix = draftInfoToSpec(
+    {
+      template: "MatrixCard",
+      title: "谁在买",
+      diagram: [
+        { label: "个人", quote: "读者自己" },
+        { label: "机构", quote: "大学预约" },
+        { label: "转卖", quote: "转手卖" },
+        { label: "囤积", quote: "囤书" },
+      ],
+    },
+    ACCENT,
+    20,
+    1,
+  )!;
+  assert.equal(matrix.diagram?.length, 4);
+  assert.equal(matrix.diagram?.[3]!.label, "囤积");
+});
+
+test("图示卡节点文本超长会截断到上限；字段进指纹（换模板/换节点都变）", () => {
+  const long = draftInfoToSpec(
+    {
+      template: "PyramidCard",
+      title: "层级",
+      diagram: [
+        { label: "这是一个非常非常长的层级名称超过十个字", text: "说明也非常非常长超过十六个字了这里还要继续写" },
+        { label: "第二层" },
+        { label: "第三层" },
+      ],
+    },
+    ACCENT,
+    20,
+    1,
+  )!;
+  assert.ok(Array.from(long.diagram![0]!.label).length <= 10);
+  assert.ok(Array.from(long.diagram![0]!.text ?? "").length <= 16);
+  const a = cardFingerprint(draftInfoToSpec(funnelDraft, ACCENT, 20, 2)!, 1080, 1920, 24);
+  const b = cardFingerprint(
+    draftInfoToSpec({ ...funnelDraft, diagram: [{ label: "X" }, { label: "Y" }, { label: "Z" }] }, ACCENT, 20, 2)!,
+    1080,
+    1920,
+    24,
+  );
+  assert.notEqual(a, b);
+});
+
+/* 图示卡模板在信息卡白名单里，提示词也列出了它们（漏一个模型就不会选） */
+test("图示卡模板在信息卡白名单里，提示词也列出了它们", () => {
+  for (const id of ["FunnelCard", "PyramidCard", "CycleCard", "MatrixCard"]) {
+    assert.ok(isTemplateFor("info", id), id + " 必须在 info 模板白名单里");
+    assert.ok(CARD_TEMPLATES.info.some((t) => t.id === id));
+  }
+  const prompt = JSON.parse(
+    fs.readFileSync(new URL("../../assets/prompts/card_info.json", import.meta.url), "utf8"),
+  ) as { prompt_user: string };
+  for (const id of ["FunnelCard", "PyramidCard", "CycleCard", "MatrixCard"]) {
+    assert.ok(prompt.prompt_user.includes(id), "card_info 提示词缺少 " + id);
+  }
 });

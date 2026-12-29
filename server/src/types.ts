@@ -253,6 +253,11 @@ export type CardComposition =
   | "ListCard"
   | "StatCard"
   | "StatCardSplit"
+  /** 信息层 SmartArt 类图示卡：漏斗 / 金字塔 / 循环 / 四象限矩阵 */
+  | "FunnelCard"
+  | "PyramidCard"
+  | "CycleCard"
+  | "MatrixCard"
   /** 全 Remotion 分镜场景专用模板（不参与单张信息卡白名单） */
   | "StatementCard"
   | "FlowCard"
@@ -295,6 +300,21 @@ export interface StatBar {
   label: string;
   value: number;
   hint?: string;
+}
+
+/**
+ * 图示卡（漏斗 / 金字塔 / 循环 / 矩阵）的一个节点。
+ * 视觉位置由 compositionId 决定（漏斗从上到下逐级收窄、金字塔从顶到底逐级变宽、
+ * 循环按顺时针绕一圈、矩阵按 2×2 的象限 / 四格铺开），节点顺序就是模型给的顺序。
+ * quote 是台词里的原句片段，合成时用来定位「讲到这个节点才亮」的时刻。
+ */
+export interface DiagramNode {
+  /** 节点名（漏斗的阶段、金字塔的层级、循环的环节、矩阵的格名），不超过 10 字 */
+  label: string;
+  /** 节点说明（可选），一到两行 */
+  text?: string;
+  /** 台词里能定位到这个节点的原句片段；合成时算节点出现的时刻 */
+  quote?: string;
 }
 
 export interface CardSpec {
@@ -373,6 +393,13 @@ export interface CardSpec {
   };
   /** StatCard：主数字在台词里的出处，用来定位上屏时刻，避免提前剧透 */
   statQuote?: string;
+  /**
+   * 图示卡（FunnelCard / PyramidCard / CycleCard / MatrixCard）的节点列表：
+   * 漏斗 3~5 级、金字塔 3~4 层、循环 3~4 环、矩阵 4 格（2×2）。顺序即视觉顺序。
+   */
+  diagram?: DiagramNode[];
+  /** 图示卡的台词出处（漏斗 / 金字塔 / 循环的整卡定位；矩阵每格用自己的 quote） */
+  diagramQuote?: string;
   /**
    * WheelCard（场景专用模板）：槽轮文字的候选词与落定后的揭晓句。
    * items 3~7 项，第一项是转到的答案（必须原样出现在本场景台词里）；note 可空。

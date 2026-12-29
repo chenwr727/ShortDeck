@@ -43,6 +43,8 @@ interface ClipOptions {
   /** 老调用方可能仍传嵌套结构，clipProps 会摊平兜底 */
   compare?: unknown;
   timeline?: unknown;
+  /** 图示卡（Funnel/Pyramid/Cycle/Matrix）：节点列表，形状同 CardSpec.diagram */
+  diagram?: unknown;
   stat?: unknown;
   bgImage?: string;
   /** 排版变体：hero / compact / stacked / split，缺省用组件默认排版 */
@@ -59,6 +61,8 @@ interface ClipOptions {
   compareAt?: { left: number; right: number };
   /** TimelineCard：每个节点各自的点亮时刻（秒）；null 表示该节点走固定节奏 */
   timelineAt?: (number | null)[];
+  /** 图示卡（Funnel/Pyramid/Cycle/Matrix）各节点的出现秒数（相对 startSec） */
+  diagramAt?: (number | null)[];
   /** StatCard：大数字被念完的时刻（秒），与 frame 同一时间基准；缺省按旧版固定节奏滚动 */
   valueAtSec?: number;
   /** 只对透明层生效：整张卡在段内第几秒出现（0 表示段首） */
@@ -286,6 +290,7 @@ export function clipProps(options: ClipOptions, durationInFrames: number): Recor
   props.line = options.line ?? "";
   if (options.rightAccent !== undefined) props.rightAccent = options.rightAccent;
   if (options.timeline !== undefined) props.timeline = options.timeline;
+  if (options.diagram !== undefined) props.diagram = options.diagram;
   if (options.stat !== undefined) props.stat = options.stat;
   if (options.bgImage !== undefined) props.bgImage = options.bgImage;
   if (options.variant !== undefined) props.variant = options.variant;
@@ -296,6 +301,7 @@ export function clipProps(options: ClipOptions, durationInFrames: number): Recor
   if (options.beats && options.beats.length > 0) props.beats = options.beats;
   if (options.compareAt) props.compareAt = options.compareAt;
   if (options.timelineAt) props.timelineAt = options.timelineAt;
+  if (options.diagramAt) props.diagramAt = options.diagramAt;
   // 大数字对齐台词：只认有限的非负数，缺省 / 非法值不产出字段（组件回落旧版固定节奏）
   if (typeof options.valueAtSec === "number" && Number.isFinite(options.valueAtSec) && options.valueAtSec >= 0) {
     props.valueAtSec = options.valueAtSec;
@@ -561,6 +567,8 @@ export interface SpecCardOptions extends CardOptions {
   /** 老调用方可能仍传嵌套结构，clipProps 会摊平兜底 */
   compare?: unknown;
   timeline?: unknown;
+  /** 图示卡（Funnel/Pyramid/Cycle/Matrix）：节点列表，形状同 CardSpec.diagram */
+  diagram?: unknown;
   stat?: unknown;
   bgImage?: string;
   /** 排版变体，与 ClipOptions 同义 */
@@ -576,6 +584,8 @@ export interface SpecCardOptions extends CardOptions {
   compareAt?: { left: number; right: number };
   /** TimelineCard 各节点的点亮时刻，已在合成阶段按分句时间解析好 */
   timelineAt?: (number | null)[];
+  /** 图示卡（Funnel/Pyramid/Cycle/Matrix）各节点的出现秒数 */
+  diagramAt?: (number | null)[];
   /** StatCard 大数字被念完的时刻（秒），已在合成阶段按分句时间定位好 */
   valueAtSec?: number;
   /** 只对透明层生效：整张卡在段内第几秒出现（0 表示段首） */
@@ -610,6 +620,7 @@ export function specClipOptions(options: SpecCardOptions): ClipOptions {
     right: options.right,
     compare: options.compare,
     timeline: options.timeline,
+    diagram: options.diagram,
     stat: options.stat,
     bgImage: options.bgImage,
     variant: options.variant,
@@ -620,6 +631,7 @@ export function specClipOptions(options: SpecCardOptions): ClipOptions {
     beats: options.beats,
     compareAt: options.compareAt,
     timelineAt: options.timelineAt,
+    diagramAt: options.diagramAt,
     valueAtSec: options.valueAtSec,
     startSec: options.startSec,
     exitSec: options.exitSec,

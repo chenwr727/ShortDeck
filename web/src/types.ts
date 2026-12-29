@@ -295,6 +295,10 @@ export interface CardSpec {
   stat?: { value: string; caption?: string; note?: string; bars?: StatBar[]; chart?: StatChart };
   /** StatCard：主数字在台词里的出处，用来定位上屏时刻 */
   statQuote?: string;
+  /** 图示卡（FunnelCard / PyramidCard / CycleCard / MatrixCard）的节点列表 */
+  diagram?: { label: string; text?: string; quote?: string }[];
+  /** 图示卡的台词出处 */
+  diagramQuote?: string;
   /** WheelCard：槽轮候选词（第一项是答案）与落定后的揭晓句 */
   wheel?: { items: string[]; note?: string };
   beats?: CardBeat[];

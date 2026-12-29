@@ -61,6 +61,27 @@ test("透明层的上屏 / 退场时刻必须转发给组件", () => {
  * 紧凑叠层：同段多张信息卡时第 2 张起走紧凑版式，标记必须一路到 Remotion，
  * 否则后端算了 compact、组件仍是满带居中版，观感一点不变。
  */
+/**
+ * 图示卡（漏斗 / 金字塔 / 循环 / 矩阵）：diagram 节点列表必须一路到 Remotion，
+ * 否则后端算出了节点、组件拿到的永远是空图。
+ */
+test("图示卡 diagram 转发：clipProps 与 cardClipProps 都原样转发节点，缺省不产出字段", () => {
+  const diagram = [
+    { label: "询盘", text: "121家", quote: "询盘" },
+    { label: "问过", text: "51家", quote: "问过" },
+    { label: "接单", text: "28家", quote: "接单" },
+  ];
+  const props = cardClipProps({ ...base, compositionId: "FunnelCard", diagram }, 240);
+  assert.deepEqual(props.diagram, diagram);
+  const viaClip = clipProps({ ...base, compositionId: "FunnelCard", diagram }, 240);
+  assert.deepEqual(viaClip.diagram, diagram);
+  const plain = clipProps({ ...base, compositionId: "FunnelCard" }, 240);
+  assert.equal("diagram" in plain, false);
+  // 显式 undefined 也不产出（不把空字段写进 props）
+  const undef = clipProps({ ...base, compositionId: "FunnelCard", diagram: undefined }, 240);
+  assert.equal("diagram" in undef, false);
+});
+
 test("紧凑信息层 compact 转发：cardClipProps 原样转发 clipProps，缺省 / false 不产出字段", () => {
   /*
    * SpecCardOptions 原本就没有 transparent（透明层由 renderCardLayer 在调用 clipProps 时合并），

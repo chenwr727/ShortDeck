@@ -31,6 +31,10 @@ export const CARD_TEMPLATES: Record<CardKind, CardTemplate[]> = {
     { id: "ListCard", name: "要点清单", hint: "2-3 条并列要点逐条点亮，适合原因 / 做法 / 理由" },
     { id: "StatCard", name: "数据卡", hint: "大数字 + 柱状对比（最多 6 根，多出的合并为「其他」）" },
     { id: "StatCardSplit", name: "数据卡 · 横排", hint: "数字在左、柱状在右，画面更扁" },
+    { id: "FunnelCard", name: "转化漏斗", hint: "3~5 级从上往下逐层收窄，适合筛选 / 流失 / 转化" },
+    { id: "PyramidCard", name: "金字塔", hint: "3~4 层从底到顶逐层收束，适合层级 / 需求 / 结构" },
+    { id: "CycleCard", name: "循环图", hint: "3~4 个环节围成一圈，适合闭环 / 反复发生的过程" },
+    { id: "MatrixCard", name: "四象限矩阵", hint: "2×2 四格，适合按两个维度分类 / 归因" },
   ],
 };
 

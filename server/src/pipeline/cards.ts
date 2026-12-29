@@ -928,8 +928,10 @@ export function cardFingerprint(spec: CardSpec, width: number, height: number, f
       spec.compare ?? null,
       spec.timeline ?? null,
       spec.stat ?? null,
+      spec.diagram ?? null,
       // 上屏时刻按这句话定位；换了出处，图层出现的时间就变了
       spec.statQuote ?? null,
+      spec.diagramQuote ?? null,
       spec.beats ?? null,
       // 章节卡的序号直接画在画面中央，不参与指纹就会一直命中旧编号
       spec.chapterIndex ?? null,
@@ -1022,6 +1024,17 @@ const MAX_TIMELINE_NODES = 4;
 const MAX_TIMELINE_TEXT = 16;
 /** 时间标签上限 */
 const MAX_TIMELINE_TIME = 10;
+/** 图示卡的节点数：漏斗 3~5 级、金字塔 3~4 层、循环 3~4 环、矩阵固定 4 格 */
+const DIAGRAM_LIMITS: Record<string, { min: number; max: number }> = {
+  FunnelCard: { min: 3, max: 5 },
+  PyramidCard: { min: 3, max: 4 },
+  CycleCard: { min: 3, max: 4 },
+  MatrixCard: { min: 4, max: 4 },
+};
+/** 图示节点的名字上限（漏斗阶段名 / 金字塔层级 / 循环环节 / 矩阵格名） */
+const MAX_DIAGRAM_LABEL = 10;
+/** 图示节点的说明上限 */
+const MAX_DIAGRAM_TEXT = 16;
 /** 数据卡最多画 6 根柱子（5 根明细 + 1 根「其他」），再多画面就挤了；超出的合并成「其他」 */
 const STAT_MAX_BARS = 6;
 /** 一页卡最多三条要点：再多就不叫要点，等于把字幕搬到画面上 */
@@ -1433,6 +1446,42 @@ export function draftInfoToSpec(
     };
   }
 
+  /*
+   * 图示卡（漏斗 / 金字塔 / 循环 / 矩阵）：同一套 diagram 节点字段，只是排法不同，
+   * 所以四种模板共用下面这段校验 —— 节点数的上下限按模板查 DIAGRAM_LIMITS。
+   */
+  if (baseTemplate in DIAGRAM_LIMITS) {
+    const limits = DIAGRAM_LIMITS[baseTemplate]!;
+    const seen = new Set<string>();
+    const nodes = (Array.isArray(draft.diagram) ? draft.diagram : [])
+      .slice(0, limits.max)
+      .map((node) => ({
+        label: cleanCardText(typeof node?.label === "string" ? node.label : "", MAX_DIAGRAM_LABEL),
+        text: cleanCardText(typeof node?.text === "string" ? node.text : "", MAX_DIAGRAM_TEXT),
+        quote: sideQuote(typeof node?.quote === "string" ? node.quote : undefined),
+      }))
+      .filter((node) => node.label)
+      // 同名节点只留第一个，避免漏斗 / 金字塔里出现两个一样的阶段
+      .filter((node) => (seen.has(node.label) ? false : (seen.add(node.label), true)))
+      .map((node) => ({
+        label: node.label,
+        text: node.text || undefined,
+        // 节点没写出处时整卡出处兜底；两者都没有就留空，组件走固定节奏
+        quote: node.quote ?? sideQuote(draft.diagramQuote),
+      }));
+    // 节点数不足就构不成这张图：漏斗 < 3 级不像漏斗、矩阵必须 4 格
+    if (nodes.length < limits.min) return null;
+    // 有 ground（生成阶段）时每个节点必须有可溯源出处，与其它模板一致
+    if (ground && !nodes.every((node) => citedBy(node.quote, ground))) return null;
+    const draftTitle = cleanCardText(draft.title, MAX_TITLE);
+    const repeats = Boolean(draftTitle) && nodes.some((node) => node.label === draftTitle);
+    return {
+      ...base,
+      title: draftTitle && !repeats ? draftTitle : "",
+      diagram: nodes,
+    };
+  }
+
   return null;
 }
 
@@ -1519,6 +1568,12 @@ export interface DraftInfoCard {
   /** 模型常把 bars / caption 放在卡片顶层，两处都接住 */
   caption?: string;
   bars?: { label?: string; value?: unknown; hint?: string }[];
+  /**
+   * 图示卡（Funnel / Pyramid / Cycle / Matrix）的节点列表与整卡台词出处。
+   * 节点顺序即视觉顺序：漏斗从上到下、金字塔从顶到底（模型按从顶到底给）、循环顺时针、矩阵 2×2。
+   */
+  diagram?: { label?: unknown; text?: unknown; quote?: unknown }[];
+  diagramQuote?: string;
 }
 
 function templateList(kind: CardKind): string {
@@ -2043,6 +2098,7 @@ interface InfoCardProps {
   right?: unknown;
   timeline?: unknown;
   stat?: unknown;
+  diagram?: unknown;
   bgImage?: string;
   /** 排版变体；从 compositionId 推导，组件只认 variant */
   variant?: string;
@@ -2081,6 +2137,7 @@ function infoCardProps(spec: CardSpec): InfoCardProps {
   }
   if (spec.timeline !== undefined) out.timeline = spec.timeline;
   if (spec.stat !== undefined) out.stat = spec.stat;
+  if (spec.diagram !== undefined) out.diagram = spec.diagram;
   if (spec.bgImage !== undefined) out.bgImage = spec.bgImage;
   if (spec.theme !== undefined) out.theme = spec.theme;
   if (spec.annotation !== undefined) out.annotation = spec.annotation;
@@ -2195,6 +2252,12 @@ export async function ensureCardVideo(
   const beats = resolveBeats(spec.beats, sentences ?? [], finalSec);
   const compareAt = compareTimes(spec.compare, sentences ?? [], finalSec);
   const timelineAt = timelineTimes(spec.timeline, sentences ?? []);
+  const diagramAt = spec.diagram?.length
+    ? spec.diagram.map((node) => {
+        const at = resolveQuote(node.quote, sentences ?? []);
+        return at === null ? null : Math.max(0, Math.round(at * 100) / 100);
+      })
+    : undefined;
   /*
    * 这里不传 valueAtSec：ensureCardVideo 渲染的整卡从第 0 帧铺满整段（没有素材时的兜底），
    * 按台词对齐会让大数字在十几秒里处于不可见状态，标题和说明文字却已经在屏上。
@@ -2233,6 +2296,7 @@ export async function ensureCardVideo(
     beats,
     compareAt,
     timelineAt,
+    diagramAt,
     width: ctx.options.width,
     height: ctx.options.height,
     fps: ctx.options.fps,
@@ -2769,6 +2833,16 @@ export async function ensureCardLayer(
     : undefined;
   const timelineAt = timelineTimes(spec.timeline, sentences ?? [], startSec);
   /*
+   * 图示卡（漏斗 / 金字塔 / 循环 / 矩阵）的节点出现时刻：与时间线同一套 quote 定位，
+   * 相对本卡上屏时刻（startSec）算秒数；定位不到的节点交给组件按固定节奏补。
+   */
+  const diagramAt = spec.diagram?.length
+    ? spec.diagram.map((node) => {
+        const at = resolveQuote(node.quote, sentences ?? []);
+        return at === null ? null : Math.max(0, Math.round((at - startSec) * 100) / 100);
+      })
+    : undefined;
+  /*
    * 数据卡大数字被念完的时刻：图层内 StatCard 的时间是段内绝对时间
    * （组件按 startFrame = startSec × fps 对齐），所以这里不减去 startSec。
    */
@@ -2788,9 +2862,20 @@ export async function ensureCardLayer(
     if (!statCard && timelineAt) {
       for (const at of timelineAt) if (typeof at === "number") lastTimes.push(startSec + at);
     }
+    if (!statCard && diagramAt) {
+      for (const at of diagramAt) if (typeof at === "number") lastTimes.push(startSec + at);
+    }
     // TimelineCard 没有 quote 时间时退回固定节奏，节点大约在段长 45% 内亮完
     if (spec.compositionId === "TimelineCard" && !timelineAt && (spec.timeline?.length ?? 0) > 0) {
       lastTimes.push(finalSec * 0.45);
+    }
+    // 图示卡同理：没有 quote 时间时节点按固定节奏在前 45% 内铺完
+    if (
+      spec.compositionId in DIAGRAM_LIMITS &&
+      !diagramAt?.some((at) => typeof at === "number") &&
+      (spec.diagram?.length ?? 0) > 0
+    ) {
+      lastTimes.push(startSec + (finalSec - startSec) * 0.45);
     }
   }
   const naturalExit =
@@ -2866,6 +2951,7 @@ export async function ensureCardLayer(
     beats,
     compareAt,
     timelineAt,
+    diagramAt,
     valueAtSec,
     startSec,
     exitSec,
