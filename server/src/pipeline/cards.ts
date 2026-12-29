@@ -2050,6 +2050,8 @@ interface InfoCardProps {
   annotation?: string;
   /** 动效强度档：calm / standard / lively；缺省按全局 ANIMATION_STYLE */
   animationStyle?: string;
+  /** 透明信息层紧凑版式 */
+  compact?: boolean;
 }
 
 /**
@@ -2080,6 +2082,7 @@ function infoCardProps(spec: CardSpec): InfoCardProps {
   if (spec.bgImage !== undefined) out.bgImage = spec.bgImage;
   if (spec.theme !== undefined) out.theme = spec.theme;
   if (spec.annotation !== undefined) out.annotation = spec.annotation;
+  if (spec.compact) out.compact = true;
   out.animationStyle = specAnimationStyle(spec);
   return out;
 }
@@ -2832,13 +2835,15 @@ export async function ensureCardLayer(
    *   v13 数据卡可选图表（折线图 / 饼图）。
    *   v14 数据卡大数字滚动按台词念完的时刻对齐（valueAtSec），落定前柱子不动；时间线卡未点亮项提亮、
    *       对比卡长机构名先缩字号再省略 —— 旧图层里数字滚动过早、未点亮项看不清，一律重渲。
+   *   v15 同段多卡时第 2 张起使用紧凑叠层（整板 ×0.8 顶到上方、压暗罩调轻）—— 旧图层
+   *       没有 compact 标记，必须带 -c 重渲，不能复用满带版。
    * 不升版本就会一直命中那批旧图层。
    */
   const layerSpec: CardSpec = {
     ...spec,
     animationStyle: specAnimationStyle(spec),
     durationSec: finalSec,
-    fingerprint: `${spec.fingerprint ?? "raw"}${specAnimationStyle(spec) === "standard" ? "" : `-${specAnimationStyle(spec)}`}-Lv14-${Math.round(finalSec * 10)}${timingSuffix(beats, compareAt, timelineAt, valueAtSec)}-s${Math.round(startSec * 10)}-x${exitSec ? Math.round(exitSec * 10) : 0}`,
+    fingerprint: `${spec.fingerprint ?? "raw"}${specAnimationStyle(spec) === "standard" ? "" : `-${specAnimationStyle(spec)}`}${spec.compact ? "-c" : ""}-Lv15-${Math.round(finalSec * 10)}${timingSuffix(beats, compareAt, timelineAt, valueAtSec)}-s${Math.round(startSec * 10)}-x${exitSec ? Math.round(exitSec * 10) : 0}`,
   };
   const dir = path.join(ctx.workspace, "cards");
   const file = path.join(dir, `${layerSpec.id}-${layerSpec.fingerprint}.webm`);

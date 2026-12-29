@@ -47,6 +47,8 @@ export type PersonCardProps = {
   bare?: boolean;
   /** 动效强度档：calm / standard / lively；缺省 standard */
   animationStyle?: string;
+  /** 紧凑叠层：整块板缩到约 0.8 倍并顶到上方，压暗罩调轻 */
+  compact?: boolean;
   width: number;
   height: number;
   fps: number;
@@ -121,6 +123,7 @@ export const PersonCard: React.FC<PersonCardProps> = ({
   startSec = 0,
   bare = false,
   animationStyle,
+  compact = false,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -132,16 +135,16 @@ export const PersonCard: React.FC<PersonCardProps> = ({
 
   // compact 只对叠加形态有意义（要让出素材画面）；没底图的整段卡片退回 plate，免得白留一片空
   const hero = variant === "hero" && !overlay;
-  const compact = variant === "compact" && overlay;
+  const compactVariant = variant === "compact" && overlay;
 
-  const avatarSide = Math.round(width * (hero ? 0.26 : compact ? 0.1 : overlay ? 0.13 : 0.2));
+  const avatarSide = Math.round(width * (hero ? 0.26 : compactVariant ? 0.1 : overlay ? 0.13 : 0.2));
   const rowGap = Math.round(width * 0.035);
   /*
    * 姓名和头像同排，算字号时只能用在头像和间距之后剩下的宽度。
    * 之前按整块内容宽度算，长一点的中文名会直接顶出画面。
    */
   const nameRoom = Math.max(1, available - avatarSide - rowGap);
-  const nameSize = Math.round(width * (hero ? 0.155 : compact ? 0.072 : overlay ? 0.088 : 0.115));
+  const nameSize = Math.round(width * (hero ? 0.155 : compactVariant ? 0.072 : overlay ? 0.088 : 0.115));
   /*
    * 名字单行 nowrap，按字宽折算所需宽度等比缩到放得下。
    * 中文按 1 个字宽、拉丁字母按 0.65 估算；全按中文字宽算，
@@ -154,13 +157,13 @@ export const PersonCard: React.FC<PersonCardProps> = ({
   const nameFit = Math.min(1, nameRoom / (nameSize * nameUnits * 1.01));
   // floor 而非 round：round 向上取整会多出 1px，正好把最后一个字挤出画面
   const finalNameSize = Math.max(12, Math.floor(nameSize * nameFit));
-  const roleSize = Math.round(width * (hero ? 0.044 : compact ? 0.026 : overlay ? 0.031 : 0.038));
+  const roleSize = Math.round(width * (hero ? 0.044 : compactVariant ? 0.026 : overlay ? 0.031 : 0.038));
   /*
    * hero 的身份字号大、栏位窄，CSS 按字符折会把「八百八十八万」拆成
    * 「八百 / 八十八万」。按「·」和小句断行，数字保持完整。
    */
   const roleLines = role ? (hero ? wrapPhrase(role, Math.max(8, Math.floor(nameRoom / roleSize))) : [role]) : [];
-  const lineSize = Math.round(width * (hero ? 0.058 : compact ? 0.038 : overlay ? 0.046 : 0.052));
+  const lineSize = Math.round(width * (hero ? 0.058 : compactVariant ? 0.038 : overlay ? 0.046 : 0.052));
   const lineLines = line ? wrapTitle(line, Math.max(8, Math.floor(available / (lineSize * 1.05)))) : [];
 
   /*
@@ -283,7 +286,7 @@ export const PersonCard: React.FC<PersonCardProps> = ({
               }}
             />
           ) : null}
-          {compact ? (
+          {compactVariant ? (
             /* 右下角小条：让素材画面尽量完整，信息只占一角 */
             <AbsoluteFill style={{ justifyContent: "flex-end", alignItems: "flex-end" }}>
               <div
@@ -311,6 +314,7 @@ export const PersonCard: React.FC<PersonCardProps> = ({
               width={width}
               height={height}
               animationStyle={animationStyle}
+              compact={compact || compactVariant}
             >
               {body}
             </OverlayPlate>

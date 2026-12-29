@@ -57,6 +57,8 @@ export type CompareCardProps = {
   bare?: boolean;
   /** 动效强度档：calm / standard / lively；缺省 standard */
   animationStyle?: string;
+  /** 紧凑叠层：整块板缩到约 0.8 倍并顶到上方，压暗罩调轻 */
+  compact?: boolean;
   width: number;
   height: number;
   fps: number;
@@ -231,6 +233,7 @@ export const CompareCard: React.FC<CompareCardProps> = ({
   exitSec,
   bare = false,
   animationStyle,
+  compact = false,
 }) => {
   const rawFrame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -427,6 +430,7 @@ export const CompareCard: React.FC<CompareCardProps> = ({
             height={height}
             label={label}
             animationStyle={animationStyle}
+            compact={compact}
           >
             {body}
           </OverlayPlate>

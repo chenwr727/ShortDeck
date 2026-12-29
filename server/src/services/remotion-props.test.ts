@@ -57,6 +57,30 @@ test("透明层的上屏 / 退场时刻必须转发给组件", () => {
   assert.equal(props.transparent, true);
 });
 
+/**
+ * 紧凑叠层：同段多张信息卡时第 2 张起走紧凑版式，标记必须一路到 Remotion，
+ * 否则后端算了 compact、组件仍是满带居中版，观感一点不变。
+ */
+test("紧凑信息层 compact 转发：cardClipProps 原样转发 clipProps，缺省 / false 不产出字段", () => {
+  /*
+   * SpecCardOptions 原本就没有 transparent（透明层由 renderCardLayer 在调用 clipProps 时合并），
+   * 所以这里只核对 compact 这一条转发链路，不要顺带要求 cardClipProps 产出透明标记。
+   */
+  const compact = cardClipProps({ ...base, compositionId: "StatCard", compact: true }, 240);
+  assert.equal(compact.compact, true);
+  // 透明层入口单独传 transparent + compact 时两个标记都要在
+  const layer = clipProps({ ...base, compositionId: "StatCard", transparent: true, compact: true }, 240);
+  assert.equal(layer.compact, true);
+  assert.equal(layer.transparent, true);
+  const plain = cardClipProps({ ...base, compositionId: "StatCard" }, 240);
+  assert.equal("compact" in plain, false);
+  const falsey = clipProps({ ...base, compact: false }, 240);
+  assert.equal("compact" in falsey, false);
+  // 缺省与旧版逐字段一致：不传 compact 的 props 与旧版没有多出任何键
+  const legacy = clipProps({ ...base, transparent: true }, 240);
+  assert.equal("compact" in legacy, false);
+});
+
 test("没给窗口时不产出 startSec / exitSec，组件按自己的默认值整段播放", () => {
   const props = clipProps({ ...base, transparent: true }, 454);
   assert.equal(props.startSec, undefined);

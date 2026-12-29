@@ -69,6 +69,8 @@ interface ClipOptions {
   hook?: boolean;
   /** 只出透明信息层（VP9 alpha），给 ffmpeg overlay 用 */
   transparent?: boolean;
+  /** 透明信息层紧凑版式：整块玻璃板缩到约 0.8 倍并顶到上方，压暗罩调轻；缺省 false */
+  compact?: boolean;
   width: number;
   height: number;
   fps: number;
@@ -303,6 +305,7 @@ export function clipProps(options: ClipOptions, durationInFrames: number): Recor
   // 片头才有的钩子第二拍：默认不产出，非片头模板拿到也不认识
   if (options.hook) props.hook = true;
   if (options.transparent) props.transparent = true;
+  if (options.compact) props.compact = true;
 
   return props;
 }
@@ -579,6 +582,8 @@ export interface SpecCardOptions extends CardOptions {
   startSec?: number;
   /** 只对透明层生效：整张卡在段内第几秒前淡出退场 */
   exitSec?: number;
+  /** 透明信息层紧凑版式：整块玻璃板缩到约 0.8 倍并顶到上方；缺省 false */
+  compact?: boolean;
   /** 片头（TitleCard / TitleHero）：副标题的钩子第二拍，第 0 帧仍与静态封面一致 */
   hook?: boolean;
 }
@@ -618,6 +623,7 @@ export function specClipOptions(options: SpecCardOptions): ClipOptions {
     valueAtSec: options.valueAtSec,
     startSec: options.startSec,
     exitSec: options.exitSec,
+    compact: options.compact,
     // 片头钩子第二拍：renderCard 曾漏掉这一项，导致片头视频只有静态标题、静帧预览却正常
     hook: options.hook,
     width: options.width,

@@ -303,6 +303,8 @@ export interface CardSpec {
   /** 信息卡覆盖的台词句区间：段落内第 fromSentence..toSentence 句（0 起，含两端） */
   fromSentence?: number;
   toSentence?: number;
+  /** 透明信息层的紧凑版式（同段多卡时第 2 张起自动启用；缺省 = 满带居中） */
+  compact?: boolean;
 }
 
 export interface CardManifest {

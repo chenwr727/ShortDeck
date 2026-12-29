@@ -377,6 +377,11 @@ export type OverlayPlateProps = {
   label?: string;
   /** 动效强度档：calm / standard / lively；缺省 standard */
   animationStyle?: string;
+  /**
+   * 紧凑叠层：整块板等比缩到约 0.8 倍并顶到画面上方（避开人物主体与字幕），
+   * 同时把压暗罩调轻，让实拍透出来。缺省 false = 原来的满带居中版式。
+   */
+  compact?: boolean;
   children: React.ReactNode;
 };
 
@@ -388,6 +393,7 @@ export const OverlayPlate: React.FC<OverlayPlateProps> = ({
   height,
   label,
   animationStyle,
+  compact = false,
   children,
 }) => {
   const pad = Math.round(width * 0.075);
@@ -395,11 +401,16 @@ export const OverlayPlate: React.FC<OverlayPlateProps> = ({
   const exitMask = exit?.mask ?? 1;
   // 板子上滑的位移按幅度档缩放（向上偏移量，终值 0）；standard 下仍是 56px
   const plateLift = scaleOffset(56, motionProfile(animationStyle));
-  // 字幕带以上的可用区域，板子在这块里垂直居中
-  const bandBottom = Math.round(height * PLATE_BOTTOM_RATIO);
+  /*
+   * 字幕带以上的可用区域，板子在这块里垂直居中。
+   * 紧凑模式：可用带只留到画面上部，板子按 0.8 缩放后顶到顶部锚点（见下方 group 变换）。
+   */
+  const bandBottom = Math.round(height * (compact ? 0.3 : PLATE_BOTTOM_RATIO));
   const available = height - bandBottom - Math.round(width * 0.03);
   const groupRef = useRef<HTMLDivElement>(null);
   const [fit, setFit] = useState(1);
+  /** 紧凑版式的固定缩放：版式元素尺寸不变，整体缩到约 0.8 倍，留出画面中下部给实拍 */
+  const COMPACT_SCALE = 0.8;
 
   /*
    * 内容拉满时（标题 + 说明 + 大数字 + 要点 + note + 六根柱子）板子会高过可用带，
@@ -411,7 +422,8 @@ export const OverlayPlate: React.FC<OverlayPlateProps> = ({
     if (!group) return;
     const needed = group.offsetHeight;
     if (needed <= 0) return;
-    const next = needed > available ? Math.max(0.7, available / needed) : 1;
+    const natural = needed > available ? Math.max(0.7, available / needed) : 1;
+    const next = compact ? Math.min(natural, COMPACT_SCALE) : natural;
     setFit((current) => (Math.abs(current - next) > 0.005 ? next : current));
   });
 
@@ -420,7 +432,9 @@ export const OverlayPlate: React.FC<OverlayPlateProps> = ({
       {/* 自上而下压暗，到板子上沿附近加深 */}
       <AbsoluteFill
         style={{
-          background: "linear-gradient(to bottom, rgba(0,0,0,0) 26%, rgba(4,7,12,0.5) 44%, rgba(4,7,12,0.86) 100%)",
+          background: compact
+            ? "linear-gradient(to bottom, rgba(0,0,0,0) 22%, rgba(4,7,12,0.28) 40%, rgba(4,7,12,0.62) 100%)"
+            : "linear-gradient(to bottom, rgba(0,0,0,0) 26%, rgba(4,7,12,0.5) 44%, rgba(4,7,12,0.86) 100%)",
           // 压暗的进度跟随板子入场；离场时由 exitMask 单独控制，比板子晚走
           opacity: progress * exitMask,
         }}
@@ -428,7 +442,7 @@ export const OverlayPlate: React.FC<OverlayPlateProps> = ({
       {/* 均匀暗罩：压住底图里的大块高饱和色 */}
       <AbsoluteFill
         style={{
-          background: "rgba(4,7,12,0.28)",
+          background: compact ? "rgba(4,7,12,0.14)" : "rgba(4,7,12,0.28)",
           opacity: progress * exitMask,
         }}
       />
@@ -442,8 +456,10 @@ export const OverlayPlate: React.FC<OverlayPlateProps> = ({
           bottom: bandBottom,
           display: "flex",
           flexDirection: "column",
-          justifyContent: "center",
-          padding: `0 ${Math.round(pad * 0.5)}px`,
+          justifyContent: compact ? "flex-start" : "center",
+          padding: compact
+            ? `${Math.round(height * 0.075)}px ${Math.round(pad * 0.5)}px 0`
+            : `0 ${Math.round(pad * 0.5)}px`,
         }}
       >
         <div
@@ -452,7 +468,7 @@ export const OverlayPlate: React.FC<OverlayPlateProps> = ({
             // 不参与 flex 压缩：高度先按内容自然撑开，再由上面的 fit 缩放收进带内
             flexShrink: 0,
             transform: fit < 1 ? `scale(${fit.toFixed(4)})` : undefined,
-            transformOrigin: "center center",
+            transformOrigin: compact ? "center top" : "center center",
           }}
         >
           <div

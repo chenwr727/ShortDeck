@@ -555,6 +555,17 @@ test("素材页换了信息卡，成片就不该复用", () => {
   );
   assert.notEqual(withCard, withTwoCards);
   assert.notEqual(withTwoCards, withSecondChanged);
+  // 版式字段 compact 也进成片指纹：第 2 张换了紧凑叠层就必须重合成
+  const withCompactSecond = composeFingerprint(
+    ctx,
+    transcript,
+    audio,
+    materialWith(cardWith(), [cardWith({ id: "info-2", title: "黄仁勋", compact: true })]),
+    null,
+    cfg,
+    24,
+  );
+  assert.notEqual(withTwoCards, withCompactSecond);
 });
 
 /**

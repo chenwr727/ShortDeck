@@ -1743,6 +1743,16 @@ export async function runComposeStage(
           fps,
         ),
       );
+      /*
+       * 同段多张信息卡时让版式错落：第 1 张不变（满带居中玻璃板），第 2 张起用紧凑版式
+       * ——板子缩到约 0.8 倍并顶到画面上方、压暗罩调轻，让实拍主体透出来；单卡段落保持原样。
+       * 这个字段进 infoCardKey → 成片指纹，换版式会自动重合成，不会复用旧成片。
+       */
+      if (item.infoCards.length > 1) {
+        item.infoCards = item.infoCards.map((card, index) =>
+          index % 2 === 1 ? { ...card, compact: true } : { ...card, compact: false },
+        );
+      }
     }
   }
   if (cards) {

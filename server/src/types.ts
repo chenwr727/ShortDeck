@@ -392,6 +392,11 @@ export interface CardSpec {
    */
   fromSentence?: number;
   toSentence?: number;
+  /**
+   * 透明信息层的紧凑版式：整块玻璃板缩到约 0.8 倍并顶到画面上方，压暗罩调轻，
+   * 让实拍主体露出。缺省 / false = 原来的满带居中版式。
+   */
+  compact?: boolean;
 }
 
 export interface CardManifest {

@@ -36,6 +36,8 @@ export type TimelineCardProps = {
   bare?: boolean;
   /** 动效强度档：calm / standard / lively；缺省 standard */
   animationStyle?: string;
+  /** 紧凑叠层：整块板缩到约 0.8 倍并顶到上方，压暗罩调轻 */
+  compact?: boolean;
   width: number;
   height: number;
   fps: number;
@@ -58,6 +60,7 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
   startSec = 0,
   bare = false,
   animationStyle,
+  compact = false,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
@@ -254,6 +257,7 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
             height={height}
             label={label}
             animationStyle={animationStyle}
+            compact={compact}
           >
             {body}
           </OverlayPlate>
