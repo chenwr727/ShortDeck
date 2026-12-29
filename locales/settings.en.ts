@@ -128,6 +128,9 @@ export const settings = {
   "subtitle.motion.rise": "rise (mask rise)",
   "subtitle.motion.karaoke": "karaoke (word-by-word fill)",
   "subtitle.motion.stamp": "stamp (keyword seal pop)",
+  "subtitle.maxPageSec": "Max page duration",
+  "subtitle.maxPageSec.desc":
+    "A subtitle page longer than this is split into two at a punctuation boundary (the two-line limit still applies); 0 = never split by time",
   "subtitle.animationStyle": "Motion intensity",
   "subtitle.animationStyle.desc":
     "Only changes how fast and how far entrances and transitions travel (subtitle entrances, card and title entrances, stat bar and chart starts, scene changes, intro and outro entrances). Voice-aligned effects (karaoke sweep, keyword colour change, word-by-word underline, on-screen trigger times) are not scaled",

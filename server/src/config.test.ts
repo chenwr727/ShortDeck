@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { animationStyle, cardTheme, DEFAULTS, subtitleMotion, visualMode } from "./config.js";
+import { animationStyle, cardTheme, DEFAULTS, subtitleMaxPageSec, subtitleMotion, visualMode } from "./config.js";
 
 test("VISUAL_MODE 解析：默认 hybrid，未知值回退 hybrid", () => {
   assert.equal(DEFAULTS.VISUAL_MODE, "hybrid");
@@ -29,6 +29,17 @@ test("VIDEO_FADE_OUT 默认为 0：结尾不做画面淡出，尾帧不会被拉
   assert.equal(DEFAULTS.VIDEO_FADE_OUT, "0");
   // 开头淡入保持原默认，只有结尾淡出改为关闭
   assert.equal(DEFAULTS.VIDEO_FADE_IN, "0.5");
+});
+
+test("SUBTITLE_MAX_PAGE_SEC：默认 6 秒，0 关闭，空 / 非法值回落 6，超过 15 封顶", () => {
+  assert.equal(DEFAULTS.SUBTITLE_MAX_PAGE_SEC, "6");
+  assert.equal(subtitleMaxPageSec(DEFAULTS), 6);
+  assert.equal(subtitleMaxPageSec({ ...DEFAULTS, SUBTITLE_MAX_PAGE_SEC: "0" }), 0);
+  assert.equal(subtitleMaxPageSec({ ...DEFAULTS, SUBTITLE_MAX_PAGE_SEC: " 5.5 " }), 5.5);
+  assert.equal(subtitleMaxPageSec({ ...DEFAULTS, SUBTITLE_MAX_PAGE_SEC: "99" }), 15);
+  assert.equal(subtitleMaxPageSec({ ...DEFAULTS, SUBTITLE_MAX_PAGE_SEC: "" }), 6);
+  assert.equal(subtitleMaxPageSec({ ...DEFAULTS, SUBTITLE_MAX_PAGE_SEC: "-3" }), 6);
+  assert.equal(subtitleMaxPageSec({ ...DEFAULTS, SUBTITLE_MAX_PAGE_SEC: "abc" }), 6);
 });
 
 test("CARD_THEME 解析：默认 dark（与旧版一致），paper / mixed 生效，未知值回落 dark", () => {

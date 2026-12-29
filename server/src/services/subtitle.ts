@@ -504,15 +504,70 @@ export function textWidth(text: string): number {
 /** 按标点切出的最小语义段，标点跟着前一段走 */
 const CLAUSE = /[^，。、；：！？…]+[，。、；：！？…]?/g;
 
+/** 把标点切成的小句按字数预算合并成尽量少的两页 */
+function budgetChunks(clauses: string[], fits: (candidate: string) => boolean, budgetChars: number): string[] | null {
+  if (clauses.length < 2 || budgetChars < 2) return null;
+  // 时间预算优先：找出一个两行装得下的切点，前半页不超预算、尽量接近一半宽度
+  const totalWidth = clauses.reduce((sum, clause) => sum + textWidth(clause), 0);
+  const target = totalWidth / 2;
+  let best: { chunks: string[]; balance: number } | null = null;
+  for (let cut = 1; cut < clauses.length; cut++) {
+    const head = clauses.slice(0, cut).join("");
+    const tail = clauses.slice(cut).join("");
+    if (!fits(head) || !fits(tail)) continue;
+    if (textWidth(head) > budgetChars + 2) continue;
+    const balance = Math.abs(textWidth(head) - target);
+    if (!best || balance < best.balance) best = { chunks: [head, tail], balance };
+  }
+  if (best) {
+    // 拆开后的半页仍超时（原句太长）：对超时的半页继续按同一预算递归拆
+    const refine = (chunk: string): string[] => {
+      if (textWidth(chunk) <= budgetChars + 2) return [chunk];
+      const parts = (chunk.match(CLAUSE) ?? [chunk]).map((clause) => clause.trim()).filter(Boolean);
+      if (parts.length < 2) return [chunk];
+      return budgetChunks(parts, fits, Math.max(4, Math.ceil(textWidth(chunk) / 2))) ?? [chunk];
+    };
+    return best.chunks.flatMap(refine);
+  }
+  // 整句在断点上装不进两行：退回逐句合并的贪心切法
+  const chunks: string[] = [];
+  let joined = "";
+  for (const clause of clauses) {
+    const next = joined + clause;
+    if (joined !== "" && (textWidth(next) > budgetChars || !fits(next))) {
+      chunks.push(joined);
+      joined = clause;
+    } else {
+      joined = next;
+    }
+  }
+  if (joined !== "") chunks.push(joined);
+  if (chunks.length < 2) return null;
+  const allFit = chunks.every(fits);
+  return allFit ? chunks : null;
+}
+
 /**
  * 优先在标点后切长 cue，找不到合规切法时返回 null。
  * 直接按 3 行硬切会把「永辉广州」拆到两条 cue，观众要等下一句才知道是同一家店。
  */
-function punctuationChunks(text: string, maxChars: number): string[] | null {
+function punctuationChunks(text: string, maxChars: number, maxSec?: number, durationSec?: number): string[] | null {
   const clauses = (text.match(CLAUSE) ?? [text]).map((clause) => clause.trim()).filter(Boolean);
   if (clauses.length < 2) return null;
 
   const fits = (candidate: string) => wrapLines(escapeAssText(candidate), maxChars).length <= MAX_SUBTITLE_LINES;
+
+  /*
+   * 时间预算优先：两行装得下但整句话 7 秒多，观众要一直盯着同一页，
+   * 这种长页在小句边界处拆成前后两页（例如 95% 在呼吁立法 / 62.8% 想要什么）。
+   * 预算内每页不超过总字数的一半向上取整，避免一页长一页短。
+   */
+  if (maxSec !== undefined && maxSec > 0 && durationSec !== undefined && durationSec > maxSec) {
+    const totalWidth = textWidth(clauses.join(""));
+    const budgetChars = Math.max(4, Math.ceil(totalWidth / 2));
+    const balanced = budgetChunks(clauses, fits, budgetChars);
+    if (balanced) return balanced;
+  }
 
   // best[i]：clauses[i..] 最少切成几段；next[i] 记录第一段结束的位置
   const count = clauses.length;
@@ -808,7 +863,9 @@ function applyAssWordMotion(
       } else if (piece.hl) {
         out += `{${assColourOpen(layoutText, piece.start, colour, cue)}}`;
       } else {
-        out += `{${WARM_WHITE}}`;
+        // 恢复主色必须带 \1c 前缀：{&HEAF1F4&} 只是无效的覆盖块，
+        // 高亮词之后会一路留在主色里（整句变红）。
+        out += `{\\1c${WARM_WHITE}}`;
       }
       out += text;
     });
@@ -1164,13 +1221,16 @@ function markTimeAt(marks: CueMark[], at: number, fallback: number): number {
  * 每段最多 MAX_SUBTITLE_LINES 行。有词时间锚点时按每段首字的真实念到时刻切，
  * 没有时才按各段可见宽度分配。
  */
-export function splitLongCue(cue: SubtitleCue, maxChars: number): SubtitleCue[] {
+export function splitLongCue(cue: SubtitleCue, maxChars: number, maxSec?: number): SubtitleCue[] {
   if (cue.style !== "Subtitle" || cue.end <= cue.start) return [cue];
 
   const lines = wrapLines(escapeAssText(cue.text), maxChars);
-  if (lines.length <= MAX_SUBTITLE_LINES) return [cue];
+  const overTime = maxSec !== undefined && maxSec > 0 && cue.end - cue.start > maxSec;
+  if (lines.length <= MAX_SUBTITLE_LINES && !overTime) return [cue];
 
-  const chunks = punctuationChunks(cue.text, maxChars) ?? lineChunks(lines);
+  const chunks =
+    punctuationChunks(cue.text, maxChars, maxSec, cue.end - cue.start) ??
+    (lines.length > MAX_SUBTITLE_LINES ? lineChunks(lines) : [cue.text]);
   const widths = chunks.map((chunk) => textWidth(chunk));
   const total = widths.reduce((sum, width) => sum + width, 0) || 1;
   const duration = cue.end - cue.start;

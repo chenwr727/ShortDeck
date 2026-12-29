@@ -10,6 +10,7 @@ import {
   num,
   numberOrZero,
   SUBTITLE_WIDTH_RATIO,
+  subtitleMaxPageSec,
   subtitleMotion,
   TITLE_SIZE_RATIO,
   type AppConfig,
@@ -1627,6 +1628,7 @@ export function composeFingerprint(
       subtitleFontSize: options.subtitleFontSize ?? numberOrZero(cfg.SUBTITLE_FONT_SIZE, 0),
       subtitleRender: (cfg.SUBTITLE_RENDER ?? "").trim().toLowerCase(),
       subtitleMotion: subtitleMotion(cfg),
+      subtitleMaxPageSec: subtitleMaxPageSec(cfg),
       // 动效强度档：改档后整片重合成（片段 / 卡片 / 段落场景各自另有档位进指纹）；
       // standard 不写字段，保证旧成片指纹与缓存完全不变
       ...(animationStyle(cfg) !== "standard" ? { animationStyle: animationStyle(cfg) } : {}),
@@ -1658,8 +1660,9 @@ export function composeFingerprint(
       // 9：新增 rise（遮罩上升）/ karaoke（卡拉 OK 填色）/ stamp（关键词盖章）三种字幕动效
       // 10：rise 改为单层位移 + 固定遮罩；focus 改为先显形后收模糊（CSS 初始模糊按 0.75 折算）；过期词锚点直接落定；stamp 不再缩放标点；karaoke 无词时间按行分摊
       // 11：字幕默认色改暖白 #f4f1ea、阴影改为分层柔影（ASS 为只画阴影的叠层事件）、每条字幕最多一个强调词
+      // 12：pop / focus 高亮词之后的普通词恢复用 \1c 标签（曾误写 {&HEAF1F4&} 导致整句留主色）
       // ANIMATION_STYLE 的档位不在这里升版：standard 输出逐帧不变，非 standard 由上面的 animationStyle 字段区分
-      subtitleLayout: 11,
+      subtitleLayout: 12,
       // 片头/片尾卡与正片之间走黑场（和章节卡一致），避免文字叠在下一段画面上
       introXfade: CARD_XFADE,
       // 种子决定运镜方向与转场顺序，换了必须重合成
@@ -2247,7 +2250,7 @@ export async function runComposeStage(
     if (merged.length === 0) return null;
 
     // 太长的字幕先切成多条：一条折出四五行会压住信息板
-    const split = merged.flatMap((cue) => splitLongCue(cue, style.maxChars));
+    const split = merged.flatMap((cue) => splitLongCue(cue, style.maxChars, subtitleMaxPageSec(cfg)));
     // 关键词只在真实出现时高亮，每页最多一个强调词；几乎盖满整句的整句改回暖白
     const cues = split.map((cue) => {
       if (cue.style !== "Subtitle" || !cue.highlight || cue.highlight.length === 0) return cue;

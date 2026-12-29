@@ -286,6 +286,56 @@ test("竖屏单条字幕最多两行：超出的长台词按标点拆成多条 c
   }
 });
 
+test("单页超时拆分：两行装得下但停留超 6 秒的句子，在标点处拆成前后两页", () => {
+  const text = "95%的受访出版社在呼吁立法，62.8%最想要标准合同和授权分成。";
+  const cue = { text, start: 10, end: 17.75, style: "Subtitle" as const };
+  const pieces = splitLongCue(cue, 17, 6);
+  assert.equal(pieces.length, 2);
+  assert.equal(pieces.map((piece) => piece.text).join(""), text);
+  assert.equal(pieces[0]?.text, "95%的受访出版社在呼吁立法，");
+  assert.equal(pieces[1]?.text, "62.8%最想要标准合同和授权分成。");
+  assert.equal(pieces[0]?.start, 10);
+  assert.equal(pieces.at(-1)?.end, 17.75);
+  // 两页各在两行以内
+  for (const piece of pieces)
+    assert.ok(wrapLines(escapeAssText(piece.text), 17).length <= MAX_SUBTITLE_LINES, piece.text);
+  // 预算内的句子不拆；maxSec=0 也不拆
+  const short = splitLongCue({ text: "第一句话，第二句话。", start: 0, end: 3, style: "Subtitle" }, 17, 6);
+  assert.deepEqual(
+    short.map((piece) => piece.text),
+    ["第一句话，第二句话。"],
+  );
+  const off = splitLongCue(
+    { text: "第一句话说完了，第二句话也在这里说完。", start: 0, end: 8, style: "Subtitle" },
+    17,
+    0,
+  );
+  assert.deepEqual(
+    off.map((piece) => piece.text),
+    ["第一句话说完了，第二句话也在这里说完。"],
+  );
+});
+
+test("单页超时拆分：词时间锚点把第二页起点对到真实开口时刻", () => {
+  const text = "95%的受访出版社在呼吁立法，62.8%最想要标准合同和授权分成。";
+  // 第一页去掉标点后 14 字：第二页从第 14 个字念到的时刻开始
+  const cue = {
+    text,
+    start: 10,
+    end: 17.75,
+    style: "Subtitle" as const,
+    marks: [
+      { at: 0, time: 10.1 },
+      { at: 14, time: 13.4 },
+      { at: 30, time: 17.7 },
+    ],
+  };
+  const pieces = splitLongCue(cue, 17, 6);
+  assert.equal(pieces.length, 2);
+  assert.equal(pieces[1]?.start, 13.4);
+  assert.equal(pieces[1]?.marks, undefined);
+});
+
 test("词时间锚点：去标点字位与真实时刻对齐", () => {
   assert.equal(markPlainText("FF干了十二年，烧了四十个亿。"), "FF干了十二年烧了四十个亿");
   const marks = buildCueMarks(
@@ -460,6 +510,24 @@ test("字幕动效 pop：高亮词不在词首时按原区间切色", () => {
   assert.ok(out.includes("卖了{\\1c&HEAF1F4&\\t(500,640,\\1c&H3C5AFF&)}817台{\\r}"), out);
 });
 
+test("字幕动效 pop：高亮词之后的普通词恢复暖白（不是无效的 {&HEAF1F4&}）", () => {
+  const out = applyAssPop(
+    "机器人累计卖了817台，真贵",
+    {
+      start: 1,
+      marks: [
+        { at: 0, time: 1 },
+        { at: 5, time: 1.5 },
+        { at: 8, time: 2 },
+      ],
+    },
+    ["817台"],
+    "#ff5a3c",
+  );
+  assert.ok(out.includes("17台，{\\1c&HEAF1F4&}真贵"), out);
+  assert.ok(!out.includes("{&HEAF1F4&}"), out);
+});
+
 test("字幕动效 focus：按词时间逐词虚焦聚焦，关键词到点高亮不变，pop off 都不受影响", () => {
   const options = {
     width: 1080,
@@ -539,6 +607,23 @@ test("字幕动效 focus：折行后的词块与关键词切色（高亮不在�
     "#ff5a3c",
   );
   assert.ok(out.includes("卖了{\\1c&HEAF1F4&\\t(500,640,\\1c&H3C5AFF&)}817台{\\r}"), out);
+  // 高亮词之后必须带 \1c 恢复暖白，否则整句会一路留在主色里
+  const trailing = applyAssFocus(
+    "机器人累计卖了817台真贵",
+    {
+      start: 1,
+      end: 3,
+      marks: [
+        { at: 0, time: 1 },
+        { at: 5, time: 1.5 },
+        { at: 8, time: 2 },
+      ],
+    },
+    ["817台"],
+    "#ff5a3c",
+  );
+  assert.ok(trailing.includes("17台{\\1c&HEAF1F4&}真贵"), trailing);
+  assert.ok(!trailing.includes("{&HEAF1F4&}"), trailing);
   // 折行符 \N 留在词块尾，块内每个词各自带一次入场标签
   const wrapped = applyAssFocus(
     "今天买了\\N苹果",
