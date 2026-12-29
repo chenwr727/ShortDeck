@@ -4,11 +4,13 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import {
+  effectiveShots,
   fitOrientation,
   isVisionUnsupported,
   materialSourcesFor,
   pickForSegment,
   runMaterialStage,
+  shotTargetSeconds,
 } from "./material.js";
 import type { AudioManifest, MaterialInfo, TaskContext, Transcript } from "../types.js";
 
@@ -213,6 +215,43 @@ test("Pexels 没有 hits 时不会被 Pixabay 的命中分挤掉", () => {
 
 test("空候选返回 null，不会因为 Math.max 取到 -Infinity", () => {
   assert.equal(pickForSegment([], 15, new Set()), null);
+});
+
+test("实际镜头数不超过句数，至少 1 个", () => {
+  assert.equal(effectiveShots(2, 5), 2);
+  assert.equal(effectiveShots(3, 2), 2);
+  assert.equal(effectiveShots(3, 1), 1);
+  assert.equal(effectiveShots(1, 5), 1);
+  // 0 / 非法 / 缺句：都按 1 镜处理，不出现 0 镜
+  assert.equal(effectiveShots(0, 5), 1);
+  assert.equal(effectiveShots(2, 0), 1);
+  assert.equal(effectiveShots(Number.NaN, 3), 1);
+});
+
+test("每镜目标时长：多镜头按镜数平分，单镜头等于整段，句子不够时按实际镜数分", () => {
+  // 15s 的段落切 2 镜：每镜 7.5s，而不是整段 15s
+  assert.equal(shotTargetSeconds(15, 2, 4), 7.5);
+  assert.equal(shotTargetSeconds(15, 1, 4), 15);
+  // 只有 1 句却配了 2 镜：合成时切不出第二镜，门槛仍按整段算
+  assert.equal(shotTargetSeconds(15, 2, 1), 15);
+  // 配音时长缺失：0 保住「没有时长信息就不当成够长」
+  assert.equal(shotTargetSeconds(0, 2, 4), 0);
+});
+
+test("多镜头段落按单镜时长挑素材：够一镜即可，不必再按整段找", () => {
+  const short = clip("short", 7, 2);
+  const long = clip("long", 16, 2);
+  // 单镜头：整段 15s，只能选够长的 long
+  assert.equal(pickForSegment([short, long], 15, new Set())?.item.url, "long");
+  // 两镜每镜 7.5s：7s 差一点，仍要 long
+  assert.equal(pickForSegment([short, long], 7.5, new Set())?.item.url, "long");
+
+  // 8s 素材在整段 15s 口径下不够长，按每镜 7.5s 正好够用且最短
+  const mid = clip("mid", 8, 2);
+  assert.equal(pickForSegment([mid, long], 15, new Set())?.item.url, "long");
+  const perShot = pickForSegment([mid, long], 7.5, new Set());
+  assert.equal(perShot?.item.url, "mid");
+  assert.equal(perShot?.loop, false);
 });
 
 test("全 Remotion 模式：跳过素材检索与下载，每段出一个占位项并落盘", async () => {

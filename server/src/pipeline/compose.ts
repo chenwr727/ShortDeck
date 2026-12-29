@@ -106,6 +106,18 @@ const CLIP_SIG_SUFFIX = ".json";
 const MOTION_PAD = 1.15;
 /** 转场强度上限，超出的部分 ffmpeg 会吃穿片段 */
 const MAX_MOTION_LEVEL = 10;
+/** 段内镜头之间叠化的上限（秒）：只做柔化，不能变成拖沓的转场 */
+const SHOT_XFADE_MAX = 0.3;
+/** 短素材循环时接缝叠化的上限（秒） */
+const LOOP_XFADE_MAX = 0.4;
+/** 素材至少这么长才值得做叠化循环，更短的叠完几乎全是过渡 */
+const LOOP_XFADE_MIN_CLIP = 0.8;
+/** 循环叠化最多铺几遍：再短就该换素材，不在滤镜里硬撑 */
+const LOOP_XFADE_MAX_PASSES = 12;
+/** 切出来短于这个时长的镜头不单独成镜（一闪而过） */
+const MIN_SHOT_SEC = 0.4;
+/** 段内切镜与循环叠化的口径版本：规则变了要进片段签名，旧缓存才会重渲 */
+const SHOT_STITCH_RULE = 1;
 /** mixed 模式按顺序轮换，第 1 个转场仍是柔和的淡入淡出 */
 const XFADE_MIXED = [
   "fade",
@@ -420,20 +432,41 @@ export function planParagraphs(transcript: Transcript, audio: AudioManifest, o: 
 }
 
 /**
- * 段内切镜：按句子边界把段落切成 count 段，切点落在句子开头，
+ * 段内切镜：在时间上等分，再把每个目标切点吸附到最近的句首，
  * 换镜头与换话题对齐，总时长保持不变。
+ *
+ * 以前按「句数」等分（第 i 刀落在第 round(i×句数/n) 句），
+ * 句子有长有短时画面会被压到某一句上；按时间等分就不会。
  */
 export function shotDurations(plan: ParagraphPlan, count: number): number[] {
   const n = Math.min(Math.max(1, Math.floor(count)), plan.sentences.length);
   if (n <= 1) return [plan.duration];
 
-  const cuts: number[] = [];
-  for (let i = 1; i < n; i++) {
-    const sentence = plan.sentences[Math.round((i * plan.sentences.length) / n)];
-    const start = sentence?.start;
-    // 切点太靠前会让第一镜一闪而过
-    if (typeof start === "number" && start > 0.4) cuts.push(start);
+  // 切点只能是句首。从最后一个目标往前挑：先占住靠后的目标，
+  // 前面的目标还有机会落在别的句首上；正序挑在短句集中在开头时会提前把切点用掉。
+  const starts = plan.sentences.slice(1).map((sentence) => sentence.start);
+  const picks: (number | undefined)[] = [];
+  let upper = plan.duration - MIN_SHOT_SEC;
+  for (let i = n - 1; i >= 1; i--) {
+    const target = (i * plan.duration) / n;
+    let best: number | null = null;
+    let gap = Infinity;
+    for (const start of starts) {
+      if (typeof start !== "number") continue;
+      // 太靠前的切点会让第一镜一闪而过；靠后的切点不能吃掉后一镜的最短时长
+      if (start <= MIN_SHOT_SEC || start > upper) continue;
+      const distance = Math.abs(start - target);
+      if (distance < gap) {
+        gap = distance;
+        best = start;
+      }
+    }
+    if (best !== null) {
+      picks[i - 1] = best;
+      upper = best - MIN_SHOT_SEC;
+    }
   }
+  const cuts = picks.filter((cut): cut is number => typeof cut === "number");
   if (cuts.length === 0) return [plan.duration];
 
   const durations: number[] = [];
@@ -445,6 +478,145 @@ export function shotDurations(plan: ParagraphPlan, count: number): number[] {
   durations.push(plan.duration - prev);
 
   return durations.filter((duration) => duration > 0.05);
+}
+
+/** 段内镜头之间的叠化时长；有镜头太短就不叠，宁可硬切也不让画面一直在过渡 */
+export function shotFadeFor(durations: number[]): number {
+  if (durations.length <= 1) return 0;
+  const shortest = Math.min(...durations);
+  // 短于 0.6 秒的镜头本身一闪而过，再叠化就只剩模糊
+  if (shortest < 0.6) return 0;
+  return Math.min(SHOT_XFADE_MAX, shortest / 3);
+}
+
+export interface LoopPasses {
+  /** 每一遍取用的时长（整帧对齐） */
+  pass: number;
+  /** 接缝叠化时长 */
+  fade: number;
+  /** 相邻两遍的起点间隔 = pass − fade */
+  period: number;
+  /** 共铺几遍 */
+  passes: number;
+}
+
+/**
+ * 短素材铺满 need 秒时的循环方案。
+ *
+ * 原来靠 `-stream_loop -1` 硬回到第 0 帧，接缝处画面瞬跳（固定机位素材尤其明显）。
+ * 这里把素材取整到帧、多遍铺开，两遍之间用 fade 秒叠化：
+ * 总长 = passes × pass − (passes − 1) × fade，取够 need 再裁齐。
+ * 返回 null 表示不用叠化：素材够长，或者太短 / 要铺太多遍（交给原来的硬循环兜底）。
+ */
+export function loopPasses(clip: number, need: number, fps: number): LoopPasses | null {
+  if (!(clip > 0) || !(need > 0) || !(fps > 0)) return null;
+  // 差不到一帧不算不够长，没必要为它多铺一遍
+  if (need <= clip + 1 / fps) return null;
+  const pass = Math.floor(clip * fps) / fps;
+  if (pass < LOOP_XFADE_MIN_CLIP) return null;
+  const fade = Math.min(LOOP_XFADE_MAX, pass / 3);
+  const period = pass - fade;
+  if (period <= 0.1) return null;
+  const passes = Math.ceil((need - fade) / period);
+  if (passes < 2 || passes > LOOP_XFADE_MAX_PASSES) return null;
+  return { pass, fade, period, passes };
+}
+
+/** 每个镜头需要喂进去的素材长度：叠化会吃掉重叠部分，前 n-1 镜各多留一份 fade 总长才不变 */
+function shotInputDurations(durations: number[], fade: number): number[] {
+  return durations.map((duration, i) => (fade > 0 && i < durations.length - 1 ? duration + fade : duration));
+}
+
+export interface ShotGraphInput {
+  /** 每个镜头在成片里占的时长（秒） */
+  durations: number[];
+  /** 每个镜头素材的实际时长（秒）；0 = 探测失败，按原来的硬循环处理 */
+  clipSeconds: number[];
+  /** 逐镜头的统一预处理：缩放、裁剪、帧率、必要时提亮 */
+  baseChain: string[];
+  fps: number;
+  /** 整段时长，用来把叠化链的尾巴裁齐 */
+  totalDuration: number;
+}
+
+/**
+ * 段内镜头的滤镜图，产出 `[vcat]`：
+ * - 短素材：多遍铺开、接缝叠化，不再硬跳回第 0 帧；
+ * - 多镜头：镜头之间短暂叠化，总时长与原硬切完全一致；
+ * - 太短或要铺太多遍的素材退回原来的硬循环 / 硬切。
+ */
+export function shotGraph(input: ShotGraphInput): string[] {
+  const { durations, clipSeconds, baseChain, fps, totalDuration } = input;
+  const count = durations.length;
+  const filters: string[] = [];
+  if (count === 0) return filters;
+  const fade = shotFadeFor(durations);
+  const needed = shotInputDurations(durations, fade);
+  /** 每个镜头处理完成后可用流的标签 */
+  const labels: string[] = [];
+
+  for (let i = 0; i < count; i++) {
+    const want = needed[i] ?? durations[i] ?? 0;
+    const label = `s${i}`;
+    labels.push(label);
+    const clip = clipSeconds[i] ?? 0;
+    const plan = loopPasses(clip, want, fps);
+    // setpts 归零：后续按 0 起算裁剪，输入带非零起始时间戳也不会裁空
+    const head = `[${i}:v]${[...baseChain, "setpts=PTS-STARTPTS"].join(",")}`;
+    if (plan) {
+      const branches = Array.from({ length: plan.passes }, (_, k) => `[lp${i}_${k}]`);
+      filters.push(`${head},split=${plan.passes}${branches.join("")}`);
+
+      // 每一遍只取素材开头 pass 秒：始终在素材第一遍内，不经过文件循环的接缝
+      for (let k = 0; k < plan.passes; k++) {
+        filters.push(
+          `[lp${i}_${k}]trim=duration=${plan.pass.toFixed(3)},setpts=PTS-STARTPTS,format=yuv420p,settb=AVTB[p${i}_${k}]`,
+        );
+      }
+      let prev = `p${i}_0`;
+      for (let k = 1; k < plan.passes; k++) {
+        const out = `lx${i}_${k}`;
+        const offset = (plan.period * k).toFixed(3);
+        filters.push(
+          `[${prev}][p${i}_${k}]xfade=transition=fade:duration=${plan.fade.toFixed(3)}:offset=${offset}[${out}]`,
+        );
+        prev = out;
+      }
+      // tpad 兜底：探测值和实际帧数难免差一两帧，缺的用末帧补，再裁到该镜头的长度
+      filters.push(
+        `[${prev}]tpad=stop_mode=clone:stop_duration=0.5,trim=duration=${want.toFixed(3)},setpts=PTS-STARTPTS[${label}]`,
+      );
+    } else {
+      // 素材够长或太短不值得叠化：-stream_loop -1 保证不断，裁到该镜头的长度
+      filters.push(`${head},trim=duration=${want.toFixed(3)},setpts=PTS-STARTPTS,format=yuv420p,settb=AVTB[${label}]`);
+    }
+  }
+
+  let prev = labels[0] as string;
+  if (count > 1) {
+    if (fade > 0) {
+      // 叠化从原切点开始、持续 fade 秒；前 n-1 个镜头已各自多留了 fade 秒，总长仍等于原时长
+      let elapsed = needed[0] ?? 0;
+      for (let k = 1; k < count; k++) {
+        const offset = Math.max(0, elapsed - fade);
+        const out = `sx${k}`;
+        filters.push(
+          `[${prev}][${labels[k]}]xfade=transition=fade:duration=${fade.toFixed(3)}:offset=${offset.toFixed(3)}[${out}]`,
+        );
+        prev = out;
+        elapsed = elapsed + (needed[k] ?? 0) - fade;
+      }
+      filters.push(
+        `[${prev}]tpad=stop_mode=clone:stop_duration=0.5,trim=duration=${totalDuration.toFixed(3)},setpts=PTS-STARTPTS[vcat]`,
+      );
+    } else {
+      filters.push(`${labels.map((label) => `[${label}]`).join("")}concat=n=${count}:v=1:a=0[vcat]`);
+    }
+  } else {
+    // 单镜头也统一走 vcat，后面的运镜 / 调色只认这一个入口
+    filters.push(`[${prev}]null[vcat]`);
+  }
+  return filters;
 }
 
 /** 过场卡标题：取本段第一句，截到 14 字 */
@@ -627,6 +799,8 @@ export function clipSignature(
   height: number,
   fps: number,
   look = "",
+  /** 段内拼接规则版本：切镜 / 循环叠化规则变了，旧片段必须重渲 */
+  stitch = SHOT_STITCH_RULE,
 ): string {
   // 单素材时保持与旧签名一致的格式，多镜头按顺序拼接
   const material = (Array.isArray(materialPath) ? materialPath : [materialPath])
@@ -646,6 +820,7 @@ export function clipSignature(
     height,
     fps,
     look,
+    stitch,
     duration: Number(plan.duration.toFixed(3)),
     sentences: plan.sentences.map((s) => [s.file, Number(s.start.toFixed(3))]),
   });
@@ -702,6 +877,17 @@ async function renderParagraph(
   // 段内多镜头：按句子边界切时长，每个素材占一段
   const durations = shotDurations(plan, materialPaths.length);
   const shots = materialPaths.slice(0, durations.length);
+  // 每个镜头的素材实际有多长：短素材铺满时要靠它决定是否做接缝叠化
+  const clipSeconds = isCard
+    ? []
+    : await Promise.all(
+        shots.map((shot) =>
+          probeVideo(shot).then(
+            (probe) => probe.duration,
+            () => 0,
+          ),
+        ),
+      );
 
   const args: string[] = [];
   for (const shot of shots) args.push("-stream_loop", "-1", "-i", shot);
@@ -734,16 +920,21 @@ async function renderParagraph(
   postChain.push(...gradeChain(effective.grade));
 
   const filters: string[] = [];
-  if (shots.length === 1) {
+  // 单镜头且不需要接缝叠化：保持原来的直通链路，画面逐帧与旧版一致
+  const simpleSingle = shots.length === 1 && loopPasses(clipSeconds[0] ?? 0, plan.duration, fps) === null;
+  if (simpleSingle) {
     filters.push(`[0:v]${[...baseChain, ...postChain].join(",")}[v]`);
   } else {
-    for (let i = 0; i < shots.length; i++) {
-      filters.push(
-        `[${i}:v]${baseChain.join(",")},trim=duration=${(durations[i] ?? 0).toFixed(3)},setpts=PTS-STARTPTS[s${i}]`,
-      );
-    }
-    filters.push(`${shots.map((_, i) => `[s${i}]`).join("")}concat=n=${shots.length}:v=1:a=0[vcat]`);
-    filters.push(`[vcat]${postChain.join(",")}[v]`);
+    filters.push(
+      ...shotGraph({
+        durations,
+        clipSeconds,
+        baseChain,
+        fps,
+        totalDuration: plan.duration,
+      }),
+    );
+    filters.push(`[vcat]${postChain.length > 0 ? postChain.join(",") : "null"}[v]`);
   }
 
   /*
@@ -1406,6 +1597,8 @@ export function composeFingerprint(
       infoLayer: 9,
       // 段落分镜渲染规则版本：换场景模板/转场后旧成片必须重合成
       sceneLayer: SCENE_RENDER_VERSION,
+      // 段内拼接规则（叠化切镜、循环接缝叠化）：改了之后旧成片必须重合成
+      stitch: SHOT_STITCH_RULE,
       // 引文类卡主题：深色 / 纸感 / 混排换档后旧成片（兜底观点卡与整段换场）必须重合成
       cardTheme: cardTheme(cfg),
       // 首帧封面规则：有片头时不走 fade-in、片头第 0 帧就带标题

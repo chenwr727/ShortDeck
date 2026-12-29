@@ -299,23 +299,43 @@ function relevantOnly(list: MaterialInfo[]): MaterialInfo[] {
   return kept.length > 0 ? kept : list;
 }
 
+/**
+ * 每段实际能切出几个镜头：镜头数不能超过句数。
+ * 合成阶段按句子边界切镜，句子不够时多下载的素材根本用不上。
+ */
+export function effectiveShots(shots: number, sentenceCount: number): number {
+  return Math.max(1, Math.min(Math.floor(shots) || 1, Math.floor(sentenceCount) || 1));
+}
+
+/**
+ * 单个镜头的目标时长（秒）。
+ *
+ * 多镜头段落里，一条素材只需要铺满自己那一镜，不再要求覆盖整段配音；
+ * 选片门槛、循环判断、给选片模型的目标时长都按它算。
+ * 单镜头时整段就是 1 镜，等价于原来的整段时长。
+ */
+export function shotTargetSeconds(audioLength: number, shots: number, sentenceCount: number): number {
+  if (!(audioLength > 0)) return 0;
+  return audioLength / effectiveShots(shots, sentenceCount);
+}
+
 /** 排给视觉模型的候选顺序：相关性最重，其次画幅、时长、真实拍摄 */
-function visionScore(item: MaterialInfo, targetRatio: number, audioLength: number): number {
+function visionScore(item: MaterialInfo, targetRatio: number, shotSeconds: number): number {
   const ratio = item.height > 0 ? item.width / item.height : 0;
   let score = relevanceOf(item) * 4;
   if (ratio > 0 && Math.abs(ratio - targetRatio) / targetRatio <= 0.2) score += 3;
-  if (item.duration >= audioLength) score += 2;
+  if (item.duration >= shotSeconds) score += 2;
   if (!item.isAiGenerated) score += 1;
   return score;
 }
 
 /** 按模型给的顺序取第一个时长够的，否则退而取第一个可用画面 */
-function takeFromOrdered(ordered: MaterialInfo[], ids: unknown[], audioLength: number): MaterialInfo | null {
+function takeFromOrdered(ordered: MaterialInfo[], ids: unknown[], shotSeconds: number): MaterialInfo | null {
   let fallback: MaterialInfo | null = null;
   for (const raw of ids) {
     const item = ordered[Number(raw) - 1];
     if (!item) continue;
-    if (item.duration >= audioLength) return item;
+    if (item.duration >= shotSeconds) return item;
     fallback ??= item;
   }
   return fallback;
@@ -326,7 +346,7 @@ async function visionSelect(
   ctx: TaskContext,
   content: string,
   candidates: MaterialInfo[],
-  audioLength: number,
+  shotSeconds: number,
 ): Promise<MaterialInfo | null> {
   const usable = candidates.filter((c) => Boolean(c.imageUrl));
   if (usable.length < 3) return null;
@@ -336,12 +356,13 @@ async function visionSelect(
   const exact = tierOf(usable, 2);
   const pool = exact.length >= 3 ? exact : relevantOnly(usable);
   const ordered = [...pool]
-    .sort((a, b) => visionScore(b, targetRatio, audioLength) - visionScore(a, targetRatio, audioLength))
+    .sort((a, b) => visionScore(b, targetRatio, shotSeconds) - visionScore(a, targetRatio, shotSeconds))
     .slice(0, VISION_MAX_IMAGES);
 
   const payload = {
     content,
-    target_duration: Number(audioLength.toFixed(1)),
+    // 每镜需要铺满的秒数：整段会切成多个镜头，每个镜头单独选素材
+    target_duration: Number(shotSeconds.toFixed(1)),
     candidates: ordered.map((item, index) => ({
       id: index + 1,
       orientation: item.width >= item.height ? "横屏" : "竖屏",
@@ -365,7 +386,7 @@ async function visionSelect(
 
   const data = JSON.parse(json) as { selected_ids?: unknown };
   const ids = Array.isArray(data.selected_ids) ? data.selected_ids : [];
-  const picked = takeFromOrdered(ordered, ids, audioLength);
+  const picked = takeFromOrdered(ordered, ids, shotSeconds);
   if (!picked) return null;
 
   ctx.log(
@@ -385,14 +406,14 @@ async function aiSelect(
   ctx: TaskContext,
   content: string,
   candidates: MaterialInfo[],
-  audioLength: number,
+  shotSeconds: number,
   allowVision: boolean,
 ): Promise<SelectOutcome> {
   if (candidates.length === 0) return { item: null, visionUnsupported: false };
 
   if (allowVision) {
     try {
-      const picked = await visionSelect(ctx, content, candidates, audioLength);
+      const picked = await visionSelect(ctx, content, candidates, shotSeconds);
       if (picked) return { item: picked, visionUnsupported: false };
       ctx.log(logText("visionNoPick"), "warn");
     } catch (error) {
@@ -409,6 +430,8 @@ async function aiSelect(
     const targetRatio = ctx.options.width / ctx.options.height;
     const payload = {
       content,
+      // 每镜需要铺满的秒数，口径与视觉选片一致
+      target_duration: Number(shotSeconds.toFixed(1)),
       candidates: candidates.map((c, index) => ({
         id: index + 1,
         tags: c.tags.slice(0, 120),
@@ -426,7 +449,7 @@ async function aiSelect(
 
     const data = JSON.parse(json) as { selected_ids?: unknown };
     const ids = Array.isArray(data.selected_ids) ? data.selected_ids : [];
-    const picked = takeFromOrdered(candidates, ids, audioLength);
+    const picked = takeFromOrdered(candidates, ids, shotSeconds);
     if (picked) return { item: picked, visionUnsupported: false };
   } catch (error) {
     if (ctx.signal.aborted) throw error;
@@ -448,7 +471,7 @@ interface TieredPick {
   floor: number;
 }
 
-/** 优先够长且最短的，否则取最长的 */
+/** 优先够长且最短的，否则取最长的。`audioLength` 是要铺满的秒数：多镜头时传单镜头的目标时长 */
 export function pickForSegment(
   candidates: MaterialInfo[],
   audioLength: number,
@@ -524,6 +547,12 @@ function termsPromptStamp(): string {
  */
 const RELEVANCE_RULE_VERSION = 9;
 
+/**
+ * 选片时长口径的版本号：从「整段配音」改成「单个镜头」后，
+ * 旧清单里按整段挑出来的素材不一定适配切镜后的每镜时长，必须重新匹配。
+ */
+const SHOT_PICK_RULE_VERSION = 1;
+
 /** 来源、画幅、时长门槛、选片方式、镜头数、检索词与相关性规则任一变化都要重新匹配 */
 function materialSignature(
   options: GenerateOptions,
@@ -540,6 +569,7 @@ function materialSignature(
     minDuration,
     vision,
     RELEVANCE_RULE_VERSION,
+    SHOT_PICK_RULE_VERSION,
     shots,
     termsStamp,
     visual,
@@ -804,7 +834,16 @@ export async function runMaterialStage(
     if (!paragraph) continue;
 
     const paragraphTerms = terms[pi] ?? [];
-    const audioLength = audio.paragraphs[pi]?.duration ?? 0;
+    const audioParagraph = audio.paragraphs[pi];
+    const audioLength = audioParagraph?.duration ?? 0;
+    // 合成阶段按句子边界切镜，一句都没剩就切不出多镜头
+    const sentenceCount =
+      audioParagraph?.dialogues.reduce((n, dialogue) => n + dialogue.files.length, 0) ||
+      paragraph.dialogues.reduce((n, dialogue) => n + dialogue.contents.length, 0);
+    /** 单镜头需要铺满的时长：选片门槛、循环判断与模型提示都按它，不再按整段配音 */
+    const shotSeconds = shotTargetSeconds(audioLength, shotsPerParagraph, sentenceCount);
+    /** 实际能切出的镜头数：多下载的素材合成阶段用不上 */
+    const shotsWanted = effectiveShots(shotsPerParagraph, sentenceCount);
     ctx.markStage("material", "running", stageText("progress", { i: pi + 1, total: transcript.paragraphs.length }));
     ctx.log(logText("matchStart", { n: pi + 1, sec: audioLength.toFixed(1), terms: paragraphTerms.join(" / ") }));
 
@@ -848,22 +887,22 @@ export async function runMaterialStage(
     }
 
     // 视觉选片优先；只有「模型不支持图片」才把后续段落的看图关掉
-    const selection = await aiSelect(ctx, content, pool, audioLength, allowVision);
+    const selection = await aiSelect(ctx, content, pool, shotSeconds, allowVision);
     if (selection.visionUnsupported) allowVision = false;
-    let picked: PickedMaterial | null = selection.item ? fromAiPick(selection.item, audioLength, used) : null;
+    let picked: PickedMaterial | null = selection.item ? fromAiPick(selection.item, shotSeconds, used) : null;
     // 选片模型可能挑中跑题画面：只有 1 分时先用规则档位找贴切的，实在没有才认它的选择
     if (picked && relevanceOf(picked.item) < 2) {
-      const better = chooseMaterial(preferred, pool, audioLength, used);
+      const better = chooseMaterial(preferred, pool, shotSeconds, used);
       // 规则档位现在可能是 1 分：只要比 AI 选的更贴切就顶替，别让 0 分片段混过去
       if (better && better.floor > relevanceOf(picked.item)) picked = better.picked;
       else if (better) warnLoose(pi + 1, pool);
     } else if (!picked) {
-      const first = chooseMaterial(preferred, pool, audioLength, used);
+      const first = chooseMaterial(preferred, pool, shotSeconds, used);
       picked = first?.picked ?? null;
       if (first && first.floor < 2) warnLoose(pi + 1, pool);
     }
     // 全都用过时允许复用，画面重复好过中断流程
-    picked ??= chooseMaterial(preferred, pool, audioLength, new Set())?.picked ?? null;
+    picked ??= chooseMaterial(preferred, pool, shotSeconds, new Set())?.picked ?? null;
     if (!picked) {
       if (quoteFallback) {
         ctx.log(logText("noPickForSection", { n: pi + 1 }), "warn");
@@ -888,7 +927,7 @@ export async function runMaterialStage(
         ctx.log(
           logText("loopFill", {
             n: pi + 1,
-            need: audioLength.toFixed(1),
+            need: shotSeconds.toFixed(1),
             have: picked.item.duration,
           }),
           "warn",
@@ -909,7 +948,7 @@ export async function runMaterialStage(
           "warn",
         );
         // 只从没试过的候选里再挑；全试完就退设计卡，避免在失败候选之间打转
-        picked = chooseMaterial(preferred, pool, audioLength, attempted)?.picked ?? null;
+        picked = chooseMaterial(preferred, pool, shotSeconds, attempted)?.picked ?? null;
       }
     }
 
@@ -938,7 +977,7 @@ export async function runMaterialStage(
 
     // 段内补充镜头只认贴切档（2 分），宁可不补也不要跑题画面
     const shots: MaterialInfo[] = [];
-    for (let k = 1; k < shotsPerParagraph; k++) {
+    for (let k = 1; k < shotsWanted; k++) {
       const excluded = new Set([item.url, ...shots.map((s) => s.url)]);
       const extra = chooseMaterial(
         tierOf(
@@ -949,7 +988,7 @@ export async function runMaterialStage(
           pool.filter((c) => !excluded.has(c.url)),
           2,
         ),
-        Math.max(1, audioLength / shotsPerParagraph),
+        Math.max(1, shotSeconds),
         used,
       )?.picked;
       if (!extra) break;
