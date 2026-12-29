@@ -260,6 +260,13 @@ interface MaterialTileProps {
   onPick: (item: MaterialItem, entry: MaterialInfo) => Promise<void>;
 }
 
+/** 素材自身来源的展示名；旧素材没有 source 时由调用方回退到清单来源 */
+const PROVIDER_LABELS: Record<string, string> = { pixabay: "Pixabay", pexels: "Pexels", nasa: "NASA" };
+
+function providerLabel(source: string): string {
+  return PROVIDER_LABELS[source] ?? source;
+}
+
 /**
  * 段落素材格：实拍 + 叠在它上面的信息卡。
  *
@@ -271,6 +278,7 @@ function MaterialTile(props: MaterialTileProps) {
   const { item, candidate, manifest, editable, locked, searching, replacing, cardBusy, panel } = props;
   const preview = candidate ? candidate.url : materialPreviewUrl(item.paragraph, item.url);
   const info = candidate ?? item;
+  const clipSource = info.source ?? manifest.source;
   const infoCards = item.infoCards ?? [];
   const hasCards = infoCards.length > 0;
   // 底部「加信息卡 / 再加一张」只在没有针对单张卡的操作时显示进度
@@ -299,8 +307,25 @@ function MaterialTile(props: MaterialTileProps) {
           </div>
           <div className="material-tags">{info.tags || `#${info.id}`}</div>
           <div className="material-meta">
-            {info.duration}s · {info.width}×{info.height} · {manifest.source}
+            {info.duration}s · {info.width}×{info.height} · {providerLabel(clipSource)}
           </div>
+          {(info.license || info.sourceUrl) && (
+            <div className="material-meta">
+              {info.sourceUrl ? (
+                <a
+                  className="material-source-link"
+                  href={info.sourceUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  title={t("material.openSource")}
+                >
+                  {info.license ?? providerLabel(clipSource)}
+                </a>
+              ) : (
+                info.license
+              )}
+            </div>
+          )}
           {/* 换的是底下的实拍，有信息卡时同样需要，所以不看 infoCards */}
           {editable && (
             <div className="material-actions">
@@ -359,7 +384,7 @@ function MaterialTile(props: MaterialTileProps) {
                   <span className="candidate-empty" />
                 )}
                 <span className="candidate-meta">
-                  {entry.duration}s · {entry.width}×{entry.height}
+                  {entry.duration}s · {entry.width}×{entry.height} · {providerLabel(entry.source ?? manifest.source)}
                 </span>
               </button>
             ))}

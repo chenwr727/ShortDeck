@@ -2,7 +2,10 @@ import type { Bilingual } from "./i18n.js";
 
 export type PromptSource = "podcast" | "crosstalk" | "talkshow";
 export type TtsEngine = "cosyvoice" | "edge" | "seedtts";
-export type MaterialSource = "pixabay" | "pexels" | "both";
+/** 能真正检索到素材的单个来源 */
+export type MaterialProvider = "pixabay" | "pexels" | "nasa";
+/** 任务可选的素材来源：单个来源，或合并多源的组合 */
+export type MaterialSource = MaterialProvider | "both" | "all";
 
 export interface GenerateOptions {
   promptSource: PromptSource;
@@ -166,6 +169,12 @@ export interface MaterialInfo {
   imageUrl: string;
   /** 本地缓存路径 */
   videoPath: string;
+  /** 实际来自哪个来源；旧清单没有这个字段，界面回退显示 manifest.source */
+  source?: MaterialProvider;
+  /** 来源站的许可名称，例如 NASA Media Usage Guidelines */
+  license?: string;
+  /** 原片页面，方便核对出处与许可 */
+  sourceUrl?: string;
   /**
    * 标签与检索词的贴合度：0 跑题，1 只命中通用词，2 命中实义词。
    * 旧版 _videos.json 没有这个字段，读取时按 2 处理。

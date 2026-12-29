@@ -2402,6 +2402,12 @@ body.electron.mac .tb-inner {
   color: var(--aisv-label-tertiary);
 }
 
+.material-source-link {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .material-actions {
   display: flex;
   gap: 8px;

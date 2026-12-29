@@ -44,6 +44,7 @@ export const material = {
   noChapter: "无章节卡",
   noNewClip: "第 {n} 段没有检索到新的候选素材。",
   notMatched: "素材还没匹配出来。",
+  openSource: "打开原片页面，查看出处与许可",
   onlyReal: "只出实拍",
   orderHint: "依次为片头 / 章节 / 片尾",
   outro: "片尾",

@@ -14,7 +14,7 @@ English | [简体中文](README.md)
   <a href="#sample-showcase"><img alt="Watch 3 samples" src="https://img.shields.io/badge/Watch-3%20samples-111?style=for-the-badge"></a>
 </p>
 
-<p align="center"><sub>Requires: an OpenAI-compatible LLM key + one stock-site key (Pixabay or Pexels). Edge TTS needs no key. For the card styles shown in the samples, download the slim package.</sub></p>
+<p align="center"><sub>Requires: an OpenAI-compatible LLM key + one stock-site key (Pixabay or Pexels), or switch to the key-free NASA footage source. Edge TTS needs no key. For the card styles shown in the samples, download the slim package.</sub></p>
 
 <p align="center">Windows 10/11 portable · ffmpeg bundled · no GPU required · macOS / Linux run from source</p>
 
@@ -67,7 +67,7 @@ The settings dialog opens on first launch; afterwards use `Ctrl+,`. Only two thi
 | Need | Required | Notes |
 | --- | --- | --- |
 | LLM | **Yes** | Any OpenAI-compatible endpoint: key + base URL + model name |
-| Footage | **At least one** | Pixabay or Pexels; free keys on signup |
+| Footage | **At least one** of Pixabay / Pexels, or use NASA | Pixabay / Pexels give free keys on signup; you can also pick the key-free NASA source on the Footage step (public-domain clips, mostly space / Earth / science) |
 | TTS | Not needed | Edge online voices are free by default; add CosyVoice / Doubao for more voices |
 
 Saved changes take effect immediately — no need to relaunch the app.
@@ -89,7 +89,7 @@ Desktop: **Show in folder** opens the MP4; in the browser it downloads.
 | Vertical output | 1080×1920 default, 720×1280 optional, 24fps MP4 |
 | Script styles | Podcast / Crosstalk / Stand-up; role names, voices and prompts editable |
 | Voice | Free Edge TTS; CosyVoice / Doubao optional |
-| Footage | Pixabay / Pexels; per-paragraph matching and clip replacement |
+| Footage | Pixabay / Pexels / NASA (no key); per-paragraph matching and clip replacement, with source and license shown |
 | Cards | Intro / chapter / info / outro; runtime included in the slim package |
 | Subtitles and sound | Burned-in subtitles, BGM, SFX; size and volume adjustable |
 | Re-runs | Resume from saved stages; subtitle / BGM / volume changes only recompose |
@@ -164,6 +164,6 @@ Source builds need Node.js 20+ and pnpm. See [Run from Source](docs/development_
 
 ## Credits and License
 
-`msedge-tts` (online voices), `ffmpeg-static` / `ffprobe-static`, and the free Pixabay and Pexels stock APIs.
+`msedge-tts` (online voices), `ffmpeg-static` / `ffprobe-static`, the free Pixabay and Pexels stock APIs, and NASA Image and Video Library.
 
-Released under the [MIT License](LICENSE). Bundled ffmpeg, Edge TTS and Pixabay / Pexels assets follow their own licenses.
+Released under the [MIT License](LICENSE). Bundled ffmpeg, Edge TTS and Pixabay / Pexels / NASA assets follow their own licenses (NASA footage is generally public domain; check each clip's page).

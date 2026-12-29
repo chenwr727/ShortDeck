@@ -14,7 +14,7 @@
   <a href="#效果示例"><img alt="Watch 3 samples" src="https://img.shields.io/badge/Watch-3%20samples-111?style=for-the-badge"></a>
 </p>
 
-<p align="center"><sub>需要：一个 OpenAI 兼容大模型 Key + 一个素材站 Key（Pixabay 或 Pexels）；配音默认 Edge，不用 Key。想要样片里的卡片，下载 slim 包。</sub></p>
+<p align="center"><sub>需要：一个 OpenAI 兼容大模型 Key + 一个素材站 Key（Pixabay 或 Pexels），或改用免密钥的 NASA 素材源；配音默认 Edge，不用 Key。想要样片里的卡片，下载 slim 包。</sub></p>
 
 <p align="center">Windows 10/11 免安装 · 自带 ffmpeg · 无需独显 · macOS / Linux 从源码运行</p>
 
@@ -67,7 +67,7 @@
 | 需要 | 是否必填 | 说明 |
 | --- | --- | --- |
 | 大模型 | **必填** | 任何 OpenAI 兼容接口：Key + 域名 + 模型名 |
-| 素材站 | **至少一个** | Pixabay 或 Pexels，注册即得免费 Key |
+| 素材站 | Pixabay / Pexels **至少一个**，或改用 NASA | Pixabay、Pexels 注册即得免费 Key；也可在素材页选免密钥的 NASA（公共领域影像，航天 / 地球 / 科学类为主） |
 | 配音 | 不用填 | 默认 Edge 在线语音，免费；想换音色再填 CosyVoice / 豆包 |
 
 保存后立即生效，不必重开应用。
@@ -89,7 +89,7 @@
 | 竖屏成片 | 1080×1920 默认，720×1280 可选，24fps MP4 |
 | 脚本风格 | 播客 / 相声 / 脱口秀；角色名、音色、提示词可改 |
 | 配音 | Edge 免费；CosyVoice / 豆包可选 |
-| 素材 | Pixabay / Pexels；逐段匹配、换素材 |
+| 素材 | Pixabay / Pexels / NASA（免密钥）；逐段匹配、换素材，标出来源与许可 |
 | 卡片 | 片头 / 章节 / 信息卡 / 片尾；slim 包内置运行时 |
 | 字幕与声音 | 烧录字幕、BGM、音效；字号与音量可调 |
 | 返工 | 断点续跑；改字幕 / BGM / 音量只重跑合成 |
@@ -166,6 +166,6 @@ flowchart LR
 
 ## 致谢与许可
 
-`msedge-tts`（在线语音）、`ffmpeg-static` / `ffprobe-static`、Pixabay 与 Pexels 的免费素材 API。
+`msedge-tts`（在线语音）、`ffmpeg-static` / `ffprobe-static`、Pixabay 与 Pexels 的免费素材 API，以及 NASA Image and Video Library。
 
-本项目采用 [MIT 协议](LICENSE)，可商用与二次分发。内置的 ffmpeg、Edge TTS 及 Pixabay / Pexels 素材等第三方组件按其各自协议执行。
+本项目采用 [MIT 协议](LICENSE)，可商用与二次分发。内置的 ffmpeg、Edge TTS 及 Pixabay / Pexels / NASA 素材等第三方组件按其各自协议执行（NASA 素材一般属公共领域，仍以单条素材页面说明为准）。

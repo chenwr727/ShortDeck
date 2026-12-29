@@ -87,7 +87,7 @@ export interface Health {
     llm: { baseUrl: string; model: string; configured: boolean };
     dashscope: { configured: boolean };
     tts: { edge: boolean; dashscope: boolean; seed: boolean };
-    material: { pixabay: boolean; pexels: boolean };
+    material: { pixabay: boolean; pexels: boolean; nasa: boolean };
   };
   deps: { ffmpeg: string | null; ffprobe: string | null };
 }
@@ -137,6 +137,12 @@ export interface MaterialInfo {
   isAiGenerated: boolean;
   imageUrl: string;
   videoPath: string;
+  /** 实际来源（pixabay / pexels / nasa）；旧素材没有这个字段 */
+  source?: string;
+  /** 来源站许可名称 */
+  license?: string;
+  /** 原片页面 */
+  sourceUrl?: string;
   /** 旧版 _videos.json 没有这个字段 */
   relevance?: Relevance;
   /** 命中的内容词数，同一档位内用它排序 */

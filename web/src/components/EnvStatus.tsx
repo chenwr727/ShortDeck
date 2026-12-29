@@ -21,9 +21,11 @@ function envItems(health: Health, t: ReturnType<typeof useT>): EnvItem[] {
     config.tts.dashscope && "CosyVoice",
     config.tts.seed && t("tts.engineDoubao"),
   ].filter((name): name is string => Boolean(name));
-  const sources = [config.material.pixabay && "Pixabay", config.material.pexels && "Pexels"].filter(
-    (name): name is string => Boolean(name),
-  );
+  const sources = [
+    config.material.pixabay && "Pixabay",
+    config.material.pexels && "Pexels",
+    config.material.nasa && "NASA",
+  ].filter((name): name is string => Boolean(name));
 
   return [
     {

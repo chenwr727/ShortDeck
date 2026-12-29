@@ -48,6 +48,7 @@ export const material = {
   noChapter: "No chapter cards",
   noNewClip: "No new candidate clips found for section {n}.",
   notMatched: "Footage hasn't been matched yet.",
+  openSource: "Open the source page for credits and license",
   onlyReal: "Live footage only",
   orderHint: "In order: intro / chapters / outro",
   outro: "Outro",

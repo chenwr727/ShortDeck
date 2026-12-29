@@ -1924,6 +1924,9 @@ class TaskManager {
         videoPath,
         paragraph,
         searchTerms: current.searchTerms,
+        source: candidate.source ?? current.source,
+        license: candidate.license ?? current.license,
+        sourceUrl: candidate.sourceUrl ?? current.sourceUrl,
       };
       byParagraph.set(paragraph, updated);
       changed.push(paragraph);

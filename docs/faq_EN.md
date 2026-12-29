@@ -17,7 +17,7 @@ It means no LLM API key has been set yet. Fill it in, save, and it will not appe
 The standard `ShortDeck-x.y.z-win-portable.zip` does not bundle the Remotion runtime, so cards are off by default. Download `ShortDeck-x.y.z-win-portable-slim.zip` (~206 MB; renders cards with system Edge / Chrome) for the card styles shown in the samples. Running from source needs `cd remotion && npm install`.
 
 **Generation fails / footage never matches**
-Check that `PIXABAY_API_KEY` or `PEXELS_API_KEY` is valid and that the footage sites are reachable. LLM timeouts can also fail the drafting stage.
+Check that `PIXABAY_API_KEY` or `PEXELS_API_KEY` is valid and that the footage sites are reachable. You can also switch the footage source to NASA (no key needed, but it still needs internet access to NASA's API). LLM timeouts can also fail the drafting stage.
 
 **Port 4000 is taken**
 Electron reuses an already running backend; when running `pnpm dev:server` alone, use `PORT=4001` to change the port.
@@ -43,7 +43,7 @@ Saved edits apply to the next task; already-generated tasks are untouched. If yo
 ## Known Limitations
 
 - One task at a time: tasks are serial, so new ones must wait for the previous task to finish
-- Footage depends on third-party sites (Pixabay / Pexels): an internet connection and a valid key are required
+- Footage depends on third-party sites: Pixabay / Pexels need a valid key, while NASA is key-free but mostly covers space / Earth / science topics; every source needs an internet connection
 - Subtitles are rendered with system fonts: Microsoft YaHei on Windows, libass fallback on macOS / Linux, so glyphs may differ
 - CosyVoice and Doubao need keys from their respective platforms; the engines are hidden in the UI until configured
 - Login walls and aggressive anti-bot pages are not scraped; the app asks you to paste the article body instead

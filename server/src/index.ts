@@ -44,6 +44,8 @@ export function healthPayload() {
       material: {
         pixabay: Boolean(cfg.PIXABAY_API_KEY),
         pexels: Boolean(cfg.PEXELS_API_KEY),
+        // NASA 的公开接口免密钥，始终可用
+        nasa: true,
       },
     },
     deps: probeDeps(),

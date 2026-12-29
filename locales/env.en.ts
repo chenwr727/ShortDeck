@@ -7,7 +7,7 @@ export const env = {
   missing: "{n} not configured",
   missingOne: "{label} not configured",
   needLlm: "No API key — cannot generate scripts",
-  needMaterial: "Configure at least one of Pixabay / Pexels keys, or footage matching fails",
+  needMaterial: "No usable footage source; set a Pixabay / Pexels key, or pick NASA (no key needed)",
   needTts: "Configure at least one of Edge voices / CosyVoice / Doubao Seed-TTS",
   title: "Environment",
   voiceEngine: "Voice engine",

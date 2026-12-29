@@ -4,6 +4,7 @@ import path from "node:path";
 import { bool, loadConfig, num, numberOrZero, visualMode } from "../config.js";
 import { chat, extractJsonArray, extractJsonObject } from "../services/llm.js";
 import {
+  MATERIAL_PROVIDERS,
   contentWordsOf,
   downloadMaterial,
   isUnusableBackdrop,
@@ -17,6 +18,7 @@ import type {
   MaterialInfo,
   MaterialItem,
   MaterialManifest,
+  MaterialProvider,
   MaterialSource,
   TaskContext,
   Transcript,
@@ -48,16 +50,27 @@ const MAX_DOWNLOAD_ATTEMPTS = 8;
 /** 一个检索词至少带来这么多新候选才算有收获 */
 const MIN_GAIN_PER_TERM = 3;
 
-type SingleSource = Exclude<MaterialSource, "both">;
-const SINGLE_SOURCES: SingleSource[] = ["pixabay", "pexels"];
+const SINGLE_SOURCES: MaterialProvider[] = MATERIAL_PROVIDERS.map((provider) => provider.id);
 
-/** 选中的来源里真正有密钥的那些；both 就是两个图库合并 */
-export function materialSourcesFor(source: MaterialSource, hasKey: (source: SingleSource) => boolean): SingleSource[] {
-  return SINGLE_SOURCES.filter((candidate) => (source === "both" || source === candidate) && hasKey(candidate));
+/** `both` 是两个图库合并，`all` 是全部可用来源；单个来源只返回它自己（前提是它可用） */
+const SOURCE_GROUPS: Partial<Record<MaterialSource, MaterialProvider[]>> = {
+  both: ["pixabay", "pexels"],
+  all: SINGLE_SOURCES,
+};
+
+/** 选中的来源里真正可用的那些：有密钥，或本身免密钥（NASA） */
+export function materialSourcesFor(
+  source: MaterialSource,
+  hasKey: (source: MaterialProvider) => boolean,
+): MaterialProvider[] {
+  const group = SOURCE_GROUPS[source] ?? [source as MaterialProvider];
+  return SINGLE_SOURCES.filter((candidate) => group.includes(candidate) && hasKey(candidate));
 }
 
-function sourceLabel(source: SingleSource): string {
-  return source === "pexels" ? "Pexels" : "Pixabay";
+function sourceLabel(source: MaterialProvider): string {
+  if (source === "pexels") return "Pexels";
+  if (source === "nasa") return "NASA";
+  return "Pixabay";
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -564,20 +577,24 @@ export async function searchCandidates(
   used: Set<string> = new Set(),
 ): Promise<MaterialInfo[]> {
   const cfg = loadConfig();
-  const keyOf = (source: SingleSource) => (source === "pexels" ? cfg.PEXELS_API_KEY : cfg.PIXABAY_API_KEY);
-  const sources = materialSourcesFor(ctx.options.materialSource, (source) => Boolean(keyOf(source)));
+  const requiresKey = (source: MaterialProvider) =>
+    MATERIAL_PROVIDERS.find((provider) => provider.id === source)?.requiresKey ?? true;
+  const keyOf = (source: MaterialProvider) =>
+    source === "pexels" ? cfg.PEXELS_API_KEY : source === "pixabay" ? cfg.PIXABAY_API_KEY : "";
+  const hasKey = (source: MaterialProvider) => !requiresKey(source) || Boolean(keyOf(source));
+  const sources = materialSourcesFor(ctx.options.materialSource, hasKey);
   if (sources.length === 0) {
-    const key =
-      ctx.options.materialSource === "both"
-        ? "PIXABAY_API_KEY / PEXELS_API_KEY"
-        : ctx.options.materialSource === "pexels"
-          ? "PEXELS_API_KEY"
-          : "PIXABAY_API_KEY";
+    const selected = SOURCE_GROUPS[ctx.options.materialSource] ?? [ctx.options.materialSource as MaterialProvider];
+    const missing = SINGLE_SOURCES.filter((source) => selected.includes(source) && requiresKey(source));
+    const key = missing.map((source) => (source === "pexels" ? "PEXELS_API_KEY" : "PIXABAY_API_KEY")).join(" / ");
     throw userError("noStockKey", 500, { key });
   }
-  if (ctx.options.materialSource === "both" && sources.length < SINGLE_SOURCES.length) {
-    const missing = SINGLE_SOURCES.find((source) => !sources.includes(source));
-    if (missing) ctx.log(logText("sourceSkipped", { source: sourceLabel(missing) }), "warn");
+  // 多源组合里没配密钥的图库只提示一句，其余来源照常检索
+  const selectedGroup = SOURCE_GROUPS[ctx.options.materialSource];
+  if (selectedGroup) {
+    for (const missing of selectedGroup.filter((source) => !sources.includes(source))) {
+      ctx.log(logText("sourceSkipped", { source: sourceLabel(missing) }), "warn");
+    }
   }
 
   const candidates: MaterialInfo[] = [];
@@ -587,7 +604,7 @@ export async function searchCandidates(
   let blocked = 0;
 
   /** 返回本次真正新增的候选数，用来判断这次检索有没有收获 */
-  const fetchPage = async (term: string, page: number, only?: SingleSource): Promise<number> => {
+  const fetchPage = async (term: string, page: number, only?: MaterialProvider): Promise<number> => {
     const querySources = only ? [only] : sources;
     // 补源时只查新源，别把已经查过的 Pixabay 再打一遍
     const key = `${querySources.join(",")}#${term}#${page}`;
@@ -677,9 +694,14 @@ export async function searchCandidates(
     await sleep(REQUEST_INTERVAL, ctx.signal);
   }
 
-  // 单源候选不足时补另一个源：43 秒段落只有 3 个候选时，模型没得选
-  if (ctx.options.materialSource !== "both" && candidates.length < MIN_CANDIDATES) {
-    const other = SINGLE_SOURCES.find((source) => !sources.includes(source) && Boolean(keyOf(source)));
+  // 单源候选不足时补另一个图库：43 秒段落只有 3 个候选时，模型没得选。
+  // 只补需要密钥的图库，且显式选了 NASA 时不自动混入其它来源 —— 用户选它是为了公共领域素材。
+  if (
+    !SOURCE_GROUPS[ctx.options.materialSource] &&
+    ctx.options.materialSource !== "nasa" &&
+    candidates.length < MIN_CANDIDATES
+  ) {
+    const other = SINGLE_SOURCES.find((source) => source !== "nasa" && !sources.includes(source) && hasKey(source));
     if (other) {
       sources.push(other);
       ctx.log(logText("sourceSupplement", { n: candidates.length, source: sourceLabel(other) }), "info");

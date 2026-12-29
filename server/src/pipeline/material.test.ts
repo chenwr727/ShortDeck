@@ -41,6 +41,43 @@ test("both 合并两个图库；没密钥的源跳过", () => {
   );
 });
 
+test("both 不包含免密钥的 NASA：它只代表两个图库合并", () => {
+  assert.deepEqual(
+    materialSourcesFor("both", (source) => source === "nasa" || source === "pexels"),
+    ["pexels"],
+  );
+});
+
+test("NASA 免密钥：只看 hasKey，不看其它源", () => {
+  assert.deepEqual(
+    materialSourcesFor("nasa", (source) => source === "nasa"),
+    ["nasa"],
+  );
+  assert.deepEqual(
+    materialSourcesFor("nasa", () => true),
+    ["nasa"],
+  );
+  assert.deepEqual(
+    materialSourcesFor("nasa", () => false),
+    [],
+  );
+});
+
+test("all 合并全部可用来源，没密钥的图库跳过，NASA 始终在列", () => {
+  assert.deepEqual(
+    materialSourcesFor("all", () => true),
+    ["pixabay", "pexels", "nasa"],
+  );
+  assert.deepEqual(
+    materialSourcesFor("all", (source) => source === "pixabay" || source === "nasa"),
+    ["pixabay", "nasa"],
+  );
+  assert.deepEqual(
+    materialSourcesFor("all", (source) => source === "nasa"),
+    ["nasa"],
+  );
+});
+
 test("竖屏：缺 vertical 时补上", () => {
   assert.deepEqual(fitOrientation(["stock chart"], true), ["vertical stock chart"]);
 });

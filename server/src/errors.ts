@@ -150,8 +150,8 @@ export const ERRORS = {
     en: "The task isn't editable right now",
   },
   noStockKey: {
-    zh: "未配置 {key}，无法检索素材。请编辑 config.json 后重启应用",
-    en: "{key} isn't set, so footage search is unavailable. Edit config.json and restart the app.",
+    zh: "未配置 {key}，无法检索素材。请编辑 config.json 后重启应用，或把素材来源改为免密钥的 NASA",
+    en: "{key} isn't set, so footage search is unavailable. Edit config.json and restart the app, or switch the footage source to NASA (no key required).",
   },
   stockApiFailed: {
     zh: "素材接口失败（HTTP {status}）：{url}",

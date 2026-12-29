@@ -69,6 +69,14 @@ export const MATERIAL_SOURCES: TextOption[] = [
     },
   },
   {
+    id: "all",
+    label: { zh: "全部来源（含 NASA）", en: "All sources (incl. NASA)" },
+    description: {
+      zh: "Pixabay、Pexels 与 NASA 一起检索；没配密钥的图库自动跳过，NASA 免密钥始终可用",
+      en: "Search Pixabay, Pexels and NASA together; libraries without a key are skipped, NASA needs no key",
+    },
+  },
+  {
     id: "pixabay",
     label: { zh: "Pixabay", en: "Pixabay" },
     description: { zh: "横竖版素材多，免费额度宽", en: "Plenty of clips, generous free tier" },
@@ -77,6 +85,14 @@ export const MATERIAL_SOURCES: TextOption[] = [
     id: "pexels",
     label: { zh: "Pexels", en: "Pexels" },
     description: { zh: "画质高，中文检索体验好", en: "High quality, good search" },
+  },
+  {
+    id: "nasa",
+    label: { zh: "NASA（免密钥）", en: "NASA (no key)" },
+    description: {
+      zh: "NASA 官方影像库，免密钥；航天、地球、科学类画面为主，公共领域素材",
+      en: "NASA's official library, no key needed; mostly space, Earth and science clips in the public domain",
+    },
   },
 ];
 

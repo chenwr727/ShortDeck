@@ -17,7 +17,7 @@ Field reference (environment variables take precedence over the file, which is h
 | TTS (default) | — | Edge online voices are free, need no key, and work out of the box |
 | TTS (DashScope) | `DASHSCOPE_API_KEY` / `DASHSCOPE_BASE_URL` / `DASHSCOPE_WS_URL` / `TTS_COSYVOICE_MODEL` | CosyVoice appears once a key is set; leave the WebSocket URL empty to derive it automatically. Synthesis enables character-level timestamps (`word_timestamp_enabled`) automatically; if the voice does not support them the parameter is dropped on retry, so only word timings are missing and audio still works |
 | TTS (Doubao) | `SEED_TTS_API_KEY` / `TTS_SEED_RESOURCE_ID` / `TTS_SEED_MODEL` | The Doubao engine appears once a key is set. Seed-TTS 2.0 enables character-level subtitle timestamps (`enable_subtitle`) by default and drops the parameter on retry if unsupported; models below 2.0 return audio only, with no word timings |
-| Footage | `PIXABAY_API_KEY` / `PEXELS_API_KEY` | **At least one is required**, otherwise footage search is unavailable |
+| Footage | `PIXABAY_API_KEY` / `PEXELS_API_KEY` | Pixabay / Pexels need keys — set **at least one** to use them on the Footage step (or "All sources" to merge); without any key you can still pick the key-free **NASA** source (public-domain footage, mostly space / Earth / science) |
 | Footage | `MATERIAL_MIN_DURATION` | Minimum candidate clip length in seconds, default 10 |
 | Footage | `VISION_SELECT` | Let the model pick clips from thumbnails, default 1; falls back to text-only selection when the model cannot take images |
 | Footage | `SHOTS_PER_PARAGRAPH` | Shots per segment, 1–3, default 2; cuts land on sentence boundaries, 1 = one clip for the whole segment |

@@ -6,7 +6,7 @@ import { pipeline } from "node:stream/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { cacheDir, ensureDir } from "../paths.js";
 import { probeVideo } from "./probe.js";
-import type { MaterialInfo, MaterialSource, Relevance } from "../types.js";
+import type { MaterialInfo, MaterialProvider, Relevance } from "../types.js";
 import { userError } from "../errors.js";
 
 export interface MaterialQuery {
@@ -63,9 +63,13 @@ function minCroppedHeight(targetHeight: number): number {
 }
 
 /** 优先选裁后达标且最小的档位 */
-function pickRendition<T extends { width: number; height: number }>(files: T[], query: MaterialQuery): T | null {
+function pickRendition<T extends { width: number; height: number }>(
+  files: T[],
+  query: MaterialQuery,
+  floorOverride?: number,
+): T | null {
   const targetRatio = query.width / query.height;
-  const floor = minCroppedHeight(query.height);
+  const floor = floorOverride ?? minCroppedHeight(query.height);
   let enough: T | null = null;
   let enoughHeight = Number.POSITIVE_INFINITY;
   let best: T | null = null;
@@ -334,6 +338,9 @@ async function searchPixabay(term: string, query: MaterialQuery): Promise<Materi
       isAiGenerated: Boolean(hit.isAiGenerated),
       imageUrl: best.thumbnail ?? "",
       videoPath: "",
+      source: "pixabay",
+      license: "Pixabay Content License",
+      sourceUrl: `https://pixabay.com/videos/id-${hit.id}/`,
       relevance: relevanceOf(hit.tags ?? "", term),
       hits: relevanceScore(hit.tags ?? "", term),
     });
@@ -398,18 +405,310 @@ async function searchPexels(term: string, query: MaterialQuery): Promise<Materia
       isAiGenerated: Boolean(video.is_ai_generated),
       imageUrl: video.image ?? "",
       videoPath: "",
+      source: "pexels",
+      license: "Pexels License",
+      sourceUrl: `https://www.pexels.com/video/${video.id}/`,
     });
   }
   return items;
 }
 
-export function searchMaterials(
-  source: Exclude<MaterialSource, "both">,
-  term: string,
-  query: MaterialQuery,
-): Promise<MaterialInfo[]> {
-  if (source === "pexels") return searchPexels(term, query);
-  return searchPixabay(term, query);
+/* ------------------------------------------------------------------ *
+ * NASA Image and Video Library（免密钥）
+ *
+ * 接口没有时长与分辨率，时长/原生尺寸要从每条目的 metadata.json 取，
+ * 可用清晰度档位在 collection.json 里。两处都是逐条目请求，所以要限并发。
+ *
+ * 画质取舍：NASA 以横屏为主，唯一的 1080p 档位（large，最长边 1920）
+ * 裁成 9:16 后高度正好 1080。原有「裁后高度 ≥ 成片高度 / 1.5」的下限
+ * 在 1080×1920 成片下是 1280，会把 NASA 的 1080p 档全部筛掉，只剩
+ * 动辄上百 MB 的 4K orig，故 NASA 把下限放宽到 1080：
+ * 1080p 横屏裁竖屏需要放大约 1.78 倍，换来可用的候选量。
+ * 因此 NASA 在 720×1280 成片下走 large 档，在 1080×1920 下也是 large
+ * 优先，只有 large 裁后不达标时才用体积受控的 orig。
+ * ------------------------------------------------------------------ */
+
+const NASA_SEARCH_URL = "https://images-api.nasa.gov/search";
+const NASA_PAGE_SIZE = 20;
+/** 逐条目取元数据的并发数：太大容易被 NASA 限流 */
+const NASA_FETCH_CONCURRENCY = 6;
+/** 只要短片段：超过这个时长的原片体积大、内容也多是完整节目 */
+const NASA_MAX_DURATION = 240;
+/** orig 档体积上限（字节）：超过就只考虑 large，避免下载几百 MB 甚至数 GB */
+export const NASA_ORIG_MAX_BYTES = 200 * 1024 * 1024;
+/** NASA 适配器允许的最低裁后高度 */
+const NASA_MAX_CROPPED_FLOOR = 1080;
+const NASA_LICENSE = "NASA Media Usage Guidelines";
+
+/** 并发受限的 map：保留输入顺序，单条失败记 null 不影响其它 */
+export async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < items.length) {
+      const index = next++;
+      out[index] = await fn(items[index] as T);
+    }
+  };
+  const workers = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, () => worker());
+  await Promise.all(workers);
+  return out;
+}
+
+/** NASA 的检索词：去掉 `vertical` 这类画幅词，它是图库筛选词，NASA 只做全文匹配 */
+export function nasaSearchTerm(term: string): string {
+  return term
+    .replace(/\b(vertical|horizontal|portrait|landscape|square)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** 解析 `QuickTime:Duration`（H:MM:SS 或 M:SS）为秒 */
+export function parseNasaDuration(value: unknown): number {
+  if (typeof value === "number") return Number.isFinite(value) && value > 0 ? value : 0;
+  const text = String(value ?? "")
+    .trim()
+    .replace(/\s*s$/i, "");
+  if (!text) return 0;
+  const parts = text.split(":").map((part) => Number(part));
+  if (parts.some((n) => !Number.isFinite(n))) return 0;
+  if (parts.length === 3) return parts[0]! * 3600 + parts[1]! * 60 + parts[2]!;
+  if (parts.length === 2) return parts[0]! * 60 + parts[1]!;
+  if (parts.length === 1) return parts[0]!;
+  return 0;
+}
+
+/** 解析 `Composite:ImageSize`（"1920x1080"）等尺寸字段 */
+export function parseNasaImageSize(value: unknown): { width: number; height: number } {
+  const matched = /^(\d+)\s*x\s*(\d+)$/i.exec(String(value ?? "").trim());
+  if (!matched) return { width: 0, height: 0 };
+  return { width: Number(matched[1]), height: Number(matched[2]) };
+}
+
+/** orig 文件体积：MediaDataSize 优先，没有就退到 File:FileSize 文本 */
+export function parseNasaBytes(meta: Record<string, unknown>): number {
+  const media = Number(meta["QuickTime:MediaDataSize"]);
+  if (Number.isFinite(media) && media > 0) return media;
+  const text = String(meta["File:FileSize"] ?? "");
+  const matched = /([\d.]+)\s*(B|KB|KiB|MB|MiB|GB|GiB)/i.exec(text);
+  if (!matched) return 0;
+  const unit = matched[2]!.toLowerCase();
+  const scale: Record<string, number> = {
+    b: 1,
+    kb: 1e3,
+    kib: 1024,
+    mb: 1e6,
+    mib: 1024 * 1024,
+    gb: 1e9,
+    gib: 1024 * 1024 * 1024,
+  };
+  return Number(matched[1]) * (scale[unit] ?? 1);
+}
+
+/** 把带空格的 NASA 资源地址转成可请求的形式 */
+function nasaUrl(raw: string): string {
+  const https = raw.replace(/^http:\/\//i, "https://");
+  try {
+    return new URL(https).href;
+  } catch {
+    return https;
+  }
+}
+
+export interface NasaRendition {
+  /** large：≤1920×1080 转码档；orig：原始上传文件 */
+  tag: "large" | "orig";
+  url: string;
+  width: number;
+  height: number;
+}
+
+/** 从 metadata.json 取原生尺寸，从 collection.json 取实际文件地址，拼出可选档位 */
+export function nasaRenditions(files: string[], meta: Record<string, unknown>): NasaRendition[] {
+  let native = parseNasaImageSize(meta["Composite:ImageSize"]);
+  if (!native.width || !native.height) {
+    native = {
+      width: Number(meta["QuickTime:ImageWidth"]) || 0,
+      height: Number(meta["QuickTime:ImageHeight"]) || 0,
+    };
+  }
+  if (!native.width || !native.height) return [];
+
+  const byTag = new Map<string, string>();
+  for (const raw of files) {
+    if (typeof raw !== "string" || !/\.mp4$/i.test(raw)) continue;
+    const matched = /~([a-z0-9]+)\.mp4$/i.exec(raw);
+    const tag = matched?.[1]?.toLowerCase();
+    if (tag && !byTag.has(tag)) byTag.set(tag, raw);
+  }
+
+  const out: NasaRendition[] = [];
+  const large = byTag.get("large");
+  if (large) {
+    // large 档按最长边 1920×1080 等比缩小，不放大
+    const scale = Math.min(1, 1920 / native.width, 1080 / native.height);
+    out.push({
+      tag: "large",
+      url: nasaUrl(large),
+      width: Math.floor(native.width * scale),
+      height: Math.floor(native.height * scale),
+    });
+  }
+
+  const orig = byTag.get("orig");
+  const bytes = parseNasaBytes(meta);
+  if (orig && bytes > 0 && bytes <= NASA_ORIG_MAX_BYTES) {
+    out.push({ tag: "orig", url: nasaUrl(orig), width: native.width, height: native.height });
+  }
+  return out;
+}
+
+/**
+ * NASA 的档位选择：在裁后达标（下限放宽到 1080）的档位里挑裁后高度最小的。
+ * 因为 large 档（≤1080 高）一定比 orig 小，也就天然优先 large，省流量。
+ */
+export function pickNasaRendition<T extends { width: number; height: number }>(
+  renditions: T[],
+  query: Pick<MaterialQuery, "width" | "height">,
+): T | null {
+  const targetRatio = query.width / query.height;
+  const floor = Math.min(minCroppedHeight(query.height), NASA_MAX_CROPPED_FLOOR);
+  let best: T | null = null;
+  let bestHeight = Number.POSITIVE_INFINITY;
+  for (const rendition of renditions) {
+    const height = croppedHeight(rendition.width, rendition.height, targetRatio);
+    if (height < floor) continue;
+    if (height < bestHeight) {
+      bestHeight = height;
+      best = rendition;
+    }
+  }
+  return best;
+}
+
+/** 标签 = 标题 + 关键词 + 简介，供贴合度打分与看图选片 */
+export function nasaTags(data: Record<string, unknown>): string {
+  const parts: string[] = [];
+  const title = String(data.title ?? "").trim();
+  if (title) parts.push(title);
+  if (Array.isArray(data.keywords)) {
+    for (const keyword of data.keywords) {
+      const text = String(keyword ?? "").trim();
+      if (text) parts.push(text);
+    }
+  }
+  const description = String(data.description ?? "").trim();
+  if (description) parts.push(description.slice(0, 240));
+  return [...new Set(parts)].join(", ");
+}
+
+/** NASA 没有数字 id：用 FNV-1a 取稳定正整数，只用于界面兜底展示 */
+export function nasaNumericId(nasaId: string): number {
+  let hash = 0x811c9dc5;
+  for (const char of nasaId) {
+    hash ^= char.charCodeAt(0);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash >>> 0;
+}
+
+interface NasaItem {
+  href?: string;
+  data?: Array<Record<string, unknown>>;
+  links?: Array<{ href?: string; render?: string }>;
+}
+
+interface NasaSearchResponse {
+  collection?: { items?: NasaItem[] };
+}
+
+/** 从 links 里挑缩略图：优先 large（800×450），其次 medium / small / thumb */
+function nasaThumbnail(links: NasaItem["links"]): string {
+  const images = (links ?? []).filter((link) => typeof link?.href === "string" && link.render !== "video");
+  const order = ["large", "medium", "small", "thumb"];
+  for (const size of order) {
+    const found = images.find((link) => new RegExp(`~${size}\\.jpe?g$`, "i").test(link.href ?? ""));
+    if (found?.href) return nasaUrl(found.href);
+  }
+  const first = images.find((link) => /\.jpe?g$/i.test(link.href ?? ""));
+  return first?.href ? nasaUrl(first.href) : "";
+}
+
+async function searchNasa(term: string, query: MaterialQuery): Promise<MaterialInfo[]> {
+  const q = nasaSearchTerm(term);
+  if (!q) return [];
+
+  const params = new URLSearchParams({
+    q,
+    media_type: "video",
+    page_size: String(NASA_PAGE_SIZE),
+    page: String(query.page),
+  });
+  const data = (await getJson(`${NASA_SEARCH_URL}?${params.toString()}`)) as NasaSearchResponse;
+  const raw = data.collection?.items ?? [];
+
+  const mapped = await mapLimit(raw, NASA_FETCH_CONCURRENCY, async (item): Promise<MaterialInfo | null> => {
+    const info = item.data?.[0];
+    const nasaId = String(info?.nasa_id ?? "").trim();
+    const href = typeof item.href === "string" ? item.href : "";
+    if (!info || !nasaId || !href) return null;
+
+    try {
+      const metaUrl = href.replace(/collection\.json$/i, "metadata.json");
+      const meta = (await getJson(nasaUrl(metaUrl))) as Record<string, unknown>;
+      const duration = parseNasaDuration(meta["QuickTime:Duration"] ?? meta["QuickTime:MediaDuration"]);
+      if (!(duration >= query.minDuration) || duration > NASA_MAX_DURATION) return null;
+
+      const files = (await getJson(nasaUrl(href))) as unknown;
+      if (!Array.isArray(files)) return null;
+      const renditions = nasaRenditions(files as string[], meta);
+      const best = pickNasaRendition(renditions, query);
+      if (!best) return null;
+
+      const tags = nasaTags(info);
+      return {
+        id: nasaNumericId(nasaId),
+        url: best.url,
+        duration,
+        width: best.width,
+        height: best.height,
+        tags,
+        views: 0,
+        isAiGenerated: false,
+        imageUrl: nasaThumbnail(item.links),
+        videoPath: "",
+        source: "nasa",
+        license: NASA_LICENSE,
+        sourceUrl: `https://images.nasa.gov/details/${encodeURIComponent(nasaId)}`,
+        relevance: relevanceOf(tags, term),
+        hits: relevanceScore(tags, term),
+      };
+    } catch {
+      // 单条的元数据 / 文件清单拿不到就跳过，不拖垮整次检索
+      return null;
+    }
+  });
+  return mapped.filter((item): item is MaterialInfo => item !== null);
+}
+
+export interface MaterialProviderAdapter {
+  id: MaterialProvider;
+  /** 是否需要 API Key；NASA 免密钥 */
+  requiresKey: boolean;
+  search(term: string, query: MaterialQuery): Promise<MaterialInfo[]>;
+}
+
+/** 素材来源适配器注册表：新增来源只需在这里追加并实现 search */
+export const MATERIAL_PROVIDERS: MaterialProviderAdapter[] = [
+  { id: "pixabay", requiresKey: true, search: searchPixabay },
+  { id: "pexels", requiresKey: true, search: searchPexels },
+  { id: "nasa", requiresKey: false, search: searchNasa },
+];
+
+export function searchMaterials(source: MaterialProvider, term: string, query: MaterialQuery): Promise<MaterialInfo[]> {
+  const adapter = MATERIAL_PROVIDERS.find((item) => item.id === source);
+  if (!adapter) return Promise.reject(new Error(`未知的素材来源：${String(source)}`));
+  return adapter.search(term, query);
 }
 
 /** 超出上限时按 mtime 淘汰，跳过刚下载的文件 */

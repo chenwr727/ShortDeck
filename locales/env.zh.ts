@@ -5,7 +5,7 @@ export const env = {
   missing: "{n} 项未配置",
   missingOne: "{label}未配置",
   needLlm: "未配置 API Key，无法生成剧本",
-  needMaterial: "Pixabay / Pexels 至少配一个 Key，否则匹配素材会失败",
+  needMaterial: "没有可用素材源；Pixabay / Pexels 至少配一个 Key，或选用免密钥的 NASA",
   needTts: "Edge 语音 / CosyVoice / 豆包 Seed-TTS 至少配一个",
   title: "运行环境",
   voiceEngine: "配音引擎",

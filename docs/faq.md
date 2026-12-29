@@ -17,7 +17,7 @@
 标准包 `ShortDeck-x.y.z-win-portable.zip` 不含 Remotion 运行时，卡片默认关闭；要样片里的卡片请下载 `ShortDeck-x.y.z-win-portable-slim.zip`（约 206 MB，用系统 Edge / Chrome 渲染）。源码运行需 `cd remotion && npm install`。
 
 **生成失败 / 素材一直匹配不到**
-检查 `PIXABAY_API_KEY` 或 `PEXELS_API_KEY` 是否有效、网络能否访问素材站；LLM 接口超时也会导致写稿阶段失败。
+检查 `PIXABAY_API_KEY` 或 `PEXELS_API_KEY` 是否有效、网络能否访问素材站；也可以在素材页把素材源换成免密钥的 NASA（仍需要联网访问 NASA 接口）。LLM 接口超时也会导致写稿阶段失败。
 
 **端口 4000 被占用**
 Electron 会复用已在运行的后端；单独跑 `pnpm dev:server` 时可用 `PORT=4001` 换端口。
@@ -43,7 +43,7 @@ cd remotion && npm install
 ## 已知限制
 
 - 单任务串行：同一时间只能跑一个任务，需要排队或等前一个结束
-- 素材依赖第三方站（Pixabay / Pexels），必须联网且有可用 Key
+- 素材依赖第三方站（Pixabay / Pexels 需要可用 Key；NASA 免密钥但以航天、地球、科学类画面为主，通用题材覆盖有限），无论选哪个源都必须联网
 - 字幕用系统字体渲染：Windows 走微软雅黑，macOS / Linux 由 libass 回退，字形可能有差异
 - CosyVoice 与豆包需要各自平台的 Key，未配置时界面上不会出现对应引擎
 - 需要登录或强反爬的站点抓不到正文时，会直接提示改用「粘贴正文」

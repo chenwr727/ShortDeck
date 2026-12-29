@@ -17,7 +17,7 @@
 | 配音（默认） | — | Edge 在线语音免费、无需 Key，开箱可用 |
 | 配音（DashScope） | `DASHSCOPE_API_KEY` / `DASHSCOPE_BASE_URL` / `DASHSCOPE_WS_URL` / `TTS_COSYVOICE_MODEL` | 填 Key 后出现 CosyVoice；WebSocket 地址留空会自动推导。合成时自动开启字级时间戳（`word_timestamp_enabled`），音色不支持时自动去掉参数重试，只是没有词时间、不影响配音 |
 | 配音（豆包） | `SEED_TTS_API_KEY` / `TTS_SEED_RESOURCE_ID` / `TTS_SEED_MODEL` | 填 Key 后出现豆包引擎。Seed-TTS 2.0 默认开启字级字幕时间戳（`enable_subtitle`），不支持或失败时自动去掉参数重试；2.0 以下模型只出音频、没有词时间 |
-| 素材 | `PIXABAY_API_KEY` / `PEXELS_API_KEY` | **至少填一个**，否则无法检索素材 |
+| 素材 | `PIXABAY_API_KEY` / `PEXELS_API_KEY` | Pixabay / Pexels 需要 Key，**至少填一个**才能在素材页选它们（或选「全部来源」合并检索）；不填也可把素材源选为免密钥的 **NASA**（公共领域影像，以航天、地球、科学类为主） |
 | 素材 | `MATERIAL_MIN_DURATION` | 候选素材最短时长（秒），默认 10 |
 | 素材 | `VISION_SELECT` | 用缩略图让模型看画面选片，默认 1；模型不支持图片输入时自动退回标签选片 |
 | 素材 | `SHOTS_PER_PARAGRAPH` | 每段镜头数 1-3，默认 2；按句子边界切镜，1 = 整段只用一条素材 |
