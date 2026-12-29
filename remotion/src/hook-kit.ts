@@ -148,7 +148,13 @@ export function findHookPhrase(text: string): HookRange | null {
   for (let i = 0; i <= chars.length; i++) {
     const ch = chars[i] ?? "";
     const decimalDot = ch === "." && ARABIC.test(chars[i - 1] ?? "") && ARABIC.test(chars[i + 1] ?? "");
-    if (i === chars.length || (!decimalDot && (PUNCT.test(ch) || ch === "."))) {
+    /*
+     * 空格也算小句分隔：模型生成的副标题常用空格分隔两拍（「每种一本 匿名买空出版社」），
+     * 没有标点时整句会被当成一个分句、钩子直接落空。数字之间的空格不受影响（数字 token
+     * 不跨空格读取，两拍本来就该分开）。
+     */
+    const breakChar = ch === " " || ch === "　" || ch === "\t";
+    if (i === chars.length || (!decimalDot && (PUNCT.test(ch) || ch === "." || breakChar))) {
       let start = cursor;
       let end = i;
       while (start < end && /\s/.test(chars[start] ?? "")) start++;
@@ -372,6 +378,32 @@ function easeOutCubic(value: number): number {
 /** 给定帧的钩子进度：0 = 封面原样，1 = 主色 + 下划线划满 */
 export function hookProgress(frame: number, beat: HookBeat): number {
   return easeOutCubic((frame - beat.startFrame) / Math.max(1, beat.durationFrames));
+}
+
+/**
+ * 钩子的「一击」放大系数：起拍后先冲到峰值（标准档 1.12 倍，在整拍前 30% 附近），
+ * 再回落到 1 并钉住（不回弹），静止后文字和封面时一样大，不会长期撑大副标题。
+ * 输入是帧而不是缓出后的进度：progress 本身前几帧就冲到 0.7 以上，直接拿它算缩放会把
+ * 峰值挤进 1 帧里看不见，所以这里按「拍内时间」（起拍 → 起拍 + 整拍时长）独立取 0~1。
+ */
+export function hookScale(frame: number, beat: HookBeat, animationStyle?: string): number {
+  const elapsed = (frame - beat.startFrame) / Math.max(1, beat.durationFrames);
+  if (elapsed <= 0) return 1;
+  const profile = motionProfile(animationStyle);
+  const peakDelta = profile.style === "calm" ? 0.06 : profile.style === "lively" ? 0.18 : 0.12;
+  const attack = 0.3;
+  const t = Math.min(1, elapsed);
+  const bump = t < attack ? easeOutCubic(t / attack) : 1 - easeOutCubic((t - attack) / (1 - attack));
+  return 1 + peakDelta * bump;
+}
+
+/**
+ * 钩子文字主色光晕的强度 0~1：跟着缩放峰值一起亮起来，回落后仍保留（钉到 1），
+ * 让视线停在钩子上，不随拍子结束消失。
+ */
+export function hookPunch(frame: number, beat: HookBeat): number {
+  const elapsed = (frame - beat.startFrame) / Math.max(1, beat.durationFrames);
+  return easeOutCubic(Math.min(1, Math.max(0, elapsed / 0.4)));
 }
 
 function parseHex(colour: string): [number, number, number] | null {

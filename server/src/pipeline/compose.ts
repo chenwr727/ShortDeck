@@ -33,6 +33,7 @@ import {
 } from "../services/remotion.js";
 import {
   attachIntroBackdrop,
+  cardFingerprint,
   cardHighlightPatterns,
   dialogueText,
   ensureCardLayer,
@@ -70,6 +71,7 @@ import {
 import type {
   AudioManifest,
   AudioWordTiming,
+  CardComposition,
   CardManifest,
   CardSpec,
   GenerateOptions,
@@ -1580,6 +1582,34 @@ export function infoCardKey(spec: CardSpec | undefined): string {
 }
 
 /**
+ * 同段多张信息卡的版式轮换：第 2 张起（index 奇数）不只缩成紧凑叠层，还把同一套数据的
+ * 另一种排法用上 —— 统计卡改横排（数字在左、柱状在右，`StatCardSplit`），对比卡改上下叠
+ * （`CompareCardStacked`），让连续两张卡不像复制粘贴。
+ *
+ * 只换 compositionId（同一组件、同一套字段，只是 variant 不同），`variant` 由 `VARIANT_NAME`
+ * 从 compositionId 推导，所以字段转发链不用改。已有显式变体（比如模型自己选了 StatCardSplit）
+ * 不再动；单卡段落原样返回。返回新数组，不就地改传入的 spec。
+ */
+export function rotateOverlayLayouts(cards: CardSpec[], width?: number, height?: number, fps?: number): CardSpec[] {
+  if (cards.length <= 1) return cards;
+  return cards.map((card, index) => {
+    if (index % 2 === 0) return { ...card, compact: false };
+    const alternate: Partial<Record<CardComposition, CardComposition>> = {
+      StatCard: "StatCardSplit",
+      CompareCard: "CompareCardStacked",
+    };
+    const next = alternate[card.compositionId];
+    const rotated: CardSpec = { ...card, compact: true, ...(next ? { compositionId: next } : {}) };
+    /*
+     * 换了 compositionId，画面就变了：必须重算 spec.fingerprint，否则图层文件名与
+     * 成片指纹里的卡片指纹仍是轮换前算的（会把横排卡的指纹记成竖排那套，语义错乱）。
+     */
+    if (next && width && height && fps) rotated.fingerprint = cardFingerprint(rotated, width, height, fps);
+    return rotated;
+  });
+}
+
+/**
  * 成片指纹：把「影响成片的一切输入」压成一个短串。
  *
  * 以前只比对文件大小与 mtime，等于只认「文件还是那个文件」，
@@ -1746,13 +1776,10 @@ export async function runComposeStage(
       /*
        * 同段多张信息卡时让版式错落：第 1 张不变（满带居中玻璃板），第 2 张起用紧凑版式
        * ——板子缩到约 0.8 倍并顶到画面上方、压暗罩调轻，让实拍主体透出来；单卡段落保持原样。
-       * 这个字段进 infoCardKey → 成片指纹，换版式会自动重合成，不会复用旧成片。
+       * 第 2 张起还会换用同一套数据的另一种排法（统计卡横排 / 对比卡上下叠，见
+       * rotateOverlayLayouts）。这些字段进 infoCardKey → 成片指纹，换版式会自动重合成。
        */
-      if (item.infoCards.length > 1) {
-        item.infoCards = item.infoCards.map((card, index) =>
-          index % 2 === 1 ? { ...card, compact: true } : { ...card, compact: false },
-        );
-      }
+      item.infoCards = rotateOverlayLayouts(item.infoCards, ctx.options.width, ctx.options.height, fps);
     }
   }
   if (cards) {

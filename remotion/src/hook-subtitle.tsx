@@ -1,4 +1,4 @@
-import { hookBeat, hookChunks, hookProgress, hookTextColour, splitHook } from "./hook-kit";
+import { hookBeat, hookChunks, hookPunch, hookProgress, hookScale, hookTextColour, splitHook } from "./hook-kit";
 
 /**
  * 片头副标题的「钩子第二拍」：
@@ -42,6 +42,8 @@ export const HookSubtitle: React.FC<HookSubtitleProps> = ({
 
   const beat = hookBeat(fps, durationInFrames, animationStyle);
   const progress = hookProgress(frame, beat);
+  const scale = hookScale(frame, beat, animationStyle);
+  const punch = hookPunch(frame, beat);
   const thickness = Math.max(2, Math.round(fontSize * 0.09));
   const offset = Math.round(fontSize * 0.16);
   const colour = hookTextColour(progress, accent, baseAlpha);
@@ -75,6 +77,18 @@ export const HookSubtitle: React.FC<HookSubtitleProps> = ({
           // 空白块只占位；文字块用主色，并各带一条自己块内的下划线
           color: colour,
           verticalAlign: "baseline",
+          /*
+           * 第二拍「一击」：整体从 1 冲到峰值（standard 1.1）再缓出回 1 钉住，
+           * 同时主色柔光在起拍瞬间亮起来；空白块不参与缩放和光晕。
+           */
+          transform: isBlank ? undefined : `scale(${scale.toFixed(4)})`,
+          transformOrigin: "center bottom",
+          textShadow: isBlank
+            ? undefined
+            : `0 0 ${Math.round(fontSize * 0.55 * punch)}px ${accent}${Math.round(punch * 170)
+                .toString(16)
+                .padStart(2, "0")}`,
+          willChange: "transform, text-shadow",
         }}
       >
         {chunk.text}

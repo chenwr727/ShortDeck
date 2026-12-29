@@ -20,6 +20,7 @@ import {
   outputMarker,
   outputStamp,
   planParagraphs,
+  rotateOverlayLayouts,
   shotDurations,
   shotFadeFor,
   shotGraph,
@@ -804,4 +805,62 @@ test("渲染前契约自检：对得上就通过并记日志；句数与配音�
     logs.some((line) => line.startsWith("error:契约阻断")),
     "应逐条记阻断项",
   );
+});
+
+/**
+ * 同段多卡版式轮换：第 2 张起既缩成紧凑叠层，又换用同一套数据的另一种排法
+ * （统计卡横排、对比卡上下叠）；单卡段落、已有显式变体的卡、非统计/对比卡保持原样。
+ */
+test("多卡段落版式轮换：第 2 张起换排法并标紧凑，单卡不动，显式变体不被覆盖", () => {
+  const card = (patch: Partial<CardSpec> = {}): CardSpec => ({
+    id: "info-1",
+    kind: "info",
+    compositionId: "StatCard",
+    title: "数据",
+    label: "",
+    accent: "#ff5a3c",
+    durationSec: 5,
+    ...patch,
+  });
+  const single = rotateOverlayLayouts([card()]);
+  assert.equal(single.length, 1);
+  assert.equal(single[0]!.compositionId, "StatCard");
+  assert.equal("compact" in single[0]!, false, "单卡段落不产出 compact 字段");
+
+  const rotated = rotateOverlayLayouts([
+    card({ id: "a" }),
+    card({ id: "b", compositionId: "CompareCard" }),
+    card({ id: "c", title: "清单", compositionId: "ListCard" }),
+    card({ id: "d", compositionId: "StatCardSplit" }),
+  ]);
+  assert.equal(rotated[0]!.compositionId, "StatCard");
+  assert.equal(rotated[0]!.compact, false);
+  assert.equal(rotated[1]!.compositionId, "CompareCardStacked");
+  assert.equal(rotated[1]!.compact, true);
+  // 无变体的 ListCard 只标 compact，不换 compositionId
+  assert.equal(rotated[2]!.compositionId, "ListCard");
+  assert.equal(rotated[2]!.compact, false);
+  // 显式选了 StatCardSplit 的卡不被改成别的变体（也不重复套 compact）
+  assert.equal(rotated[3]!.compositionId, "StatCardSplit");
+  assert.equal(rotated[3]!.compact, true);
+
+  // 不就地改传入的 spec：原数组第一项仍没有 compact 键
+  const source = [card({ id: "x" }), card({ id: "y" })];
+  rotateOverlayLayouts(source);
+  assert.equal("compact" in source[0]!, false);
+  assert.equal(source[0]!.compositionId, "StatCard");
+
+  /* 换了排法就必须重算指纹：否则图层名 / 成片指纹还记着轮换前的竖排指纹 */
+  const withFp = rotateOverlayLayouts(
+    [card({ id: "a", fingerprint: "old-a" }), card({ id: "b", fingerprint: "old-b" })],
+    1080,
+    1920,
+    24,
+  );
+  assert.equal(withFp[1]!.compositionId, "StatCardSplit");
+  assert.notEqual(withFp[1]!.fingerprint, "old-b", "轮换后指纹必须重算");
+  assert.notEqual(withFp[1]!.fingerprint, withFp[0]!.fingerprint);
+  // 不传尺寸时（纯逻辑调用）不改指纹
+  const plain = rotateOverlayLayouts([card({ id: "a", fingerprint: "x" }), card({ id: "b", fingerprint: "y" })]);
+  assert.equal(plain[1]!.fingerprint, "y");
 });

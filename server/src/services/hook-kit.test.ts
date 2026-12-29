@@ -12,6 +12,8 @@ const splitHook = kit.splitHook as (text: string) => Parts;
 const hookBeat = kit.hookBeat as (fps: number, durationInFrames: number) => Beat;
 const hookProgress = kit.hookProgress as (frame: number, beat: Beat) => number;
 const hookTextColour = kit.hookTextColour as (progress: number, accent: string, baseAlpha?: number) => string;
+const hookScale = kit.hookScale as (frame: number, beat: Beat, animationStyle?: string) => number;
+const hookPunch = kit.hookPunch as (frame: number, beat: Beat) => number;
 
 test("钩子短语：优先抓数字 + 单位（百分比 / 年份 / 数量），下标与原文一致", () => {
   const samples = ["2027年这道坎你过得去吗", "出口增长62.4%的背后", "机器人累计卖了817台", "同一只鸡，两个柜台"];
@@ -204,4 +206,61 @@ test("钩子下划线分块：逐字拼回钩子原文；CJK 逐字成块、拉�
     [1, 1],
   );
   assert.deepEqual(hookChunks(""), []);
+});
+
+/**
+ * 回归：模型生成的副标题常用空格分两拍（没有逗号），如「每种一本 匿名买空出版社」。
+ * 旧实现只按标点切小句，这种句子整句算一个小句 → 钩子落空、片头第二拍完全不演。
+ */
+test("空格也是小句分隔：带空格的副标题也能挑出后一拍钩子，数字优先不受影响", () => {
+  const spaced = findHookPhrase("每种一本 匿名买空出版社");
+  assert.ok(spaced, "空格分隔的副标题必须能识别出钩子");
+  assert.equal(spaced!.text, "匿名买空出版社");
+  assert.equal(spaced!.kind, "clause");
+  const counterpart = findHookPhrase("鸡没动 钱变了");
+  assert.equal(counterpart?.text, "钱变了");
+  // 数字仍然优先于后一拍分句
+  assert.equal(findHookPhrase("每种一本 196家出版社")?.text, "196家");
+  // 全角空格同样算分隔
+  assert.equal(findHookPhrase("每种一本　匿名买空出版社")?.text, "匿名买空出版社");
+});
+
+test("钩子一击：起拍冲到峰值后回落钉在 1；峰值按动效档缩放；拍子开始前与结束都恒为 1", () => {
+  const beat = hookBeat(24, 58);
+  // 起拍前（含第 0 帧）恒为 1：封面与旧版一致
+  for (let f = 0; f <= beat.startFrame; f++) {
+    assert.equal(hookScale(f, beat), 1, `frame ${f} 不应缩放`);
+    assert.equal(hookPunch(f, beat), 0);
+  }
+  let peak = 1;
+  let last = 1;
+  let wentUp = false;
+  for (let f = beat.startFrame; f <= beat.startFrame + beat.durationFrames; f++) {
+    const s = hookScale(f, beat);
+    assert.ok(s >= 1 - 1e-9, "缩放不能小于 1");
+    peak = Math.max(peak, s);
+    if (s > 1 + 1e-6) wentUp = true;
+    // 峰值在前段：过了整拍 40% 之后必须单调回落，不回弹
+    if (f > beat.startFrame + beat.durationFrames * 0.4) assert.ok(s <= last + 1e-6, "回落阶段回弹");
+    last = s;
+  }
+  assert.ok(wentUp, "起拍必须放大");
+  assert.ok(peak > 1.08 && peak < 1.2, `standard 峰值应在 1.08~1.2，实为 ${peak}`);
+  assert.equal(hookScale(beat.startFrame + beat.durationFrames, beat), 1);
+  // 峰值持续不是 1 帧：峰值 70% 以上的帧数至少 2 帧（1080p 手机上看得出来）
+  const near = [];
+  for (let f = beat.startFrame; f <= beat.startFrame + beat.durationFrames; f++) {
+    if (hookScale(f, beat) >= 1 + (peak - 1) * 0.7) near.push(f);
+  }
+  assert.ok(near.length >= 2, `峰值持续帧数应 >= 2，实为 ${near.length}`);
+  // 档位：lively 峰值 > standard > calm
+  const peakOf = (style: string) => {
+    let m = 1;
+    for (let f = beat.startFrame; f <= beat.startFrame + beat.durationFrames; f++)
+      m = Math.max(m, hookScale(f, beat, style));
+    return m;
+  };
+  assert.ok(peakOf("lively") > peakOf("standard") && peakOf("standard") > peakOf("calm"));
+  assert.equal(hookScale(beat.startFrame + beat.durationFrames * 2, beat), 1, "拍子结束后恒为 1");
+  assert.equal(hookPunch(beat.startFrame + beat.durationFrames, beat), 1);
 });

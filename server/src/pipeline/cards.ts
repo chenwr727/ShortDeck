@@ -892,7 +892,9 @@ export function planInfoCardWindows(
 // v27：数据卡支持可选图表（stat.chart：line 折线图 / pie 饼图）；图表在信息层里同样生效，故图层指纹一并升到 Lv13
 // v28：时间线卡未点亮节点提高可读性；对比卡长机构名放宽到 12 字（渲染端缩字号 / 省略号兜底）；
 //      数据卡大数字改等宽数字，count-up 落点对齐到台词念完前 1 帧（valueAtSec），故图层指纹一并升到 Lv14
-const CARD_RENDER_VERSION = 28;
+// v29：片头钩子第二拍加强——空格分两拍的副标题也能识别钩子；钩子短语起拍放大到 1.1 倍回落钉住 + 主色柔光，
+//      旧片头卡面必须重渲（第 0 帧封面仍与旧版一致）
+const CARD_RENDER_VERSION = 29;
 
 /** 只算影响画面的字段：参数不变就命中缓存 */
 export function cardFingerprint(spec: CardSpec, width: number, height: number, fps: number): string {
