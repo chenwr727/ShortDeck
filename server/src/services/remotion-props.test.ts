@@ -172,3 +172,24 @@ test("动效档位 animationStyle：renderCard 链路转发给组件，缺省不
   );
   assert.equal(quote.animationStyle, "lively");
 });
+
+/**
+ * 数据卡大数字对齐台词：valueAtSec 必须从 SpecCardOptions 一路转发到 Remotion 组件，
+ * 否则后端算出了「数字念完的时刻」也到不了 StatCard，滚动还是固定 24 帧的旧节奏。
+ */
+test("数据卡大数字对齐时刻 valueAtSec 转发：renderCard 链路原样带给 StatCard，缺省 / 非法值不产出", () => {
+  const aligned = cardClipProps(
+    { ...base, compositionId: "StatCard", stat: { value: "28家" }, valueAtSec: 4.475 },
+    240,
+  );
+  assert.equal(aligned.valueAtSec, 4.475);
+  // 0 是合法时刻（段落分镜里数字一开始就念完），要保留；负数 / NaN 不是合法窗口，不转发
+  assert.equal(clipProps({ ...base, compositionId: "StatCard", valueAtSec: 0 }, 240).valueAtSec, 0);
+  for (const bad of [undefined, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const props = clipProps({ ...base, compositionId: "StatCard", valueAtSec: bad }, 240);
+    assert.equal("valueAtSec" in props, false, `非法 valueAtSec=${String(bad)} 不应产出字段`);
+  }
+  // 非数据卡（没传）同样不产出该字段，旧模板输出不变
+  const plain = cardClipProps({ ...base, compositionId: "StatementCard", title: "真正的问题" }, 240);
+  assert.equal("valueAtSec" in plain, false);
+});

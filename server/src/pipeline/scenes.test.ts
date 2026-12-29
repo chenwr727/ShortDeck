@@ -444,6 +444,37 @@ test("buildParagraphScene：按句首切场景，并把要点时刻换算成场�
   assert.equal(beats[1]?.text, "汽车可以忽略");
   assert.ok(Math.abs((beats[1]?.at ?? 0) - 4.94) < 0.03, `beat1=${beats[1]?.at}`);
   assert.equal(scenes[2]?.compositionId, "StatementCard");
+
+  // 数据卡大数字对齐台词：value「249.8万美元」在第二句 1.0~2.0s 的词节点念完，
+  // 句首相对场景 0.12s → 场景内 2.12s；场景里 startFrame=0，valueAtSec 就是场景内秒数
+  assert.equal(scenes[1]?.props.valueAtSec, 2.12);
+});
+
+test("buildParagraphScene：数据卡定位不到大数字（文案与读法对不上 / 没有更早的词）时不传 valueAtSec", () => {
+  const plan = validateScenePlan(
+    [
+      {
+        from: 1,
+        to: 1,
+        template: "StatCard",
+        title: "出口",
+        stat: { value: "1030.3万辆", quote: "中国汽车出口一千零三十点三万辆" },
+      },
+    ],
+    [{ text: "中国汽车出口一千零三十点三万辆。" }],
+    ACCENT,
+    1,
+    PALETTE,
+  );
+  assert.ok(plan);
+  const scenes = buildParagraphScene(
+    plan,
+    [{ text: "中国汽车出口一千零三十点三万辆。", start: 0, duration: 3 }],
+    3,
+    ACCENT,
+  );
+  assert.equal(scenes[0]?.compositionId, "StatCard");
+  assert.equal(scenes[0]?.props.valueAtSec, undefined, "定位不到就不传，组件回落旧版固定节奏");
 });
 
 test("场景背景变体：同种子稳定、相邻段尽量错开", () => {

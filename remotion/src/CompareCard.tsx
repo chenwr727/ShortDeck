@@ -104,9 +104,15 @@ const Column: React.FC<{
    * 栏名必须收进栏宽：模型常给「保密协议与专利布局」这类 7~9 字的名字，
    * 固定字号会直接冲出画面右缘。汉字宽约等于字号，留 0.94 给字距与边距。
    */
-  const nameUnits = Array.from(name).reduce((sum, ch) => sum + (/[\u4e00-\u9fff]/.test(ch) ? 1 : 0.56), 0);
+  // 字距 0.04em 也要算进去，否则名字会贴到栏边甚至溢出
+  const nameUnits = Array.from(name).reduce((sum, ch) => sum + (/[\u4e00-\u9fff]/.test(ch) ? 1 : 0.56), 0) * 1.04;
   const nameFit = nameUnits > 0 ? (columnWidth * 0.94) / (nameUnits * baseNameSize) : 1;
-  const nameSize = Math.round(baseNameSize * Math.min(1, Math.max(0.6, nameFit)));
+  /*
+   * 机构名（「韩国出版协会与出版学会」）比人名长：栏宽放不下时先缩字号，
+   * 下限 0.5 倍仍放不下才交给省略号（换行在 nowrap 下不生效，缩小是唯一出路）。
+   * 字号按实际字宽比例算：0.04em 字距已折进 nameUnits，这里只留安全余量。
+   */
+  const nameSize = Math.round(baseNameSize * Math.min(1, Math.max(0.5, nameFit)));
   const stanceSize = stanceFontSize(width, stacked, overlay);
   const noteSize = Math.round(width * 0.03);
   // 备注按标点断行，避免 CSS 按字符硬折留下「己的」这种孤字
@@ -126,7 +132,17 @@ const Column: React.FC<{
         transform: `translate(${snapPx((1 - appear) * slideX * (align === "left" ? -1 : 1))}px, ${snapPx((1 - appear) * slideY)}px)`,
       }}
     >
-      <div style={{ color, fontSize: nameSize, fontWeight: 600, letterSpacing: "0.04em", whiteSpace: "nowrap" }}>
+      <div
+        style={{
+          color,
+          fontSize: nameSize,
+          fontWeight: 600,
+          letterSpacing: "0.04em",
+          whiteSpace: "nowrap",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+        }}
+      >
         {name}
       </div>
       <div

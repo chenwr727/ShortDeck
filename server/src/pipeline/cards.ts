@@ -564,6 +564,76 @@ export function resolveQuote(quote: string | undefined, sentences: BeatSentence[
 }
 
 /**
+ * 数据卡大数字被念完的绝对秒数（与传入 sentences 同一时间基准）；定位不到返回 undefined。
+ *
+ * 数据卡在 statQuote 的起点就上屏，而大数字往往在引用后半句才念到（「121家受访出版社里，28家…」）。
+ * 这里把 stat.value 定位到 statQuote 片段内：取片段最后一个字所在词的结束时刻（词级时间戳），
+ * 没有词时间时按句内字位比例估算。文案写法与 TTS 读法对不上（value 是「1030.3万辆」而台词读作
+ * 「一千零三十点三万辆」）时返回 undefined，让卡片退回旧版固定节奏，不猜一个错时刻。
+ */
+export function statValueEndSec(spec: CardSpec, sentences: BeatSentence[]): number | undefined {
+  const value = spec.stat?.value;
+  const quote = spec.statQuote;
+  if (!value || !quote || !spec.compositionId.startsWith("StatCard")) return undefined;
+  const needle = normalizeLine(value);
+  const quoteNorm = normalizeLine(quote);
+  if (!needle || !quoteNorm) return undefined;
+
+  for (const sentence of sentences) {
+    const hay = normalizeLine(sentence.text);
+    const quoteAt = hay.indexOf(quoteNorm);
+    if (quoteAt < 0) continue;
+    const valueInQuote = quoteNorm.indexOf(needle);
+    if (valueInQuote < 0) return undefined;
+    const absStart = quoteAt + valueInQuote;
+    const absEnd = absStart + needle.length;
+
+    const parts: { norm: string; start: number; end: number }[] = [];
+    for (const word of sentence.words ?? []) {
+      const norm = normalizeLine(word.text);
+      if (norm) parts.push({ norm, start: word.start, end: word.end });
+    }
+    if (parts.length > 0) {
+      const joined = parts.map((part) => part.norm).join("");
+      // 词文本拼不回正文时只有长度一致才按同一字位映射（与 quoteTimeByWords 同一口径）
+      const sameLength = joined.length === hay.length;
+      let jStart = -1;
+      const joinedQuoteAt = joined.indexOf(quoteNorm);
+      if (joinedQuoteAt >= 0) {
+        const candidate = joined.indexOf(needle, joinedQuoteAt);
+        if (candidate >= joinedQuoteAt && candidate + needle.length <= joinedQuoteAt + quoteNorm.length) {
+          jStart = candidate;
+        }
+      }
+      if (jStart < 0 && sameLength) jStart = absStart;
+      if (jStart >= 0) {
+        const lastIndex = jStart + needle.length - 1;
+        let cursor = 0;
+        for (const part of parts) {
+          if (lastIndex < cursor + part.norm.length) {
+            if (!Number.isFinite(part.end)) break;
+            const bounded =
+              sentence.duration && sentence.duration > 0
+                ? Math.min(sentence.duration, Math.max(0, part.end))
+                : Math.max(0, part.end);
+            return Math.round((sentence.start + bounded) * 100) / 100;
+          }
+          cursor += part.norm.length;
+        }
+      }
+    }
+
+    // 没有词时间（或词文本与正文对不上）：按 value 末尾在句内的字位比例估算；连句长都没有就不猜
+    if (sentence.duration && sentence.duration > 0 && hay.length > 0) {
+      const bounded = Math.min(sentence.duration, (sentence.duration * absEnd) / hay.length);
+      return Math.round((sentence.start + bounded) * 100) / 100;
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+/**
  * 时间线节点各自的出现秒数，保持节点顺序。
  *
  * 未定位到的节点返回 null，组件继续用原来的固定节奏点亮；
@@ -682,6 +752,31 @@ export function infoCardExitSec(input: {
   return Math.round(exit * 100) / 100;
 }
 
+/**
+ * 数据卡的退场时刻：在原规则（最后一条要点出现后留 2.8 秒，静态卡展示 7 秒）之上，
+ * 再保证「大数字被念完后再留 2.8 秒」，两者取较晚者。
+ *
+ * 只延后、不提前：大数字的时刻不是「最后一条内容出现」，而是「内容念完」。
+ * 直接把它当成普通内容时刻会把静态卡的 7 秒展示压成「念完 + 2.8 秒」，
+ * 引用前 2 秒上屏、4 秒才念完的卡 6.8 秒就退场，反而比原来更早。
+ * baseExit 为 undefined（原规则决定留到段尾）时保持 undefined。
+ */
+export function statCardExitSec(input: {
+  startSec: number;
+  durationSec: number;
+  /** 原规则算出的自然退场时刻（undefined = 留到段尾） */
+  baseExit: number | undefined;
+  /** 大数字被念完的绝对秒数；undefined 表示定位不到、不影响退场 */
+  valueAtSec?: number;
+}): number | undefined {
+  const { startSec, durationSec, baseExit, valueAtSec } = input;
+  if (baseExit === undefined) return undefined;
+  if (valueAtSec === undefined || !Number.isFinite(valueAtSec)) return baseExit;
+  const timedExit = infoCardExitSec({ startSec, durationSec, lastContentSec: valueAtSec });
+  if (timedExit === undefined) return baseExit;
+  return Math.max(baseExit, timedExit);
+}
+
 /** 一段最多配几张信息卡 */
 export const MAX_INFO_CARDS = 3;
 /** 一张信息卡至少要讲到几句台词（给了句区间时）：一句就换卡等于跟着字幕闪 */
@@ -795,7 +890,9 @@ export function planInfoCardWindows(
 // v25：引文类卡支持浅色纸感主题（theme=paper）；主题进指纹，换主题必须重渲
 // v26：陈述卡强调词支持手绘标注（annotation：circle 圈注 / strike 删除线）；标注方式进指纹，换标注必须重渲
 // v27：数据卡支持可选图表（stat.chart：line 折线图 / pie 饼图）；图表在信息层里同样生效，故图层指纹一并升到 Lv13
-const CARD_RENDER_VERSION = 27;
+// v28：时间线卡未点亮节点提高可读性；对比卡长机构名放宽到 12 字（渲染端缩字号 / 省略号兜底）；
+//      数据卡大数字改等宽数字，count-up 落点对齐到台词念完前 1 帧（valueAtSec），故图层指纹一并升到 Lv14
+const CARD_RENDER_VERSION = 28;
 
 /** 只算影响画面的字段：参数不变就命中缓存 */
 export function cardFingerprint(spec: CardSpec, width: number, height: number, fps: number): string {
@@ -911,7 +1008,12 @@ const MAX_NOTE = 22;
 const MAX_COMPARE_TITLE = 20;
 /** 人物身份常带修饰语（「美国总统·幕后头号推手」），18 字不够 */
 const MAX_ROLE = 22;
-const MAX_COMPARE_NAME = 8;
+/**
+ * 对比卡栏名上限：机构全名常到 10~12 字（「韩国出版协会与出版学会」11 字），
+ * 8 字会把机构名截成「韩国出版协会与…」。放宽到 12 字后仍由渲染端按栏宽缩字号，
+ * 缩到下限还放不下才省略，不会再在数据阶段就把机构名砍断。
+ */
+const MAX_COMPARE_NAME = 12;
 /** 人物卡姓名要容下拉丁全名（Martin Shkreli 是 15 字），截断就认不出是谁 */
 const MAX_PERSON_NAME = 18;
 const MAX_TIMELINE_NODES = 4;
@@ -2066,10 +2168,11 @@ function timingSuffix(
   beats: { text: string; at: number }[] | undefined,
   compareAt: unknown,
   timelineAt?: (number | null)[],
+  valueAtSec?: number,
 ): string {
-  if (!beats && !compareAt && !timelineAt) return "";
+  if (!beats && !compareAt && !timelineAt && valueAtSec === undefined) return "";
   const hash = createHash("md5")
-    .update(JSON.stringify([beats ?? null, compareAt ?? null, timelineAt ?? null]))
+    .update(JSON.stringify([beats ?? null, compareAt ?? null, timelineAt ?? null, valueAtSec ?? null]))
     .digest("hex")
     .slice(0, 8);
   return `-t${hash}`;
@@ -2087,6 +2190,11 @@ export async function ensureCardVideo(
   const beats = resolveBeats(spec.beats, sentences ?? [], finalSec);
   const compareAt = compareTimes(spec.compare, sentences ?? [], finalSec);
   const timelineAt = timelineTimes(spec.timeline, sentences ?? []);
+  /*
+   * 这里不传 valueAtSec：ensureCardVideo 渲染的整卡从第 0 帧铺满整段（没有素材时的兜底），
+   * 按台词对齐会让大数字在十几秒里处于不可见状态，标题和说明文字却已经在屏上。
+   * 对齐只用于「等引用开始才上屏」的透明信息层（ensureCardLayer）与段落分镜（scenes.ts）。
+   */
   // 旧 spec 没有 animationStyle 时用当前全局档位；同时进临时指纹，避免切档后命中旧的缓存文件名
   const animStyle = specAnimationStyle(spec);
   // 时长变了产物就不一样：把它并进指纹，避免命中旧的短卡
@@ -2655,6 +2763,12 @@ export async function ensureCardLayer(
     ? { left: Math.max(0, rawCompareAt.left - startSec), right: Math.max(0, rawCompareAt.right - startSec) }
     : undefined;
   const timelineAt = timelineTimes(spec.timeline, sentences ?? [], startSec);
+  /*
+   * 数据卡大数字被念完的时刻：图层内 StatCard 的时间是段内绝对时间
+   * （组件按 startFrame = startSec × fps 对齐），所以这里不减去 startSec。
+   */
+  const valueAtRaw = statCard ? statValueEndSec(spec, sentences ?? []) : undefined;
+  const valueAtSec = valueAtRaw === undefined ? undefined : Math.max(0, valueAtRaw);
 
   /*
    * 退场时刻：最后一条分时内容出现后再留一会儿，接着淡出收起，把画面还给实拍。
@@ -2683,15 +2797,22 @@ export async function ensureCardLayer(
         })
       : undefined;
   /*
+   * 数据卡：大数字念完也算「最后一条内容」，但只延后不提前（见 statCardExitSec）。
+   */
+  const naturalExitFinal =
+    spec.kind === "info"
+      ? statCardExitSec({ startSec, durationSec: limitSec, baseExit: naturalExit, valueAtSec })
+      : naturalExit;
+  /*
    * 非末卡必须在前一张退场、下一张上屏之前收完（窗口已保证 limitSec - startSec ≥ 1.2 秒）：
    * 分时内容自然收场早于上限就用自然时刻，否则（内容拖到上限、或静态展示 7 秒撑出窗口）
    * 就在上限强制收。末卡沿用旧规则：undefined = 留到段尾。
    */
   const exitSec = mustExit
-    ? naturalExit !== undefined && naturalExit <= limitSec
-      ? naturalExit
+    ? naturalExitFinal !== undefined && naturalExitFinal <= limitSec
+      ? naturalExitFinal
       : roundTwo(limitSec)
-    : naturalExit;
+    : naturalExitFinal;
 
   /*
    * 时长进指纹：换段落时长就要重渲图层。
@@ -2708,13 +2829,16 @@ export async function ensureCardLayer(
    *   v10 同一段可按台词换多张信息卡：每张按自己的窗口上屏、到上限强制收场，后一张接着上。
    *   v11 数据卡柱子改为逐根生长 + 数值滚动，旧的静态柱状图层不能复用。
    *   v12 数据卡柱子上限 4→6 根，5~6 根改用紧凑行距，旧的柱状图层不能复用。
+   *   v13 数据卡可选图表（折线图 / 饼图）。
+   *   v14 数据卡大数字滚动按台词念完的时刻对齐（valueAtSec），落定前柱子不动；时间线卡未点亮项提亮、
+   *       对比卡长机构名先缩字号再省略 —— 旧图层里数字滚动过早、未点亮项看不清，一律重渲。
    * 不升版本就会一直命中那批旧图层。
    */
   const layerSpec: CardSpec = {
     ...spec,
     animationStyle: specAnimationStyle(spec),
     durationSec: finalSec,
-    fingerprint: `${spec.fingerprint ?? "raw"}${specAnimationStyle(spec) === "standard" ? "" : `-${specAnimationStyle(spec)}`}-Lv13-${Math.round(finalSec * 10)}${timingSuffix(beats, compareAt, timelineAt)}-s${Math.round(startSec * 10)}-x${exitSec ? Math.round(exitSec * 10) : 0}`,
+    fingerprint: `${spec.fingerprint ?? "raw"}${specAnimationStyle(spec) === "standard" ? "" : `-${specAnimationStyle(spec)}`}-Lv14-${Math.round(finalSec * 10)}${timingSuffix(beats, compareAt, timelineAt, valueAtSec)}-s${Math.round(startSec * 10)}-x${exitSec ? Math.round(exitSec * 10) : 0}`,
   };
   const dir = path.join(ctx.workspace, "cards");
   const file = path.join(dir, `${layerSpec.id}-${layerSpec.fingerprint}.webm`);
@@ -2735,6 +2859,7 @@ export async function ensureCardLayer(
     beats,
     compareAt,
     timelineAt,
+    valueAtSec,
     startSec,
     exitSec,
     width: ctx.options.width,

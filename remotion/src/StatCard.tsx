@@ -12,7 +12,14 @@ import {
 } from "./card-kit";
 import { motionProfile } from "./motion-profile";
 import { wrapPhrase } from "./text";
-import { fitStatBarSchedules, formatBarCount, peakGlowRadius, statBarState } from "./stat-motion-kit";
+import {
+  STAT_BAR_FIRST_DELAY_SEC,
+  fitStatBarSchedules,
+  formatBarCount,
+  peakGlowRadius,
+  statBarState,
+  statValueWindow,
+} from "./stat-motion-kit";
 import { CHART_MAX_POINTS, type ChartKind } from "./chart-kit";
 import { StatChart } from "./stat-charts";
 
@@ -60,6 +67,11 @@ export type StatCardProps = {
   transparent?: boolean;
   /** 透明层：整张卡在段内第几秒出现（由后端按数字出现的台词算） */
   startSec?: number;
+  /**
+   * 旁白把这个大数字念完的时刻（秒），与 frame 同一时间基准（透明层 / 整卡是段内绝对秒数，
+   * 段落分镜里是场景内秒数）。传了就让数字滚动落在这一刻前 1 帧；缺省沿用旧版固定 24 帧节奏。
+   */
+  valueAtSec?: number;
   /** 只对透明层生效：整张卡在段内第几秒前淡出退场 */
   exitSec?: number;
   /** 不画自带背景，交给 ParagraphScene 统一铺 StageBackdrop */
@@ -105,6 +117,7 @@ export const StatCard: React.FC<StatCardProps> = ({
   exitSec,
   bare = false,
   animationStyle,
+  valueAtSec,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
@@ -152,16 +165,34 @@ export const StatCard: React.FC<StatCardProps> = ({
    */
   const profile = motionProfile(animationStyle);
   const stagger = (frames: number) => (profile.style === "standard" ? frames : Math.round(frames * profile.stagger));
-  const barSchedules = fitStatBarSchedules(list.length, fps, startFrame, durationInFrames, animationStyle);
+  /*
+   * 大数字的滚动窗口：默认 start+4 ~ start+28；后端定位到「这个数字被念完」的时刻后，
+   * 落点对到那一刻前 1 帧（滚动最长仍是 24 帧）。非数字文案（「七成」「约数」）不参与对齐。
+   */
+  const valueWindow = statValueWindow(startFrame, fps, numeric ? valueAtSec : undefined, durationInFrames);
+  /*
+   * 按台词对齐时，柱子（以及图表）等大数字真正落定后再起：数字没出现之前柱子先动，
+   * 观众会先看到一屏空板。提前量仍沿用默认的 1.25 秒，对齐后整体后移。
+   */
+  const contentStart = valueWindow.aligned
+    ? Math.max(startFrame, valueWindow.endFrame + 2 - Math.round(STAT_BAR_FIRST_DELAY_SEC * fps))
+    : startFrame;
+  const barSchedules = fitStatBarSchedules(list.length, fps, contentStart, durationInFrames, animationStyle);
   const captionIn = springIn(frame, fps, startFrame, "spring", animationStyle);
-  const valueIn = springIn(frame, fps, startFrame + stagger(4), "spring", animationStyle);
+  const valueIn = springIn(
+    frame,
+    fps,
+    valueWindow.aligned ? valueWindow.startFrame : startFrame + stagger(4),
+    "spring",
+    animationStyle,
+  );
   const noteIn = springIn(frame, fps, startFrame + stagger(12), "spring", animationStyle);
   const plateIn = springIn(frame, fps, startFrame, "float", animationStyle);
   // 离场：文字 / 板子先淡，压暗罩后揭；没有 exitSec 时恒为 1
   const fade = exitFades(frame, fps, exitSec);
 
   /* 大数字从 0 滚到目标值，与「落定」缩放同步收束 */
-  const countIn = interpolate(frame, [startFrame + 4, startFrame + 28], [0, 1], {
+  const countIn = interpolate(frame, [valueWindow.startFrame, valueWindow.endFrame], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
     easing: Easing.out(Easing.cubic),
@@ -174,10 +205,22 @@ export const StatCard: React.FC<StatCardProps> = ({
   // 数字轻微上浮收束，读起来有「落定」的感觉
   // 落定缩放终值 1、初值 1.06：只缩「偏离终态」的幅度；standard 下与旧值完全一致
   const settleFrom = profile.style === "standard" ? 1.06 : 1 + 0.06 * profile.amplitude;
-  const settle = interpolate(frame - startFrame, [4, 30], [settleFrom, 1], {
-    extrapolateLeft: "clamp",
-    extrapolateRight: "clamp",
-  });
+  // 滚动起点到落点 + 2 帧内收完缩放；缺省窗口（start+4..start+28）下与旧版 [4, 30] 逐帧一致
+  const settle =
+    numeric && valueWindow.aligned
+      ? interpolate(
+          frame - valueWindow.startFrame,
+          [0, valueWindow.endFrame - valueWindow.startFrame + 2],
+          [settleFrom, 1],
+          {
+            extrapolateLeft: "clamp",
+            extrapolateRight: "clamp",
+          },
+        )
+      : interpolate(frame - startFrame, [4, 30], [settleFrom, 1], {
+          extrapolateLeft: "clamp",
+          extrapolateRight: "clamp",
+        });
 
   /*
    * 字号按「这段字占多宽」定：汉字宽≈字号，阿拉伯数字约半字宽，
@@ -232,6 +275,8 @@ export const StatCard: React.FC<StatCardProps> = ({
           fontWeight: 800,
           lineHeight: 1,
           letterSpacing: "-0.01em",
+          // 等宽数字：滚动时每位宽度不跳，落定瞬间不左右抖
+          fontVariantNumeric: "tabular-nums",
           whiteSpace: "nowrap",
           transform: `scale(${settle.toFixed(4)})`,
           transformOrigin: "left center",
@@ -289,7 +334,7 @@ export const StatCard: React.FC<StatCardProps> = ({
           points={chartPoints}
           accent={accent}
           width={width}
-          startFrame={startFrame}
+          startFrame={contentStart}
           durationInFrames={durationInFrames}
           compact={Boolean(beats && beats.length > 0)}
           animationStyle={animationStyle}

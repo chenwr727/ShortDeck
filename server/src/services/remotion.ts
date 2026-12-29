@@ -59,6 +59,8 @@ interface ClipOptions {
   compareAt?: { left: number; right: number };
   /** TimelineCard：每个节点各自的点亮时刻（秒）；null 表示该节点走固定节奏 */
   timelineAt?: (number | null)[];
+  /** StatCard：大数字被念完的时刻（秒），与 frame 同一时间基准；缺省按旧版固定节奏滚动 */
+  valueAtSec?: number;
   /** 只对透明层生效：整张卡在段内第几秒出现（0 表示段首） */
   startSec?: number;
   /** 只对透明层生效：整张卡在段内第几秒前淡出退场（缺省留到段尾） */
@@ -292,6 +294,10 @@ export function clipProps(options: ClipOptions, durationInFrames: number): Recor
   if (options.beats && options.beats.length > 0) props.beats = options.beats;
   if (options.compareAt) props.compareAt = options.compareAt;
   if (options.timelineAt) props.timelineAt = options.timelineAt;
+  // 大数字对齐台词：只认有限的非负数，缺省 / 非法值不产出字段（组件回落旧版固定节奏）
+  if (typeof options.valueAtSec === "number" && Number.isFinite(options.valueAtSec) && options.valueAtSec >= 0) {
+    props.valueAtSec = options.valueAtSec;
+  }
   if (options.startSec) props.startSec = options.startSec;
   if (options.exitSec && options.exitSec > 0) props.exitSec = options.exitSec;
   // 片头才有的钩子第二拍：默认不产出，非片头模板拿到也不认识
@@ -567,6 +573,8 @@ export interface SpecCardOptions extends CardOptions {
   compareAt?: { left: number; right: number };
   /** TimelineCard 各节点的点亮时刻，已在合成阶段按分句时间解析好 */
   timelineAt?: (number | null)[];
+  /** StatCard 大数字被念完的时刻（秒），已在合成阶段按分句时间定位好 */
+  valueAtSec?: number;
   /** 只对透明层生效：整张卡在段内第几秒出现（0 表示段首） */
   startSec?: number;
   /** 只对透明层生效：整张卡在段内第几秒前淡出退场 */
@@ -607,6 +615,7 @@ export function specClipOptions(options: SpecCardOptions): ClipOptions {
     beats: options.beats,
     compareAt: options.compareAt,
     timelineAt: options.timelineAt,
+    valueAtSec: options.valueAtSec,
     startSec: options.startSec,
     exitSec: options.exitSec,
     // 片头钩子第二拍：renderCard 曾漏掉这一项，导致片头视频只有静态标题、静帧预览却正常

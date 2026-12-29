@@ -188,7 +188,8 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
               <div style={{ flexShrink: 0, minWidth: Math.round(width * 0.15) }}>
                 <div
                   style={{
-                    color: active ? accent : "rgba(255,255,255,0.3)",
+                    // 未点亮也要读得清：保留主色强调「到哪了」，但不把未到的节点压到看不见
+                    color: active ? accent : "rgba(255,255,255,0.6)",
                     fontSize: timeSize,
                     fontWeight: 600,
                     letterSpacing: "0.06em",
@@ -200,11 +201,11 @@ export const TimelineCard: React.FC<TimelineCardProps> = ({
 
               <div
                 style={{
-                  color: active ? "#f5f7ff" : "rgba(245,247,255,0.28)",
+                  color: active ? "#f5f7ff" : "rgba(245,247,255,0.55)",
                   fontSize: textSize,
                   fontWeight: 500,
                   lineHeight: dense ? 1.34 : 1.42,
-                  opacity: 0.35 + appear * 0.65,
+                  opacity: 0.72 + appear * 0.28,
                   transform: `translateX(${snapPx((1 - appear) * 12)}px)`,
                 }}
               >

@@ -56,6 +56,59 @@ export function statBarSchedule(index: number, fps: number, startFrame = 0): Sta
 /** 大数字滚动 + 落定缩放收完所需的帧数（相对 startFrame）：这之前柱子不动 */
 export const STAT_VALUE_SETTLE_FRAMES = 32;
 
+/** 大数字滚动开始的帧（相对 startFrame）：板子入场 4 帧后才开始数 */
+export const STAT_VALUE_LEAD_FRAMES = 4;
+/** 大数字从 0 滚到目标值的默认帧数（start+4 ~ start+28） */
+export const STAT_VALUE_COUNT_FRAMES = 24;
+/** 按台词对齐时，落定比「念完」早的帧数：滚动尾帧不压着语音 */
+export const STAT_VALUE_EARLY_FRAMES = 1;
+
+export type StatValueWindow = {
+  /** 滚动起点帧：这一帧起数字从 0 开始数（透明度也此时入场） */
+  startFrame: number;
+  /** 滚动落点帧：这一帧起显示最终值 */
+  endFrame: number;
+  /** 是否按台词落点对齐；false = 旧版固定节奏（start+4 ~ start+28） */
+  aligned: boolean;
+};
+
+/**
+ * 大数字 count-up 的滚动窗口。
+ *
+ * 缺省（不传 valueAtSec）沿用旧版：板子入场后 start+4 起滚、start+28 落定。
+ * 传了 valueAtSec（旁白把大数字念完的时刻，与 startFrame / frame 同一时间基准，0 = 本层起点）
+ * 就把落点对到那一刻前 1 帧（STAT_VALUE_EARLY_FRAMES），滚动最长仍是 24 帧；
+ * 念完得比板子入场还早（来不及对齐）时退回旧版节奏，不把窗口压成 0 帧。
+ * 传了 totalFrames（本段时间轴总帧数）时落点不越过 totalFrames - 1：
+ * 超出会被片段末尾截断，数字永远停在滚动中途、落不到终值，宁可提前落定。
+ */
+export function statValueWindow(
+  startFrame: number,
+  fps: number,
+  valueAtSec?: number,
+  totalFrames?: number,
+): StatValueWindow {
+  const safeFps = Math.max(1, Number.isFinite(fps) && fps > 0 ? fps : 24);
+  const start = Math.round(Math.max(0, startFrame));
+  const legacy: StatValueWindow = {
+    startFrame: start + STAT_VALUE_LEAD_FRAMES,
+    endFrame: start + STAT_VALUE_LEAD_FRAMES + STAT_VALUE_COUNT_FRAMES,
+    aligned: false,
+  };
+  if (valueAtSec === undefined || !Number.isFinite(valueAtSec)) return legacy;
+  let endFrame = Math.round(Math.max(0, valueAtSec) * safeFps) - STAT_VALUE_EARLY_FRAMES;
+  if (totalFrames !== undefined && Number.isFinite(totalFrames) && totalFrames > 0) {
+    endFrame = Math.min(endFrame, Math.max(0, Math.round(totalFrames) - 1));
+  }
+  // 至少留 2 帧滚动，否则等于直接跳出终值，不如按旧节奏滚完
+  if (endFrame < start + STAT_VALUE_LEAD_FRAMES + 2) return legacy;
+  return {
+    startFrame: Math.max(start + STAT_VALUE_LEAD_FRAMES, endFrame - STAT_VALUE_COUNT_FRAMES),
+    endFrame,
+    aligned: true,
+  };
+}
+
 /** 压缩后的一组时间参数（都相对 start） */
 type BarFit = {
   delay: number;

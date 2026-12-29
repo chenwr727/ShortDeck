@@ -16,10 +16,13 @@ import {
   parseBarValue,
   resolveBeats,
   resolveQuote,
+  statCardExitSec,
+  statValueEndSec,
   timelineTimes,
   unitOf,
   type DraftInfoCard,
 } from "./cards.js";
+import type { CardSpec } from "../types.js";
 
 const ACCENT = "#ff5a3c";
 
@@ -148,6 +151,31 @@ test("对比卡缺任一侧都不成立", () => {
 
   const emptyStance = { ...compareDraft, right: { name: "鲁比奥", stance: "  " } };
   assert.equal(draftInfoToSpec(emptyStance, ACCENT, 5, 2), null);
+});
+
+test("对比卡长机构名不再被截成省略号：11 字全名完整保留，超过 12 字才截", () => {
+  const full = draftInfoToSpec(
+    {
+      ...compareDraft,
+      left: { name: "熊津集团", stance: "说用途还是藏买家", quote: "熊津" },
+      right: { name: "韩国出版协会与出版学会", stance: "呼吁立法", quote: "呼吁立法" },
+    },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.ok(full?.compare);
+  assert.equal(full.compare.right.name, "韩国出版协会与出版学会");
+  // 超过 12 字才截，且保留省略号提示还有内容
+  const tooLong = draftInfoToSpec(
+    { ...compareDraft, right: { name: "韩国出版协会与出版学会联合全国出版社联名呼吁立法", stance: "呼吁立法" } },
+    ACCENT,
+    5,
+    2,
+  );
+  assert.ok(tooLong?.compare);
+  assert.ok([...tooLong.compare.right.name].length <= 13);
+  assert.ok(tooLong.compare.right.name.endsWith("…"), "超过上限时补省略号");
 });
 
 test("对比卡保留备注，并清理超长文本", () => {
@@ -1629,6 +1657,21 @@ test("信息卡在最后一条内容之后退场，不再整段常驻", () => {
   assert.equal(infoCardExitSec({ startSec: 0, durationSec: 0 }), undefined);
 });
 
+test("数据卡退场：大数字念完只把退场往后推，不会让静态卡比原来的 7 秒展示更早收", () => {
+  // 静态卡（没有要点）第 5 秒上屏、段长 20 秒：原规则 5 + 7 = 12 秒收
+  const base = infoCardExitSec({ startSec: 5, durationSec: 20 });
+  assert.equal(base, 12);
+  // 数字 8.5 秒才念完：念完 + 2.8 = 11.3，比原退场 12 早 → 取 12，不退更早
+  assert.equal(statCardExitSec({ startSec: 5, durationSec: 20, baseExit: base, valueAtSec: 8.5 }), 12);
+  // 数字 13 秒才念完：13 + 2.8 = 15.8，晚于原退场 → 推到 15.8，数字念完还有 2.8 秒可读
+  assert.equal(statCardExitSec({ startSec: 5, durationSec: 20, baseExit: base, valueAtSec: 13 }), 15.8);
+  // 定位不到大数字 / 原规则决定留到段尾：保持原样
+  assert.equal(statCardExitSec({ startSec: 5, durationSec: 20, baseExit: base }), 12);
+  assert.equal(statCardExitSec({ startSec: 5, durationSec: 20, baseExit: undefined, valueAtSec: 13 }), undefined);
+  // 数字念完已贴近段尾（20 - (18 + 2.8) < 0）：退回原规则，不产生半个淡出
+  assert.equal(statCardExitSec({ startSec: 5, durationSec: 20, baseExit: base, valueAtSec: 18 }), 12);
+});
+
 /**
  * 数据卡等大数字被念到才上屏，此前说过的要点不能在上屏那一刻「补课」式地一起弹出来
  * （P1 里 1.87s / 3.07s 说的两条被夹到 7.65s 上屏时同时出现，一屏扎堆的旧话）。
@@ -1795,6 +1838,150 @@ test("resolveQuote：词文本拼不回正文且长度不同时退回字位估�
   ];
   // 退回旧逻辑：去标点正文「涨了40%很猛」共 7 字，「很猛」在第 5 字 → 1 + 4 × 5/7
   assert.equal(resolveQuote("很猛", sentences), 3.86);
+});
+
+// ——— 数据卡大数字滚动对齐台词（statValueEndSec） ———
+
+/** 造一张带 statQuote 的数据卡（只测定位，不走 draft 清洗） */
+const statSpecOf = (value: string, statQuote: string | undefined): CardSpec =>
+  ({
+    id: "info-1-1-StatCard",
+    kind: "info",
+    compositionId: "StatCard",
+    paragraph: 1,
+    title: "数据",
+    label: "数据",
+    accent: ACCENT,
+    durationSec: 10,
+    stat: { value },
+    ...(statQuote ? { statQuote } : {}),
+  }) as CardSpec;
+
+test("statValueEndSec：取大数字最后一个字所在词的结束时刻（词级时间戳）", () => {
+  const sentences = [
+    {
+      text: "韩国出版协会刚做了摸底：121家受访出版社里，28家承认近三年收过这种单。",
+      start: 15.01,
+      duration: 7.848,
+      words: [
+        { text: "韩国", start: 0.096, end: 0.432 },
+        { text: "出版", start: 0.444, end: 0.779 },
+        { text: "协会", start: 0.791, end: 1.242 },
+        { text: "刚", start: 1.265, end: 1.45 },
+        { text: "做", start: 1.45, end: 1.566 },
+        { text: "了", start: 1.566, end: 1.636 },
+        { text: "摸底", start: 1.647, end: 2.099 },
+        { text: "121家", start: 2.388, end: 3.314 },
+        { text: "受访", start: 3.337, end: 3.673 },
+        { text: "出版社", start: 3.673, end: 4.24 },
+        { text: "里", start: 4.24, end: 4.425 },
+        { text: "28家", start: 4.641, end: 5.278 },
+        { text: "承认", start: 5.289, end: 5.729 },
+        { text: "近", start: 5.81, end: 6.018 },
+        { text: "三", start: 6.019, end: 6.25 },
+        { text: "年", start: 6.25, end: 6.482 },
+        { text: "收", start: 6.505, end: 6.678 },
+        { text: "过", start: 6.678, end: 6.771 },
+        { text: "这种", start: 6.782, end: 7.083 },
+        { text: "单", start: 7.083, end: 7.315 },
+      ],
+    },
+  ];
+  const spec = statSpecOf("28家", "121家受访出版社里，28家承认近三年收过这种单");
+  // 15.01 + 5.278 = 20.288 → 20.29（不是引用起点 15.01，也不是「121家」念完的 18.32）
+  assert.equal(statValueEndSec(spec, sentences), 20.29);
+});
+
+test("statValueEndSec：大数字跨两个词时取末端那个词的 end（10万种 → 种）", () => {
+  // 真实句子的词级时间戳：10万 与 种 是两个词，value「10万种」的终点是「种」念完
+  const sentences = [
+    {
+      text: "韩国连锁书店教保文库，今年以来就接到约10家美英企业的询盘，最高一张单，要10万种书目。",
+      start: 38.45,
+      duration: 9.0,
+      words: [
+        { text: "韩国", start: 0.1, end: 0.43 },
+        { text: "连锁", start: 0.44, end: 0.79 },
+        { text: "书店", start: 0.8, end: 1.15 },
+        { text: "教保", start: 1.17, end: 1.45 },
+        { text: "文库", start: 1.46, end: 1.91 },
+        { text: "今年", start: 2.24, end: 2.54 },
+        { text: "以来", start: 2.55, end: 2.98 },
+        { text: "就", start: 3.07, end: 3.21 },
+        { text: "接到", start: 3.22, end: 3.52 },
+        { text: "约", start: 3.54, end: 3.7 },
+        { text: "10家", start: 3.71, end: 4.11 },
+        { text: "美", start: 4.14, end: 4.3 },
+        { text: "英", start: 4.3, end: 4.46 },
+        { text: "企业", start: 4.47, end: 4.76 },
+        { text: "的", start: 4.76, end: 4.83 },
+        { text: "询盘", start: 4.84, end: 5.35 },
+        { text: "最高", start: 5.55, end: 5.93 },
+        { text: "一", start: 5.94, end: 6.06 },
+        { text: "张", start: 6.06, end: 6.25 },
+        { text: "单", start: 6.25, end: 6.45 },
+        { text: "要", start: 6.66, end: 6.83 },
+        { text: "10万", start: 6.84, end: 7.27 },
+        { text: "种", start: 7.27, end: 7.41 },
+        { text: "书目", start: 7.42, end: 7.86 },
+      ],
+    },
+  ];
+  assert.equal(statValueEndSec(statSpecOf("10万种", "最高一张单，要10万种书目"), sentences), 45.86);
+  // 只念到「10万」不算完：「10万种」的终点必须是 种 的结束
+  assert.notEqual(statValueEndSec(statSpecOf("10万种", "最高一张单，要10万种书目"), sentences), 45.72);
+});
+
+test("statValueEndSec：只在 statQuote 片段内定位，不会误配到同句更早的另一个数字", () => {
+  const sentences = [
+    {
+      text: "航运记录保守统计，至少31批，约851吨。",
+      start: 15.43,
+      duration: 6.4,
+      words: [
+        { text: "航运", start: 0.1, end: 0.48 },
+        { text: "记录", start: 0.49, end: 0.82 },
+        { text: "保守", start: 0.85, end: 1.15 },
+        { text: "统计", start: 1.16, end: 1.64 },
+        { text: "至少", start: 1.89, end: 2.26 },
+        { text: "31", start: 2.28, end: 2.76 },
+        { text: "批", start: 2.76, end: 3.06 },
+        { text: "约", start: 3.29, end: 3.46 },
+        { text: "851吨", start: 3.48, end: 4.48 },
+      ],
+    },
+  ];
+  // quote 是「至少31批，约851吨」，value「851吨」落在 quote 内 → 15.43 + 4.48
+  assert.equal(statValueEndSec(statSpecOf("851吨", "至少31批，约851吨"), sentences), 19.91);
+  // value 写的数不在 quote 里：返回 undefined，不猜
+  assert.equal(statValueEndSec(statSpecOf("41.4万册", "至少31批，约851吨"), sentences), undefined);
+});
+
+test("statValueEndSec：没有词时间戳时按句内字位比例估算；没有时长就不猜", () => {
+  const sentences = [{ text: "收到单子的28家呢？", start: 10, duration: 2 }];
+  const spec = statSpecOf("28家", "收到单子的28家呢");
+  // 去标点 9 字（收到单子的28家呢），value 末字落在第 8 字 → 10 + 2 × 8/9 = 11.78
+  assert.equal(statValueEndSec(spec, sentences), 11.78);
+  // 连句子时长都没有（老调用方）：返回 undefined，组件回落旧版固定节奏
+  assert.equal(statValueEndSec(spec, [{ text: "收到单子的28家呢？", start: 10 }]), undefined);
+});
+
+test("statValueEndSec：文案与 TTS 读法对不上（阿拉伯数字 vs 中文读法）时返回 undefined，不瞎对齐", () => {
+  const sentences = [
+    {
+      text: "今年一到十一月，中国汽车出口一千零三十点三万辆。",
+      start: 3,
+      duration: 5,
+      words: [{ text: "一千零三十点三万辆", start: 1.2, end: 2.4 }],
+    },
+  ];
+  assert.equal(statValueEndSec(statSpecOf("1030.3万辆", "中国汽车出口一千零三十点三万辆"), sentences), undefined);
+  // 非数据卡 / 没有 statQuote / 没有 value 一律不参与
+  assert.equal(statValueEndSec(statSpecOf("28家", undefined), sentences), undefined);
+  assert.equal(
+    statValueEndSec({ ...statSpecOf("28家", "收到单子的28家呢"), compositionId: "StatementCard" }, sentences),
+    undefined,
+  );
 });
 
 test("数据卡图表：chart.kind=line/pie 保留并清洗 points（标签、数值、单位）；缺省 points 复用 bars；非法 kind 丢弃", () => {

@@ -13,6 +13,7 @@ import {
   draftInfoToSpec,
   resolveBeats,
   resolveQuote,
+  statValueEndSec,
   timelineTimes,
 } from "./cards.js";
 import type { BeatSentence } from "./cards.js";
@@ -83,8 +84,9 @@ export const SCENE_OVERLAP_SEC = 0.35;
  * v12：引文类卡支持浅色纸感主题（theme=paper 自带纸底，段落里与深色卡深浅交替），旧场景视频必须重渲。
  * v13：陈述卡强调词的手绘标注新增 circle（圈注）/ strike（删除线），旧分镜场景视频必须重渲。
  * v14：新增槽轮文字场景 WheelCard（候选词绕 3D 圆环减速落定到答案），旧分镜视频必须重渲。
+ * v15：数据卡大数字滚动按台词念完的时刻对齐（valueAtSec）；时间线卡未点亮项提亮、对比卡长机构名自适应，旧分镜视频必须重渲。
  */
-export const SCENE_RENDER_VERSION = 14;
+export const SCENE_RENDER_VERSION = 15;
 
 /** 纸感主题的卡片自己铺纸底（覆盖段落共享的深色背景），所以这几类场景不能是 bare */
 const THEMED_SCENES = new Set<string>(["StatementCard", "UnderlineCard"]);
@@ -950,6 +952,14 @@ export function buildParagraphScene(
       case "StatCard":
         if (spec.stat) props.stat = spec.stat;
         if (beats) props.beats = beats;
+        /*
+         * 大数字滚动落点对齐台词：localSentences 已换算成场景内秒数（startFrame = 0），
+         * 所以 valueAtSec 直接用定位结果，不再减 startSec。定位不到就不传，组件走旧版节奏。
+         */
+        {
+          const valueAt = statValueEndSec(spec, localSentences);
+          if (valueAt !== undefined) props.valueAtSec = Math.max(0, valueAt);
+        }
         break;
       case "WheelCard": {
         if (spec.wheel?.items?.length) {

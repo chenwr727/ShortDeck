@@ -17,7 +17,15 @@ const fitStatBarSchedules = kit.fitStatBarSchedules as (
   fps: number,
   startFrame?: number,
   totalFrames?: number,
+  animationStyle?: string,
 ) => FitSchedule[];
+type ValueWindow = { startFrame: number; endFrame: number; aligned: boolean };
+const statValueWindow = kit.statValueWindow as (
+  startFrame: number,
+  fps: number,
+  valueAtSec?: number,
+  totalFrames?: number,
+) => ValueWindow;
 
 const fps = 24;
 const start = 48; // 数据卡上屏帧
@@ -229,6 +237,66 @@ test("自适应时间表：1.5~2 秒的短分镜（36/48 帧）仍等大数字�
   for (const total of [36, 48]) {
     for (const s of fitStatBarSchedules(4, fps, 0, total)) assert.ok(s.fillStart >= 26, `fillStart ${s.fillStart}`);
   }
+});
+
+test("大数字滚动窗口：不传对齐时刻时与旧版逐帧一致（start+4 ~ start+28）", () => {
+  assert.deepEqual(statValueWindow(start, fps), { startFrame: start + 4, endFrame: start + 28, aligned: false });
+  // 非法值同样回落旧版，不产出畸形窗口
+  for (const bad of [undefined, Number.NaN, Number.POSITIVE_INFINITY, -1]) {
+    const w = statValueWindow(start, fps, bad);
+    assert.equal(w.aligned, false, `valueAtSec=${String(bad)} 应回落旧版`);
+    assert.equal(w.endFrame - w.startFrame, 24);
+  }
+});
+
+test("大数字滚动窗口：传了念完时刻就落在该时刻前 1 帧，滚动最长 24 帧", () => {
+  // 透明层：板子第 2 秒上屏（start=48），数字 4.64s 念完 → 对齐终值落点 4.625s（少 1 帧）
+  const w = statValueWindow(48, 24, 4.64);
+  assert.equal(w.aligned, true);
+  assert.equal(w.endFrame, Math.round(4.64 * 24) - 1);
+  assert.equal(w.endFrame - w.startFrame, 24);
+  assert.ok(w.startFrame >= 48 + 4);
+  // 念完得很晚（24 秒）：同样只滚 24 帧，滚动窗口跟着后移而不是拉长
+  const late = statValueWindow(0, 24, 24);
+  assert.equal(late.endFrame, Math.round(24 * 24) - 1);
+  assert.equal(late.endFrame - late.startFrame, 24);
+  // 段落分镜：场景内 0.5s 就念完（start=0）→ 窗口整体落在 0.5s 之前，而不是场景一开始就滚
+  const scene = statValueWindow(0, 24, 0.5);
+  assert.equal(scene.aligned, true);
+  assert.equal(scene.endFrame, 11);
+  assert.equal(scene.startFrame, Math.max(4, 11 - 24));
+  assert.ok(scene.startFrame < scene.endFrame);
+});
+
+test("大数字滚动窗口：念完得比板子入场还早（来不及对齐）时退回旧版固定节奏", () => {
+  // 板子 2 秒才上屏，数字 1 秒就念完了
+  const tooEarly = statValueWindow(48, 24, 1);
+  assert.equal(tooEarly.aligned, false);
+  assert.equal(tooEarly.startFrame, 48 + 4);
+  assert.equal(tooEarly.endFrame, 48 + 28);
+  // 恰好只够 1 帧滚动也算来不及：至少留 2 帧从 0 数到终值
+  const oneFrame = statValueWindow(48, 24, (48 + 4 + 1) / 24);
+  assert.equal(oneFrame.aligned, false);
+});
+
+test("大数字滚动窗口：台词落点超出片段长度时不越界，提前在片尾前落定", () => {
+  // 段落分镜只有 2 秒（48 帧），数字要到 5 秒才念完（比如跨场后续才来）：落点钉在最后一帧
+  const clipped = statValueWindow(0, 24, 5, 48);
+  assert.equal(clipped.aligned, true);
+  assert.equal(clipped.endFrame, 47);
+  assert.ok(clipped.startFrame >= 4 && clipped.startFrame < clipped.endFrame);
+  // 充足时长时 totalFrames 不改变结果（与不传一致）
+  assert.deepEqual(statValueWindow(48, 24, 4.64, 240), statValueWindow(48, 24, 4.64));
+  // 非法 totalFrames 忽略
+  assert.deepEqual(statValueWindow(48, 24, 4.64, Number.NaN), statValueWindow(48, 24, 4.64));
+});
+
+test("大数字对齐后柱子不抢在数字前面：滚动窗口终点之后的 2 帧内仍不动", () => {
+  const window = statValueWindow(start, fps, 4.64);
+  const contentStart = Math.max(start, window.endFrame + 2 - Math.round(kit.STAT_BAR_FIRST_DELAY_SEC * fps));
+  const bars = fitStatBarSchedules(4, fps, contentStart, 200, undefined);
+  assert.ok(bars[0]!.labelFrame >= window.endFrame, "第一根柱子不得早于大数字落定");
+  for (const bar of bars) assert.ok(bar.landFrame <= 199);
 });
 
 test("自适应时间表：叠加层按绝对帧起点计算剩余时长（budget = total - startFrame），绝不越过段落尾", () => {
