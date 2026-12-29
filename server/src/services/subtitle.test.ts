@@ -9,6 +9,7 @@ import {
   applyAssStamp,
   assFocusEntry,
   buildAss,
+  buildAssShadowText,
   buildCueMarks,
   charsPerLine,
   escapeAssText,
@@ -17,8 +18,10 @@ import {
   hexToAssColour,
   formatAssTime,
   SUBTITLE_RISE_MS,
+  SUBTITLE_SHADOW_LAYERS,
   SUBTITLE_STAMP_FROM_SCALE,
   SUBTITLE_STAMP_MS,
+  SUBTITLE_TEXT_COLOUR,
   MAX_SUBTITLE_LINES,
   markPlainText,
   splitLongCue,
@@ -375,7 +378,7 @@ test("有关键词词时间时：念到之前保持白色，到点用 \\t 过渡
       { at: 4, time: 12 },
     ],
   });
-  assert.equal(out, "今天买了{\\1c&HFFFFFF&\\t(2000,2140,\\1c&H3C5AFF&)}苹果{\\r}");
+  assert.equal(out, "今天买了{\\1c&HEAF1F4&\\t(2000,2140,\\1c&H3C5AFF&)}苹果{\\r}");
   // 句首就念到的词（相对时间 <= 80ms）直接上色，不额外延迟
   const atStart = applyAssHighlight("苹果很贵", ["苹果"], "#ff5a3c", {
     start: 10,
@@ -426,7 +429,7 @@ test("字幕动效 pop：按词时间逐词弹入并保留关键词时间高亮"
     "Dialogue: 0,0:00:10.00,0:00:13.00,Subtitle,,0,0,0,," +
       "{\\alpha&HFF&\\fscx88\\fscy88\\t(100,260,\\alpha&H00&\\fscx100\\fscy100)}今天买了{\\r}" +
       "{\\alpha&HFF&\\fscx88\\fscy88\\t(2000,2160,\\alpha&H00&\\fscx100\\fscy100)}" +
-      "{\\1c&HFFFFFF&\\t(2000,2140,\\1c&H3C5AFF&)}苹果{\\r}",
+      "{\\1c&HEAF1F4&\\t(2000,2140,\\1c&H3C5AFF&)}苹果{\\r}",
   );
   // 没有词时间时整句一起弹入
   const noMarks = buildAss(
@@ -454,7 +457,7 @@ test("字幕动效 pop：高亮词不在词首时按原区间切色", () => {
     ["817台"],
     "#ff5a3c",
   );
-  assert.ok(out.includes("卖了{\\1c&HFFFFFF&\\t(500,640,\\1c&H3C5AFF&)}817台{\\r}"), out);
+  assert.ok(out.includes("卖了{\\1c&HEAF1F4&\\t(500,640,\\1c&H3C5AFF&)}817台{\\r}"), out);
 });
 
 test("字幕动效 focus：按词时间逐词虚焦聚焦，关键词到点高亮不变，pop off 都不受影响", () => {
@@ -499,7 +502,7 @@ test("字幕动效 focus：按词时间逐词虚焦聚焦，关键词到点高�
     "Dialogue: 0,0:00:10.00,0:00:13.00,Subtitle,,0,0,0,," +
       `{\\alpha&HFF&\\blur6\\fscx94\\fscy94${FOCUS_AT_100}}今天买了{\\r}` +
       `{\\alpha&HFF&\\blur6\\fscx94\\fscy94${FOCUS_AT_2000}}` +
-      "{\\1c&HFFFFFF&\\t(2000,2140,\\1c&H3C5AFF&)}苹果{\\r}",
+      "{\\1c&HEAF1F4&\\t(2000,2140,\\1c&H3C5AFF&)}苹果{\\r}",
   );
   // 没有词时间：整句一起从虚焦到清晰
   const noMarks = buildAss(
@@ -535,7 +538,7 @@ test("字幕动效 focus：折行后的词块与关键词切色（高亮不在�
     ["817台"],
     "#ff5a3c",
   );
-  assert.ok(out.includes("卖了{\\1c&HFFFFFF&\\t(500,640,\\1c&H3C5AFF&)}817台{\\r}"), out);
+  assert.ok(out.includes("卖了{\\1c&HEAF1F4&\\t(500,640,\\1c&H3C5AFF&)}817台{\\r}"), out);
   // 折行符 \N 留在词块尾，块内每个词各自带一次入场标签
   const wrapped = applyAssFocus(
     "今天买了\\N苹果",
@@ -620,7 +623,7 @@ test("字幕动效 rise：整条文字从遮罩下方升入，关键词只换色
     "#ff5a3c",
     box,
   );
-  assert.ok(withHl.includes("{\\1c&HFFFFFF&\\t(2000,2140,\\1c&H3C5AFF&)}苹果{\\1c&HFFFFFF&}"), withHl);
+  assert.ok(withHl.includes("{\\1c&HEAF1F4&\\t(2000,2140,\\1c&H3C5AFF&)}苹果{\\1c&HEAF1F4&}"), withHl);
   assert.ok(!withHl.includes("\\r"), "rise 里不能出现 \\r，否则会把 \\move 和 \\clip 一起重置");
   // 遮罩头部只出现一次
   assert.equal(withHl.split("\\move(").length - 1, 1);
@@ -662,11 +665,11 @@ test("字幕动效 karaoke：按词时间逐词扫描填色，首词前空档用
     },
     "#ff5a3c",
   );
-  assert.equal(out, "{\\1c&H3C5AFF&\\2c&HFFFFFF&}{\\k20}{\\kf60}今天{\\kf60}买了{\\kf160}苹果");
+  assert.equal(out, "{\\1c&H3C5AFF&\\2c&HEAF1F4&}{\\k20}{\\kf60}今天{\\kf60}买了{\\kf160}苹果");
   // 没有词时间：整句在 cue 时长内一次扫完
   assert.equal(
     applyAssKaraoke("就这一句", { start: 2, end: 4 }, "#ff5a3c"),
-    "{\\1c&H3C5AFF&\\2c&HFFFFFF&}{\\kf200}就这一句",
+    "{\\1c&H3C5AFF&\\2c&HEAF1F4&}{\\kf200}就这一句",
   );
   // 非法主色退回默认橙色，不产出坏标签
   assert.ok(applyAssKaraoke("就这一句", { start: 2, end: 4 }, "bad").includes("\\1c&H3C5AFF&"));
@@ -695,7 +698,7 @@ test("字幕动效 karaoke：按词时间逐词扫描填色，首词前空档用
     "karaoke",
   );
   const line = ass.split("\n").find((entry) => entry.startsWith("Dialogue:")) ?? "";
-  assert.ok(line.endsWith("{\\1c&H3C5AFF&\\2c&HFFFFFF&}{\\kf200}就这一句"), line);
+  assert.ok(line.endsWith("{\\1c&H3C5AFF&\\2c&HEAF1F4&}{\\kf200}就这一句"), line);
   assert.ok(!line.includes("\\t("), "karaoke 全程是主色，不该再叠加关键词的白色→主色过渡");
 });
 
@@ -747,12 +750,12 @@ test("karaoke 两行无词时间：每个物理行各自一个 \\kf，\\N 不占
   // 第一行 5 个正文字、第二行 4 个正文字，总时长 2s = 200cs → 111 + 89cs；\N 在标签外
   assert.equal(
     applyAssKaraoke("同样的预算\\N能出好片", { start: 5, end: 7 }, "#ff5a3c"),
-    "{\\1c&H3C5AFF&\\2c&HFFFFFF&}{\\kf111}同样的预算\\N{\\kf89}能出好片",
+    "{\\1c&H3C5AFF&\\2c&HEAF1F4&}{\\kf111}同样的预算\\N{\\kf89}能出好片",
   );
   // 标点不占权重：两行各 6 / 4 个正文字（第二行行首逗号与句末标点不计）→ 120 + 80cs
   assert.equal(
     applyAssKaraoke("今天买了苹果\\N，真的很贵", { start: 5, end: 7 }, "#ff5a3c"),
-    "{\\1c&H3C5AFF&\\2c&HFFFFFF&}{\\kf120}今天买了苹果\\N{\\kf80}，真的很贵",
+    "{\\1c&H3C5AFF&\\2c&HEAF1F4&}{\\kf120}今天买了苹果\\N{\\kf80}，真的很贵",
   );
   // \N 绝不能出现在 {\kf..} 标签内部（否则换行会占扫描时长/吞掉下一行开头）
   for (const sample of [
@@ -776,7 +779,7 @@ test("karaoke 两行无词时间：每个物理行各自一个 \\kf，\\N 不占
     },
     "#ff5a3c",
   );
-  assert.equal(out, "{\\1c&H3C5AFF&\\2c&HFFFFFF&}{\\k50}{\\kf50}今天{\\kf100}买了");
+  assert.equal(out, "{\\1c&H3C5AFF&\\2c&HEAF1F4&}{\\k50}{\\kf50}今天{\\kf100}买了");
   // 首词锚点晚于 cue.end（过期）：直接主色，不带扫描标签
   const drifted = applyAssKaraoke(
     "今天买了",
@@ -790,7 +793,7 @@ test("karaoke 两行无词时间：每个物理行各自一个 \\kf，\\N 不占
     },
     "#ff5a3c",
   );
-  assert.equal(drifted, "{\\1c&H3C5AFF&\\2c&HFFFFFF&}{\\kf0}今天{\\kf0}买了");
+  assert.equal(drifted, "{\\1c&H3C5AFF&\\2c&HEAF1F4&}{\\kf0}今天{\\kf0}买了");
 });
 
 test("stamp 只盖关键词本字：命中区间里的逗号/空白/折行保持静态白字，描边仍可见", () => {
@@ -809,19 +812,19 @@ test("stamp 只盖关键词本字：命中区间里的逗号/空白/折行保持
   assert.equal(
     out,
     `{\\1c&H3C5AFF&\\1a&HFF&\\fscx${fromScale}\\fscy${fromScale}\\t(100,${100 + SUBTITLE_STAMP_MS},\\1a&H00&\\fscx100\\fscy100)}苹果` +
-      `{\\1c&HFFFFFF&\\1a&H00&\\fscx100\\fscy100}，` +
+      `{\\1c&HEAF1F4&\\1a&H00&\\fscx100\\fscy100}，` +
       `{\\1c&H3C5AFF&\\1a&HFF&\\fscx${fromScale}\\fscy${fromScale}\\t(600,${600 + SUBTITLE_STAMP_MS},\\1a&H00&\\fscx100\\fscy100)}香蕉` +
-      "{\\1c&HFFFFFF&\\1a&H00&\\fscx100\\fscy100}",
+      "{\\1c&HEAF1F4&\\1a&H00&\\fscx100\\fscy100}",
   );
   assert.ok(
-    out.includes("}苹果{\\1c&HFFFFFF&\\1a&H00&\\fscx100\\fscy100}，{\\1c&H3C5AFF&"),
+    out.includes("}苹果{\\1c&HEAF1F4&\\1a&H00&\\fscx100\\fscy100}，{\\1c&H3C5AFF&"),
     "逗号必须在两枚章的标签之外",
   );
   // 不用整字透明的 \alpha，只用 \1a 藏填充 → 描边与阴影不会被一起藏掉
   assert.ok(!out.includes("\\alpha"), out);
   // 跨 \N 的关键词：\N 原样静态保留，各行关键词本字分别盖章；\N 不在任何动效块内
   const wrapped = applyAssStamp("今天买了苹果\\N香蕉真贵", cue, ["苹果香蕉"], "#ff5a3c");
-  assert.ok(wrapped.includes("苹果{\\1c&HFFFFFF&\\1a&H00&\\fscx100\\fscy100}\\N{\\1c&H3C5AFF&\\1a&HFF&"), wrapped);
+  assert.ok(wrapped.includes("苹果{\\1c&HEAF1F4&\\1a&H00&\\fscx100\\fscy100}\\N{\\1c&H3C5AFF&\\1a&HFF&"), wrapped);
   // 单字关键词不算命中（沿用既有 findHighlightRanges 规则：至少两个正文字），整句保持静态
   assert.equal(applyAssStamp("今天买了很多", cue, ["多"], "#ff5a3c"), "今天买了很多");
 });
@@ -839,13 +842,13 @@ test("字幕动效 stamp：关键词念到时从放大 + 透明压回原尺寸�
   assert.equal(
     out,
     // 只藏主色填充（\1a），描边/阴影始终可见；只复位 1a / fscx / fscy，不写多余的 & 分隔符
-    `今天买了{\\1c&H3C5AFF&\\1a&HFF&\\fscx${fromScale}\\fscy${fromScale}\\t(1500,${1500 + SUBTITLE_STAMP_MS},\\1a&H00&\\fscx100\\fscy100)}苹果{\\1c&HFFFFFF&\\1a&H00&\\fscx100\\fscy100}`,
+    `今天买了{\\1c&H3C5AFF&\\1a&HFF&\\fscx${fromScale}\\fscy${fromScale}\\t(1500,${1500 + SUBTITLE_STAMP_MS},\\1a&H00&\\fscx100\\fscy100)}苹果{\\1c&HEAF1F4&\\1a&H00&\\fscx100\\fscy100}`,
   );
   assert.ok(fromScale > 100 && SUBTITLE_STAMP_MS === 180);
   // 无词时间：关键词直接以主色出现，不带放大 / 透明标签
   assert.equal(
     applyAssStamp("今天买了苹果", { start: 10 }, ["苹果"], "#ff5a3c"),
-    "今天买了{\\1c&H3C5AFF&}苹果{\\1c&HFFFFFF&}",
+    "今天买了{\\1c&H3C5AFF&}苹果{\\1c&HEAF1F4&}",
   );
   // 关键词在句首（念到时刻 <= 40ms）：直接主色
   assert.equal(
@@ -861,12 +864,252 @@ test("字幕动效 stamp：关键词念到时从放大 + 透明压回原尺寸�
       ["苹果"],
       "#ff5a3c",
     ),
-    "{\\1c&H3C5AFF&}苹果{\\1c&HFFFFFF&}很贵",
+    "{\\1c&H3C5AFF&}苹果{\\1c&HEAF1F4&}很贵",
   );
   // 没有关键词：整句静态白，不产生任何标签
   assert.equal(applyAssStamp("今天买了苹果", cue, [], "#ff5a3c"), "今天买了苹果");
   // 不在句中的关键词不命中
   assert.equal(applyAssStamp("今天买了香蕉", cue, ["苹果"], "#ff5a3c"), "今天买了香蕉");
+});
+
+test("字幕暖白：Style 与内联颜色都是 #f4f1ea（&HEAF1F4&），不再出现纯白；高亮从暖白过渡到主色", () => {
+  const options = {
+    width: 1080,
+    height: 1920,
+    fontName: "Microsoft YaHei",
+    subtitleSize: 60,
+    titleSize: 84,
+    subtitleMarginV: 220,
+    titleMarginV: 160,
+    marginL: 108,
+    marginR: 108,
+    subtitleOutline: 3,
+    titleOutline: 3,
+    subtitleShadow: 2,
+    titleShadow: 2,
+    shadowColour: "&H66000000&",
+    maxChars: 20,
+  };
+  assert.equal(hexToAssColour("#f4f1ea"), "&HEAF1F4&");
+  assert.equal(SUBTITLE_TEXT_COLOUR, "#f4f1ea");
+  assert.equal(hexToAssColour(SUBTITLE_TEXT_COLOUR), "&HEAF1F4&");
+  const ass = buildAss(
+    [
+      { text: "今天买了苹果", start: 1, end: 3, style: "Subtitle", highlight: ["苹果"], marks: [{ at: 0, time: 2 }] },
+      { text: "片头", start: 0, end: 1, style: "Title" },
+    ],
+    options,
+    "#ff5a3c",
+    "off",
+  );
+  // Style 行：Primary / Secondary 暖白（AABBGGRR &H00EAF1F4），Outline 仍黑，主样式 Shadow=0
+  const styleLine = ass.split("\n").find((entry) => entry.startsWith("Style: Subtitle,")) ?? "";
+  assert.ok(
+    styleLine.startsWith("Style: Subtitle,Microsoft YaHei,60,&H00EAF1F4,&H00EAF1F4,&H00000000,&H66000000&,"),
+    styleLine,
+  );
+  assert.ok(styleLine.includes(",0,1,3,0,2,108,108,220,1"), styleLine);
+  const titleLine = ass.split("\n").find((entry) => entry.startsWith("Style: Title,")) ?? "";
+  assert.ok(titleLine.includes("&H00EAF1F4,&H00EAF1F4,&H00000000,&H66000000&,"), titleLine);
+  // 高亮开标签从暖白出发，过渡到主色；尾标签复位为暖白
+  assert.ok(ass.includes("{\\1c&HEAF1F4&\\t(1000,1140,\\1c&H3C5AFF&)}苹果{\\r}"), ass);
+  // karaoke 未扫过的填充也应是暖白
+  assert.ok(applyAssKaraoke("就这一句", { start: 2, end: 4 }, "#ff5a3c").startsWith("{\\1c&H3C5AFF&\\2c&HEAF1F4&}"));
+  // 整个文件不再含纯白 FFFFFF/FFFFFF
+  assert.ok(!/FFFFFF|&H00FFFFFF/.test(ass.replace(/Style: .*Shadow.*/g, "")), "字幕输出里不应再出现纯白");
+});
+
+test("分层柔影：ASS 在主事件之后追加低层级、只画阴影的 Dialogue，参数由 shadow 值与层权重推出", () => {
+  const options = {
+    width: 1080,
+    height: 1920,
+    fontName: "Microsoft YaHei",
+    subtitleSize: 60,
+    titleSize: 84,
+    subtitleMarginV: 220,
+    titleMarginV: 160,
+    marginL: 108,
+    marginR: 108,
+    subtitleOutline: 3,
+    titleOutline: 3,
+    subtitleShadow: 2,
+    titleShadow: 2.4,
+    shadowColour: "&H80000000",
+    maxChars: 20,
+  };
+  const ass = buildAss(
+    [
+      { text: "今天买了苹果", start: 1, end: 3, style: "Subtitle" },
+      { text: "今天买了苹果", start: 1, end: 3, style: "Title" },
+    ],
+    options,
+  );
+  const lines = ass.split("\n");
+  const dialogues = lines.filter((entry) => entry.startsWith("Dialogue:"));
+  const shadowEvents = dialogues.filter((entry) => entry.startsWith("Dialogue: -"));
+  // 2 条 cue：每条 1 主事件 + 3 层阴影事件
+  assert.equal(shadowEvents.length, 2 * SUBTITLE_SHADOW_LAYERS.length);
+  // 主事件永远在前，且 Shadow 样式字段为 0（由事件层叠出柔影）
+  assert.ok(dialogues[0]!.startsWith("Dialogue: 0,"), dialogues[0] ?? "");
+  const subStyle = lines.find((entry) => entry.startsWith("Style: SubtitleShadow,")) ?? "";
+  assert.ok(
+    subStyle.startsWith("Style: SubtitleShadow,Microsoft YaHei,60,&HFF000000,&HFF000000,&HFF000000,&H80000000,"),
+    subStyle,
+  );
+  assert.ok(subStyle.includes(",0,1,3,2,2,108,108,220,1"), subStyle);
+  // 三层：-1 最贴近文字（最小 blur/shad/最强不透明），层越往后越虚越淡
+  const layer1 = buildAssShadowText("今天买了苹果", Math.round(255 * (1 - (1 - 0x80 / 255) * 0.3)), 2 * 0.55, 2 * 0.45);
+  assert.equal(layer1, "{\\blur0.9\\shad1.1\\4c&H000000&\\4a&HD9&}今天买了苹果");
+  const layer3 = buildAssShadowText("今天买了苹果", Math.round(255 * (1 - (1 - 0x80 / 255) * 0.12)), 2 * 1.6, 2 * 3.4);
+  assert.equal(layer3, "{\\blur6.8\\shad3.2\\4c&H000000&\\4a&HF0&}今天买了苹果");
+  const subShadows = shadowEvents.filter((entry) => entry.includes(",SubtitleShadow,"));
+  assert.ok(subShadows[0]!.startsWith("Dialogue: -1,0:00:01.00,0:00:03.00,SubtitleShadow,,0,0,0,,{\\blur0.9\\shad1.1"));
+  assert.ok(subShadows[0]!.includes("\\4a&HD9&}今天买了苹果"));
+  assert.ok(subShadows[1]!.includes("{\\blur3\\shad2.1\\4c&H000000&\\4a&HE3&}"));
+  assert.ok(subShadows[2]!.startsWith("Dialogue: -3,0:00:01.00,0:00:03.00,SubtitleShadow,,0,0,0,,{\\blur6.8\\shad3.2"));
+  // 标题阴影用 TitleShadow，并按 titleShadow 值缩放
+  const titleShadows = shadowEvents.filter((entry) => entry.includes(",TitleShadow,"));
+  assert.equal(titleShadows.length, 3);
+  assert.ok(
+    titleShadows[0]!.startsWith("Dialogue: -1,") &&
+      titleShadows[0]!.endsWith("{\\blur1.08\\shad1.32\\4c&H000000&\\4a&HD9&}今天买了苹果"),
+  );
+  // shadow 为 0 时不产生阴影事件
+  const noShadow = buildAss([{ text: "今天买了苹果", start: 1, end: 3, style: "Subtitle" }], {
+    ...options,
+    subtitleShadow: 0,
+  });
+  assert.equal(noShadow.split("\n").filter((entry) => entry.startsWith("Dialogue:")).length, 1);
+  // 带尾 & 的 shadowColour 同样能解析基础透明度（&H66000000& ≈ 0.6）
+  const trail = buildAss([{ text: "今天买了苹果", start: 1, end: 3, style: "Subtitle" }], {
+    ...options,
+    shadowColour: "&H66000000&",
+  });
+  const firstTrail = trail.split("\n").find((entry) => entry.startsWith("Dialogue: -1,")) ?? "";
+  const expectedAlpha = Math.round(255 * (1 - (1 - 0x66 / 255) * 0.3))
+    .toString(16)
+    .toUpperCase()
+    .padStart(2, "0");
+  assert.ok(firstTrail.includes(`\\4a&H${expectedAlpha}&}`), firstTrail);
+});
+
+test("阴影副本：透明度映射成 \\4a、去掉 \\r/\\blur/\\1a/\\2c、保留 \\move/\\clip/\\fscx 与 \\t 的显隐节奏", () => {
+  // pop：对话进/出是 \\alpha，映射为 \\4a；\\r 被去掉，避免重置 \\shad/\\4a/\\blur
+  const popText = applyAssPop(
+    "今天买了苹果",
+    {
+      start: 10,
+      end: 13,
+      marks: [
+        { at: 0, time: 10.1 },
+        { at: 4, time: 12 },
+      ],
+    },
+    [],
+    "#ff5a3c",
+  );
+  const popShadow = buildAssShadowText(popText, 0xa4, 1.1, 0.9);
+  assert.ok(!popShadow.includes("\\alpha"), popShadow);
+  assert.ok(!popShadow.includes("\\r"), popShadow);
+  assert.ok(!popShadow.includes("\\1a"), popShadow);
+  // 入场 alpha FF（隐藏）→ 4a FF；\\t 里的 alpha 00（显现）→ 本层 alpha A4
+  assert.ok(
+    popShadow.startsWith(
+      "{\\blur0.9\\shad1.1\\4c&H000000&\\4a&HA4&}{\\4a&HFF&\\fscx88\\fscy88\\t(100,260,\\4a&HA4&\\fscx100\\fscy100)}",
+    ),
+    popShadow,
+  );
+  // focus：\\blur6 与 \\t(...\\blur2.53) 都被去掉；\\t(...\\alpha) 映射到 4a；缩放保留
+  const focusText = applyAssFocus(
+    "今天买了苹果",
+    { start: 10, end: 13, marks: [{ at: 0, time: 10.1 }] },
+    [],
+    "#ff5a3c",
+  );
+  const focusShadow = buildAssShadowText(focusText, 0xa4, 1.1, 0.9);
+  assert.ok(!focusShadow.includes("\\blur6"), focusShadow);
+  assert.ok(!focusShadow.includes("\\blur2.53"), focusShadow);
+  assert.ok(focusShadow.includes("\\blur0.9\\shad1.1"), focusShadow);
+  assert.ok(focusShadow.includes("\\t(100,198,\\4a&HA4&)"), focusShadow);
+  assert.ok(focusShadow.includes("\\fscx94\\fscy94"), "缩放要保留");
+  // rise：保留 \\move 与 \\clip，阴影跟着文字一起上升；\\1c 只改 RGB，填充透明不受影响
+  const riseText = applyAssRise(
+    "今天买了苹果",
+    {
+      start: 10,
+      end: 13,
+      marks: [
+        { at: 0, time: 10.1 },
+        { at: 4, time: 12 },
+      ],
+    },
+    ["苹果"],
+    "#ff5a3c",
+    { width: 1080, height: 1920, subtitleSize: 60, subtitleMarginV: 220, subtitleOutline: 3, subtitleShadow: 2 },
+  );
+  const riseShadow = buildAssShadowText(riseText, 0xa4, 1.1, 0.9);
+  assert.equal((riseShadow.match(/\\move\(/g) ?? []).length, 1, riseShadow);
+  assert.equal((riseShadow.match(/\\clip\(/g) ?? []).length, 1, riseShadow);
+  assert.ok(!riseShadow.includes("\\r"), riseShadow);
+  // stamp：\\1a&HFF&（藏填充）去掉、\\t(...\\1a&H00&) 去掉；阴影层只由前缀 4a 决定显隐，缩放保留
+  const stampText = applyAssStamp(
+    "今天买了苹果",
+    {
+      start: 10,
+      end: 13,
+      marks: [
+        { at: 0, time: 10.1 },
+        { at: 4, time: 11.5 },
+      ],
+    },
+    ["苹果"],
+    "#ff5a3c",
+  );
+  const stampShadow = buildAssShadowText(stampText, 0xa4, 1.1, 0.9);
+  assert.ok(!stampShadow.includes("\\1a"), stampShadow);
+  assert.ok(!stampShadow.includes("\\2c"), stampShadow);
+  assert.ok(stampShadow.startsWith("{\\blur0.9\\shad1.1\\4c&H000000&\\4a&HA4&}今天买了"), stampShadow);
+  assert.ok(
+    stampShadow.includes("{\\1c&H3C5AFF&\\fscx148\\fscy148\\t(1500,1680,\\fscx100\\fscy100)}苹果"),
+    stampShadow,
+  );
+  // karaoke：\\2c（暖白 Secondary）被去掉，\\kf 扫描保留
+  const karaokeText = applyAssKaraoke(
+    "今天买了苹果",
+    {
+      start: 10,
+      end: 12,
+      marks: [
+        { at: 0, time: 10.3 },
+        { at: 2, time: 11 },
+      ],
+    },
+    "#ff5a3c",
+  );
+  const karaokeShadow = buildAssShadowText(karaokeText, 0xa4, 1.1, 0.9);
+  assert.ok(!karaokeShadow.includes("\\2c"), karaokeShadow);
+  assert.equal((karaokeShadow.match(/\\kf/g) ?? []).length, 2, karaokeShadow);
+});
+
+test("每页最多一个强调词：命中多个时取最先出现的；同起点取更长；覆盖率过高仍整句不标", () => {
+  assert.deepEqual(fitCueHighlights("公司今年营收增长，对比去年明显好转", ["去年明显好转", "营收增长"]), ["营收增长"]);
+  assert.deepEqual(fitCueHighlights("公司今年营收增长，对比去年明显好转", ["营收", "营收增长"]), ["营收增长"]);
+  // 只有一个命中时原样保留
+  assert.deepEqual(fitCueHighlights("今年前三季度营收249.8万美元。", ["249.8万", "不存在"]), ["249.8万"]);
+  // 输出永远不超过一个
+  for (const patterns of [
+    ["营收", "对比"],
+    ["营收增长", "明显好转", "去年"],
+    ["不存在", "营收增长"],
+  ]) {
+    assert.ok(fitCueHighlights("公司今年营收增长，对比去年明显好转", patterns).length <= 1, patterns.join("|"));
+  }
+});
+
+test("双端暖白与柔影参数一致：remotion/src/subtitle-motion.ts 与 server 副本同值", async () => {
+  const client = await import(new URL("../../../remotion/src/subtitle-motion.ts", import.meta.url).href);
+  assert.equal(client.SUBTITLE_TEXT_COLOUR, SUBTITLE_TEXT_COLOUR);
+  assert.deepEqual([...client.SUBTITLE_SHADOW_LAYERS], [...SUBTITLE_SHADOW_LAYERS]);
 });
 
 test("字幕动效档位：calm 更慢更轻，lively 更快更大幅度；standard 与缺省输出逐字符一致", () => {

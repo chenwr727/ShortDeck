@@ -10,7 +10,10 @@ import {
   clipSignature,
   composeFingerprint,
   enforceRenderContract,
+  gradeColourChain,
+  gradeTextureChain,
   infoCardKey,
+  overlayTextureGraph,
   isComposedOutput,
   isQualityReportCurrent,
   loopPasses,
@@ -368,6 +371,47 @@ test("片段签名带上拼接规则版本，规则升级后旧片段不会被�
     clipSignature(plan, material, 1080, 1920, 24, "", 1),
     clipSignature(plan, material, 1080, 1920, 24, "", 2),
   );
+});
+
+test("统一调色拆成色彩与纹理两段：级别门槛不变，0 级两段都空", () => {
+  assert.deepEqual(gradeColourChain(0), []);
+  assert.deepEqual(gradeTextureChain(0), []);
+  for (const level of [1, 5, 8, 10]) {
+    const colour = gradeColourChain(level);
+    assert.equal(colour.length, 1);
+    const eq = colour[0] ?? "";
+    assert.ok(eq.startsWith("eq=contrast="), eq);
+    assert.ok(!eq.includes("vignette") && !eq.includes("noise"), "色彩链里不能混入纹理");
+  }
+  // 暗角从 4 级起、颗粒从 6 级起，与旧 gradeChain 一致
+  assert.deepEqual(gradeTextureChain(3), []);
+  assert.equal(gradeTextureChain(4).length, 1);
+  assert.ok(gradeTextureChain(4)[0]!.startsWith("vignette=angle=PI/"));
+  assert.equal(gradeTextureChain(6).length, 2);
+  assert.equal(gradeTextureChain(6)[1], "noise=alls=3:allf=t");
+});
+
+test("信息层合层顺序：暗角 / 颗粒排在所有 overlay 之后，卡片和素材一起进纹理", () => {
+  const texture = [...gradeTextureChain(6)];
+  const graph = overlayTextureGraph({ sourceLabel: "v", overlayIndex: 3, overlayCount: 2, texture });
+  const filters = graph.filters;
+  assert.equal(filters.length, 5);
+  // 先叠两层透明信息层，再对合层结果加纹理
+  assert.equal(filters[0], "[3:v]format=yuva420p[olraw0]");
+  assert.equal(filters[1], "[v][olraw0]overlay=0:0:format=auto[vol0]");
+  assert.equal(filters[2], "[4:v]format=yuva420p[olraw1]");
+  assert.equal(filters[3], "[vol0][olraw1]overlay=0:0:format=auto[vol1]");
+  assert.equal(filters[4], `[vol1]${texture.join(",")}[vtex]`);
+  assert.equal(graph.label, "vtex");
+  // 纹理滤镜确实落在最后一次 overlay 之后（不能有纹理出现在 overlay 之前）
+  const lastOverlay = filters.map((f) => f.includes("overlay=")).lastIndexOf(true);
+  const textureLine = filters.findIndex((f) => f.includes("vignette="));
+  assert.ok(textureLine > lastOverlay, "纹理必须在合层之后");
+
+  // 没有纹理（低级别）时只叠层，不额外接滤镜
+  const plain = overlayTextureGraph({ sourceLabel: "v", overlayIndex: 3, overlayCount: 1, texture: [] });
+  assert.equal(plain.label, "vol0");
+  assert.equal(plain.filters.length, 2);
 });
 
 test("没写完的成片不算完整产物，不能当缓存复用", () => {

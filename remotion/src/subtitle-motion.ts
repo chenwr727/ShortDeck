@@ -7,7 +7,7 @@
  * applyAssKaraoke / applyAssStamp）保持同一套语义：
  * - 有词时间时逐词入场，没词时间时整行一起入场；
  * - 标点空白跟随前一个词（行首标点归第一个词）；
- * - 关键词只在本句出现时才上主色；动效开启时按词时间先从白色过渡到主色。
+ * - 关键词只在本句出现时才上主色；动效开启时按词时间先从暖白过渡到主色。
  * - 词时间按 cue 的 [start, end] 夹住；起点落在 cue 结束之后的词视为「开拍前已经念过」：
  *   入场类动效直接落定，卡拉 OK 从句首开始扫，绝不因锚点漂移而整句不可见。
  */
@@ -19,7 +19,7 @@ const SKIP = /[\s，,。.！!？?；;：:、“”‘’"'（）()《》〈〉�
 
 export type SubtitleMark = { at: number; time: number };
 
-/** 同一词内连续同色（普通白 / 关键词主色）的一段文字 */
+/** 同一词内连续同色（普通暖白 / 关键词主色）的一段文字 */
 export type SubtitleTone = {
   text: string;
   hl: boolean;
@@ -47,7 +47,7 @@ export const SUBTITLE_KARAOKE_MS = 140;
 export const SUBTITLE_STAMP_MS = 180;
 export const SUBTITLE_STAMP_FROM_SCALE = 1.48;
 export const SUBTITLE_HIGHLIGHT_MS = 140;
-/** 念到得够早就直接上主色，不再从白色过渡（与 ASS 的 relMs <= 80 一致） */
+/** 念到得够早就直接上主色，不再从暖白过渡（与 ASS 的 relMs <= 80 一致） */
 export const SUBTITLE_HIGHLIGHT_DIRECT_MS = 80;
 /**
  * ASS 字号 → CSS 字号的比例（libass 72 号字墨迹宽约 54px，CSS 72px 则接近全角 72px）。
@@ -72,6 +72,55 @@ export const SUBTITLE_FOCUS_STAGES = 4;
 export const SUBTITLE_RISE_LINE_EM = 1.17;
 export const SUBTITLE_RISE_PAD_EM = 0.35;
 export const SUBTITLE_RISE_TOP_EM = 0.25;
+
+/**
+ * 字幕默认色：暖白 #f4f1ea。与 server/src/services/subtitle.ts 的 SUBTITLE_TEXT_COLOUR 同值（单测锁住）。
+ * 不再用纯白：暖白在暖调/浅调素材上更耐看，也不刺眼。
+ */
+export const SUBTITLE_TEXT_COLOUR = "#f4f1ea";
+
+/**
+ * 分层柔影参数（与 server/src/services/subtitle.ts 的 SUBTITLE_SHADOW_LAYERS 同值，单测锁住）。
+ * offset / blur 是相对样式 shadow 值的倍数（脚本 px）；weight 是该层相对阴影基础不透明度的占比。
+ * Remotion 展开成多条带 blur 的 CSS text-shadow；ASS 侧用多条低层级、只画阴影的 Dialogue 叠加出同一组柔影
+ * （libass 的一个事件只能整体 `\blur`，会把填充一起模糊掉）。
+ */
+export const SUBTITLE_SHADOW_LAYERS = [
+  { offset: 0.55, blur: 0.45, weight: 0.3 },
+  { offset: 1.05, blur: 1.5, weight: 0.22 },
+  { offset: 1.6, blur: 3.4, weight: 0.12 },
+] as const;
+
+/**
+ * 解析 ASS 的 AABBGGRR 颜色（`&H80000000` 或带尾 `&` 的 `&H80000000&`）为 CSS rgba 三元组 + 基础不透明度。
+ * 解析失败时回退黑色 0.5（与旧版单层阴影一致）。
+ */
+export function parseAssShadowColour(colour: string): { r: number; g: number; b: number; opacity: number } {
+  const match = /^&H([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})&?$/.exec(colour.trim());
+  if (!match) return { r: 0, g: 0, b: 0, opacity: 0.5 };
+  const aa = Number.parseInt(match[1]!, 16);
+  const bb = Number.parseInt(match[2]!, 16);
+  const gg = Number.parseInt(match[3]!, 16);
+  const rr = Number.parseInt(match[4]!, 16);
+  return { r: rr, g: gg, b: bb, opacity: 1 - aa / 255 };
+}
+
+/**
+ * 把分层柔影展开成 CSS text-shadow 列表（不含 8 向外扩描边）。
+ * shadowPx 为样式 shadow 值（脚本 px；ASS 的 Alignment/字号换算后就是 CSS 像素），
+ * shadowColour 为 AABBGGRR；每层不透明度 = 基础不透明度 × weight。
+ */
+export function subtitleShadowCss(shadowPx: number, shadowColour: string): string[] {
+  const shadow = Math.max(0, shadowPx);
+  if (shadow <= 0) return [];
+  const { r, g, b, opacity } = parseAssShadowColour(shadowColour);
+  return SUBTITLE_SHADOW_LAYERS.map((layer) => {
+    const offset = (layer.offset * shadow).toFixed(2);
+    const blur = (layer.blur * shadow).toFixed(2);
+    const alpha = Math.max(0, Math.min(1, opacity * layer.weight));
+    return `${offset}px ${offset}px ${blur}px rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`;
+  });
+}
 
 /** 逐行算出关键词命中区间（忽略标点空白，允许跨行命中） */
 export function highlightRangesByLine(lines: string[], patterns: string[]): { start: number; end: number }[][] {
@@ -188,7 +237,7 @@ export function groupSubtitleLines(
   const hlByLine = charsByLine.map((chars, line) => {
     const flags = new Array<boolean>(chars.length).fill(false);
     if (stampVisibleOnly) {
-      // stamp 只盖关键词本字（连续的可见字）：匹配区间里夹带的逗号、空格等标点保持静态白字，
+      // stamp 只盖关键词本字（连续的可见字）：匹配区间里夹带的逗号、空格等标点保持静态暖白字，
       // 不缩放、不透明、不跟着变色。连续可见的关键词字即使被词时间拆成多个 group/tone，也由
       // stampOnsets 共用第一枚字的起点；被标点隔开的两个关键词各自成章。
       for (const range of rangesByLine?.[line] ?? []) {
@@ -474,7 +523,7 @@ export function mixHex(from: string, to: string, t: number): string {
 
 /**
  * 关键词在给定帧的颜色：没有词时间 / 念到得够早 → 直接主色；
- * 否则从白色出发，在开始念到后的 140ms 内过渡到主色（对应 ASS 的 \t(relMs,relMs+140,\1c主色)）。
+ * 否则从暖白出发，在开始念到后的 140ms 内过渡到主色（对应 ASS 的 \t(relMs,relMs+140,\1c主色)）。
  * @param frameRelMs 相对 cue 起点的毫秒数
  * @param hlStartRelMs 关键词开始念到的相对毫秒数；undefined 表示没有词时间
  */
@@ -484,7 +533,7 @@ export function highlightedSubtitleColour(accent: string, frameRelMs: number, hl
   }
   const t = clamp01((frameRelMs - hlStartRelMs) / SUBTITLE_HIGHLIGHT_MS);
   if (t >= 1) return accent;
-  return mixHex("#ffffff", accent, t);
+  return mixHex(SUBTITLE_TEXT_COLOUR, accent, t);
 }
 
 /** rise：整条字幕的遮罩上升进度 0..1（340ms 三次缓出，落定后恒为 1）；frame 是相对 cue 起点的帧号 */

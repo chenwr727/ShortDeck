@@ -7,6 +7,8 @@ import {
   mixHex,
   SUBTITLE_ASS_FONT_SCALE,
   SUBTITLE_RISE_LINE_EM,
+  SUBTITLE_TEXT_COLOUR,
+  subtitleShadowCss,
   subtitleRiseGeometry,
   subtitleRiseLayout,
   subtitleRiseProgress,
@@ -97,11 +99,11 @@ function styleOf(cue: SubtitleLayerCue, p: SubtitleLayerProps): CueStyle {
 }
 
 /**
- * 用 8 向 text-shadow 还原 ASS 的 Outline/Shadow。
+ * 用 8 向 text-shadow 还原 ASS 的 Outline，再按分层参数生成带模糊的柔影（与 ASS 的低层级阴影事件同值）。
  * 不能用 -webkit-text-stroke：它是居中描边，3px 会把 72px 字的细笔画从两侧各吃掉 3px，
- * 实测白色填充只剩 RGB 78。libass 的 Outline 是向字形外侧扩张的，所以这里用外扩阴影。
+ * 实测填充只剩 RGB 78。libass 的 Outline 是向字形外侧扩张的，所以这里用外扩阴影。
  */
-function textStyle(s: CueStyle, fontName: string) {
+function textStyle(s: CueStyle, fontName: string, shadowColour: string) {
   const stroke = Math.max(0, s.outline);
   const shadow = Math.max(0, s.shadow);
   const layers: string[] = [];
@@ -125,8 +127,8 @@ function textStyle(s: CueStyle, fontName: string) {
     }
   }
 
-  // ASS 的 Shadow 是整体右下的实心投影
-  if (shadow > 0) layers.push(`${shadow}px ${shadow}px 0 rgba(0, 0, 0, 0.5)`);
+  // 分层柔影：偏移与外扩描边都是右下方向，模糊半径随 shadow 值缩放
+  if (shadow > 0) layers.push(...subtitleShadowCss(shadow, shadowColour));
 
   return {
     fontFamily: `"${fontName}", "Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif`,
@@ -134,7 +136,7 @@ function textStyle(s: CueStyle, fontName: string) {
     lineHeight: s.lineHeight,
     fontWeight: 400,
     letterSpacing: "0.5px",
-    color: "#ffffff",
+    color: SUBTITLE_TEXT_COLOUR,
     whiteSpace: "pre",
     textShadow: layers.length > 0 ? layers.join(", ") : "none",
   };
@@ -205,7 +207,7 @@ const Cue: React.FC<{ cue: SubtitleLayerCue; props: SubtitleLayerProps }> = ({ c
         ...position,
       }}
     >
-      <div style={{ width: available, textAlign: "center", ...textStyle(s, p.fontName) }}>
+      <div style={{ width: available, textAlign: "center", ...textStyle(s, p.fontName, p.shadowColour) }}>
         {(() => {
           // 无动效、无高亮：保持原样直接输出整行文本
           if (!animated && !hasHighlight) {
@@ -247,14 +249,16 @@ const Cue: React.FC<{ cue: SubtitleLayerCue; props: SubtitleLayerProps }> = ({ c
                   <span key={j} style={wordStyle ?? undefined}>
                     {group.tones.map((tone, k) => {
                       if (karaokeAccent) {
-                        // karaoke：按该词的扫描区间把白色线性填成主色；扫过的字由 fill === 1 直接给主色
+                        // karaoke：按该词的扫描区间把暖白线性填成主色；扫过的字由 fill === 1 直接给主色
                         const span = karaokeSpans?.[i]?.[j] ?? { from: cue.start, to: cue.end };
                         const fill = karaokeFill(frame, fps, span.from - cue.start, span.to - cue.start);
                         return (
                           <span
                             key={k}
                             style={
-                              fill >= 1 ? { color: karaokeAccent } : { color: mixHex("#ffffff", karaokeAccent, fill) }
+                              fill >= 1
+                                ? { color: karaokeAccent }
+                                : { color: mixHex(SUBTITLE_TEXT_COLOUR, karaokeAccent, fill) }
                             }
                           >
                             {tone.text}

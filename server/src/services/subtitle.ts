@@ -12,6 +12,28 @@ export interface SubtitleCue {
   highlight?: string[];
 }
 
+/**
+ * 字幕默认色：暖白 #f4f1ea（ASS 内联 BGR 写法 &HEAF1F4&）。
+ * 与 remotion/src/subtitle-motion.ts 的 SUBTITLE_TEXT_COLOUR 同值（单测锁住）。
+ */
+export const SUBTITLE_TEXT_COLOUR = "#f4f1ea";
+/** ASS 内联颜色 &HBBGGRR&（带尾 &）；Style 行 AABBGGRR 直接写 `&H00${去掉首尾}` */
+export const SUBTITLE_ASS_TEXT_COLOUR = "&HEAF1F4&";
+const WARM_WHITE = SUBTITLE_ASS_TEXT_COLOUR;
+const WARM_WHITE_STYLE = "&H00EAF1F4";
+
+/**
+ * 分层柔影参数（与 remotion/src/subtitle-motion.ts 的 SUBTITLE_SHADOW_LAYERS 同值，单测锁住）。
+ * offset / blur 是相对样式 shadow 值的倍数（脚本 px）；weight 是该层相对阴影基础不透明度的占比。
+ * libass 的一个事件只能整体 `\blur`（会把填充也模糊掉），所以 ASS 侧用多条低层级、只画阴影的
+ * Dialogue 叠加出这组柔影；Remotion 侧直接展开成多条带 blur 的 CSS text-shadow。
+ */
+export const SUBTITLE_SHADOW_LAYERS = [
+  { offset: 0.55, blur: 0.45, weight: 0.3 },
+  { offset: 1.05, blur: 1.5, weight: 0.22 },
+  { offset: 1.6, blur: 3.4, weight: 0.12 },
+] as const;
+
 export interface CueMark {
   /** 去标点后的字符下标 */
   at: number;
@@ -623,7 +645,21 @@ export function fitCueHighlights(text: string, patterns: string[], maxCoverage =
   if (present.length === 0) return [];
   let covered = 0;
   for (const value of marked) covered += value;
-  return covered / plain.length > maxCoverage ? [] : present;
+  if (covered / plain.length > maxCoverage) return [];
+  /*
+   * 每页最多一个强调词：同一条字幕里命中多个候选时，取“最先念到”的那个，
+   * 同起点取更长的（更完整的短语）；与 cardHighlightPatterns 的“长句含短词只留短的”互补。
+   */
+  let best = present[0] as string;
+  let bestAt = plain.indexOf(markPlainText(best));
+  for (const pattern of present.slice(1)) {
+    const at = plain.indexOf(markPlainText(pattern));
+    if (at < bestAt || (at === bestAt && markPlainText(pattern).length > markPlainText(best).length)) {
+      best = pattern;
+      bestAt = at;
+    }
+  }
+  return [best];
 }
 
 /** 折好行的字幕里，某个原串下标之前有多少个「去标点正文字位」 */
@@ -645,7 +681,7 @@ function plainIndexBefore(text: string, layoutIndex: number): number {
  * 给折好行的 ASS 字幕文本按关键词插入主色标签；没有命中时原样返回。
  *
  * 传入 cue（start/marks）时按词时间让关键词在真正念到时才亮起：
- * 先用白色，到点用 ASS `\t` 在 140ms 内过渡到主色；念到之前保持普通字幕色。
+ * 先用暖白，到点用 ASS `\t` 在 140ms 内过渡到主色；念到之前保持普通字幕色。
  */
 export function applyAssHighlight(layoutText: string, patterns: string[], accentHex: string, cue?: CueLike): string {
   const ranges = findHighlightRanges(layoutText, patterns);
@@ -662,8 +698,8 @@ export function applyAssHighlight(layoutText: string, patterns: string[], accent
       const relMs = Math.round((absolute - cue.start) * 1000);
       // 锚点晚于 cue.end（过期）或念到得够早：直接主色，绝不把 \t 排到这条字幕消失之后
       if (relMs > 80 && !isLateMark(absolute, cue)) {
-        // 先保持白色，等旁白念到这个词再切主色
-        open = `{\\1c&HFFFFFF&\\t(${relMs},${relMs + 140},\\1c${colour})}`;
+        // 先保持暖白，等旁白念到这个词再切主色
+        open = `{\\1c${WARM_WHITE}\\t(${relMs},${relMs + 140},\\1c${colour})}`;
       }
     }
     out += `${layoutText.slice(cursor, range.start)}${open}${span}{\\r}`;
@@ -708,7 +744,7 @@ function assColourOpen(layoutText: string, layoutIndex: number, colour: string, 
   const absolute = markTimeAt(cue.marks, plainStart, cue.start);
   if (isLateMark(absolute, cue)) return `\\1c${colour}`;
   const relMs = Math.round((absolute - cue.start) * 1000);
-  return relMs > 80 ? `\\1c&HFFFFFF&\\t(${relMs},${relMs + 140},\\1c${colour})` : `\\1c${colour}`;
+  return relMs > 80 ? `\\1c${WARM_WHITE}\\t(${relMs},${relMs + 140},\\1c${colour})` : `\\1c${colour}`;
 }
 
 type CueLike = { start: number; end?: number; marks?: CueMark[] };
@@ -772,7 +808,7 @@ function applyAssWordMotion(
       } else if (piece.hl) {
         out += `{${assColourOpen(layoutText, piece.start, colour, cue)}}`;
       } else {
-        out += "{\\1c&HFFFFFF&}";
+        out += `{${WARM_WHITE}}`;
       }
       out += text;
     });
@@ -869,7 +905,7 @@ export function applyAssFocus(
 /**
  * 动效字幕 rise：遮罩上升。
  * 整条字幕（含折行）从最终位置下方升入，用固定的矩形遮罩把还在下方的部分裁掉，
- * `\move` 走完后停在原位，之后完全静止；关键词仍按原有词时间从白色过渡到主色。
+ * `\move` 走完后停在原位，之后完全静止；关键词仍按原有词时间从暖白过渡到主色。
  * `\move` 会覆盖内置的底边居中定位，必须按 Alignment 2 的锚点（画面底边居中的 MarginV 处）给出坐标；
  * 位移量 = 块高（1.17 × 行数 × size）+ 遮罩下沿余量（0.35em + 描边 + 阴影 + 取整）+ 顶部描边，
  * 保证第 0 帧整块文字（含描边）都在遮罩之外；落定后遮罩上下仍包住整块墨迹。
@@ -920,7 +956,7 @@ export function applyAssRise(
   let cursor = 0;
   for (const range of ranges) {
     out += layoutText.slice(cursor, range.start);
-    out += `{${assColourOpen(layoutText, range.start, colour, cue)}}${layoutText.slice(range.start, range.end)}{\\1c&HFFFFFF&}`;
+    out += `{${assColourOpen(layoutText, range.start, colour, cue)}}${layoutText.slice(range.start, range.end)}{\\1c${WARM_WHITE}}`;
     cursor = range.end;
   }
   return out + layoutText.slice(cursor);
@@ -928,7 +964,7 @@ export function applyAssRise(
 
 /**
  * 动效字幕 karaoke：卡拉 OK 填色。
- * 原生 ASS 逐词 `\kf` 扫描：未念到是白色（SecondaryColour），念到的那一刻起按该词时长从左到右扫成主色
+ * 原生 ASS 逐词 `\kf` 扫描：未念到是暖白（SecondaryColour），念到的那一刻起按该词时长从左到右扫成主色
  * （PrimaryColour），扫过的部分保持主色；第一个词之前的空档用一个不含文字的 `\k` 占位，
  * 最后一个词扫到 cue 结束。没有词时间时整句在 cue 时长内扫一遍。
  * 整句最终都会是主色，所以这种风格下不再叠加关键词高亮（高亮本来就包含在填色里）。
@@ -958,7 +994,7 @@ export function applyAssKaraoke(
     const plainLines = layoutText.split("\\N");
     const visibleCount = plainLines.map((line) => Array.from(line).filter((ch) => !MARK_SKIP.test(ch)).length);
     const totalVisible = visibleCount.reduce((sum, n) => sum + n, 0) || 1;
-    let out = `{\\1c${colour}\\2c&HFFFFFF&}`;
+    let out = `{\\1c${colour}\\2c${WARM_WHITE}}`;
     let consumed = 0;
     plainLines.forEach((line, index) => {
       if (index > 0) out += "\\N";
@@ -990,7 +1026,7 @@ export function applyAssKaraoke(
     timed.push({ line: layoutText.slice(span.start, span.end), from, to });
     cursor = to;
   }
-  let out = `{\\1c${colour}\\2c&HFFFFFF&}`;
+  let out = `{\\1c${colour}\\2c${WARM_WHITE}}`;
   let clock = 0;
   for (const item of timed) {
     // 前一个词结束后到本词开始前的空档用 \k 占位，不把空档算进任何一个词自己的扫描
@@ -1005,10 +1041,10 @@ export function applyAssKaraoke(
 
 /**
  * 动效字幕 stamp：关键词盖章。
- * 普通文字一上屏就是白色；关键词（与卡片联动的 highlight）先不显示主色填充（描边与阴影始终可见），
+ * 普通文字一上屏就是暖白；关键词（与卡片联动的 highlight）先不显示主色填充（描边与阴影始终可见），
  * 等旁白念到它时从 1.48 倍、透明填充在 180ms 内压回原尺寸并显形为主色，像盖下一枚章；落定后保持主色不动。
- * 只有关键词本字参与盖章：命中区间里夹带的逗号、空白与 \N 保持静态白字，不缩放、不隐藏。
- * 没有词时间或关键词就在句首时直接以主色出现；没有关键词时整条字幕保持静态白色。
+ * 只有关键词本字参与盖章：命中区间里夹带的逗号、空白与 \N 保持静态暖白字，不缩放、不隐藏。
+ * 没有词时间或关键词就在句首时直接以主色出现；没有关键词时整条字幕保持静态暖白。
  * 缩放只作用于关键词字形，相邻文字会随之让位再回位，属正常的逐帧重排。
  */
 export function applyAssStamp(
@@ -1028,7 +1064,7 @@ export function applyAssStamp(
   /*
    * 只盖关键词本字：findHighlightRanges 会把命中末尾之后的标点/空白一并包进来（静态高亮想连标点一起变色）。
    * stamp 若缩放/隐藏整个区间，标点会先消失、跟着放大再回弹，明显不是印章。这里把每个命中区间
-   * 修剪成若干段「连续可见字」（跳过标点空白与 \N），标点和换行保持静态白字，每一段可见字是一枚章。
+   * 修剪成若干段「连续可见字」（跳过标点空白与 \N），标点和换行保持静态暖白字，每一段可见字是一枚章。
    */
   const runs: { start: number; end: number }[] = [];
   for (const range of ranges) {
@@ -1067,14 +1103,14 @@ export function applyAssStamp(
       relMs = isLateMark(absolute, cue) ? 0 : Math.round((absolute - cue.start) * 1000);
     }
     if (relMs === undefined || relMs <= 40) {
-      out += `{\\1c${colour}}${text}{\\1c&HFFFFFF&}`;
+      out += `{\\1c${colour}}${text}{\\1c${WARM_WHITE}}`;
     } else {
       // 只藏主色填充（\1a），描边与阴影始终可见；位移动画也只动 1a / fscx / fscy，落定后逐项复位
       out +=
         `{\\1c${colour}\\1a&HFF&\\fscx${fromScale}\\fscy${fromScale}` +
         `\\t(${relMs},${relMs + durationMs},\\1a&H00&\\fscx100\\fscy100)}` +
         text +
-        `{\\1c&HFFFFFF&\\1a&H00&\\fscx100\\fscy100}`;
+        `{\\1c${WARM_WHITE}\\1a&H00&\\fscx100\\fscy100}`;
     }
     cursor = run.end;
   }
@@ -1166,6 +1202,52 @@ export function splitLongCue(cue: SubtitleCue, maxChars: number): SubtitleCue[] 
   }));
 }
 
+/** 十六进制两位大写（0..255） */
+function assHex2(value: number): string {
+  return Math.max(0, Math.min(255, Math.round(value)))
+    .toString(16)
+    .padStart(2, "0")
+    .toUpperCase();
+}
+
+/** 从 AABBGGRR 的 shadowColour 解析基础不透明度（ASS alpha 反算）；解析失败退回 0.5 */
+function shadowBaseOpacity(shadowColour: string): number {
+  const match = /^&H([0-9a-fA-F]{2})[0-9a-fA-F]{6}&?$/.exec(shadowColour.trim());
+  if (!match) return 0.5;
+  return 1 - Number.parseInt(match[1]!, 16) / 255;
+}
+
+/**
+ * 把一条已装饰的 ASS 字幕文本改写成「只画阴影」的副本：
+ * - 自定义样式 Primary / Secondary / Outline 全透明，只由 BackColour（经 \4a）着色；
+ * - 前缀给本层柔影的 \blurB \shadS（S = shadow 值 × offset，B = shadow 值 × blur）\4c 黑 \4a 本层 alpha；
+ * - 所有 \alpha&HXX&（含 \t 内的）按本层 alpha 映射成等价的 \4a：0x00 → 本层 alpha，0xFF → 隐藏；
+ * - 去掉会盖掉柔影自身的 \blur、会重置 \shad/\4a 的 \r、只影响填充的 \1a/\2c，以及会影响阴影层可见填充的 \1c。
+ * 保留 \move/\clip/\fscx/\fscy 与 \t 的缩放/透明度节奏：阴影跟着文字一块动、一块显隐。
+ */
+export function buildAssShadowText(decorated: string, layerAlpha: number, shad: number, blur: number): string {
+  const alpha = Math.max(0, Math.min(255, Math.round(layerAlpha)));
+  const aa = assHex2(alpha);
+  const mapAlpha = (xx: string): string => {
+    const value = Number.parseInt(xx, 16);
+    // 0x00（完全不透明）→ 映射到本层 alpha；0xFF（全透明）仍是 FF；其余线性插值
+    return `\\4a&H${assHex2(alpha + ((255 - alpha) * value) / 255)}&`;
+  };
+  const body = decorated.replace(/\{([^}]*)\}/g, (_whole, block: string) => {
+    const next = block
+      .replace(/\\alpha&H([0-9A-Fa-f]{2})&/g, (_m, xx: string) => mapAlpha(xx))
+      .replace(/\\t\(([^)]*?)\\alpha&H([0-9A-Fa-f]{2})&/g, (_m, head: string, xx: string) => {
+        return `\\t(${head}${mapAlpha(xx)}`;
+      })
+      .replace(/\\1a&H[0-9A-Fa-f]{2}&/g, "")
+      .replace(/\\2c&H[0-9A-Fa-f]{6}&/g, "")
+      .replace(/\\blur[\d.]+/g, "")
+      .replace(/\\r(?![a-z])/g, "");
+    return `{${next}}`;
+  });
+  return `{\\blur${assNum(blur)}\\shad${assNum(shad)}\\4c&H000000&\\4a&H${aa}&}${body}`;
+}
+
 /** 转义后折行 */
 export function layoutCueText(text: string, o: AssOptions): string {
   return wrapAssText(escapeAssText(text), o.maxChars);
@@ -1178,6 +1260,7 @@ export function buildAss(
   motion: SubtitleMotion = "off",
   animationStyleValue: string = "standard",
 ): string {
+  const shadowBase = shadowBaseOpacity(o.shadowColour);
   const header = [
     "[Script Info]",
     "ScriptType: v4.00+",
@@ -1189,8 +1272,12 @@ export function buildAss(
     "",
     "[V4+ Styles]",
     "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-    `Style: Subtitle,${o.fontName},${o.subtitleSize},&H00FFFFFF,&H00FFFFFF,&H00000000,${o.shadowColour},0,0,0,0,100,100,0.5,0,1,${o.subtitleOutline},${o.subtitleShadow},2,${o.marginL},${o.marginR},${o.subtitleMarginV},1`,
-    `Style: Title,${o.fontName},${o.titleSize},&H00FFFFFF,&H00FFFFFF,&H00000000,${o.shadowColour},0,0,0,0,100,100,0.5,0,1,${o.titleOutline},${o.titleShadow},5,${o.marginL},${o.marginR},${o.titleMarginV},1`,
+    // 主样式 Shadow=0：实心投影由下面的低层级「只画阴影」事件叠出分层柔影
+    `Style: Subtitle,${o.fontName},${o.subtitleSize},${WARM_WHITE_STYLE},${WARM_WHITE_STYLE},&H00000000,${o.shadowColour},0,0,0,0,100,100,0.5,0,1,${o.subtitleOutline},0,2,${o.marginL},${o.marginR},${o.subtitleMarginV},1`,
+    `Style: Title,${o.fontName},${o.titleSize},${WARM_WHITE_STYLE},${WARM_WHITE_STYLE},&H00000000,${o.shadowColour},0,0,0,0,100,100,0.5,0,1,${o.titleOutline},0,5,${o.marginL},${o.marginR},${o.titleMarginV},1`,
+    // 只画阴影的样式：Primary/Secondary/Outline 全透明（&HFF），只有 BackColour 可见；\shad 由事件内按层给
+    `Style: SubtitleShadow,${o.fontName},${o.subtitleSize},&HFF000000,&HFF000000,&HFF000000,${o.shadowColour},0,0,0,0,100,100,0.5,0,1,${o.subtitleOutline},${o.subtitleShadow},2,${o.marginL},${o.marginR},${o.subtitleMarginV},1`,
+    `Style: TitleShadow,${o.fontName},${o.titleSize},&HFF000000,&HFF000000,&HFF000000,${o.shadowColour},0,0,0,0,100,100,0.5,0,1,${o.titleOutline},${o.titleShadow},5,${o.marginL},${o.marginR},${o.titleMarginV},1`,
     "",
     "[Events]",
     "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -1215,7 +1302,23 @@ export function buildAss(
         decorated = applyAssHighlight(laid, patterns, highlightAccent, cue);
       }
     }
-    return `Dialogue: 0,${formatAssTime(cue.start)},${formatAssTime(cue.end)},${cue.style},,0,0,0,,${decorated}`;
+    const start = formatAssTime(cue.start);
+    const end = formatAssTime(cue.end);
+    const shadowStyle = cue.style === "Title" ? "TitleShadow" : "SubtitleShadow";
+    const shadowValue = cue.style === "Title" ? o.titleShadow : o.subtitleShadow;
+    const lines = [`Dialogue: 0,${start},${end},${cue.style},,0,0,0,,${decorated}`];
+    // 多层柔影：低层级（-1 最贴近文字、-n 最外最虚），每条只画一层，主事件始终在最前
+    if (shadowValue > 0) {
+      SUBTITLE_SHADOW_LAYERS.forEach((layer, index) => {
+        const layerAlpha = Math.round(255 * (1 - Math.max(0, Math.min(1, shadowBase * layer.weight))));
+        const shadowText =
+          cue.style === "Title"
+            ? `{\\blur${assNum(layer.blur * shadowValue)}\\shad${assNum(layer.offset * shadowValue)}\\4c&H000000&\\4a&H${assHex2(layerAlpha)}&}${decorated}`
+            : buildAssShadowText(decorated, layerAlpha, layer.offset * shadowValue, layer.blur * shadowValue);
+        lines.push(`Dialogue: -${index + 1},${start},${end},${shadowStyle},,0,0,0,,${shadowText}`);
+      });
+    }
+    return lines.join("\n");
   });
 
   return `${[...header, ...events].join("\n")}\n`;

@@ -259,16 +259,55 @@ function liftDark(chain: string[], brightness: number): string[] {
   return [...chain, `eq=brightness=${brightness.toFixed(3)}:gamma=0.95`];
 }
 
-/** 统一调色：把不同来源的库存素材拉到同一套观感上 */
-function gradeChain(level: number): string[] {
+/**
+ * 统一调色的色彩部分：对比度 / 饱和 / gamma。
+ * 只作用于素材链（运镜之后、信息层之前）：信息卡自带配色，不能被素材的调色一起拉动。
+ */
+export function gradeColourChain(level: number): string[] {
   if (level <= 0) return [];
+  return [`eq=contrast=${(1 + 0.008 * level).toFixed(3)}:saturation=${(1 + 0.02 * level).toFixed(3)}:gamma=1.010`];
+}
 
-  const chain = [
-    `eq=contrast=${(1 + 0.008 * level).toFixed(3)}:saturation=${(1 + 0.02 * level).toFixed(3)}:gamma=1.010`,
-  ];
+/**
+ * 统一调色的纹理部分：暗角 + 颗粒。
+ * 有透明信息层时必须等 overlay 合层之后再作用，让卡片跟着一起进暗角、吃颗粒，真正坐进画面；
+ * 没有信息层时仍接在色彩后面，滤镜顺序与旧版一致。
+ */
+export function gradeTextureChain(level: number): string[] {
+  if (level <= 0) return [];
+  const chain: string[] = [];
   if (level >= 4) chain.push(`vignette=angle=PI/${(8 - level * 0.2).toFixed(1)}`);
   if (level >= 6) chain.push("noise=alls=3:allf=t");
   return chain;
+}
+
+/**
+ * 信息层叠加 + 纹理定稿：先按顺序把透明信息层盖在素材上，再把暗角 / 颗粒盖在整幅画面（含信息层）之上。
+ * 纯函数，便于单测锁住「纹理必须在 overlay 之后」的先后顺序。
+ */
+export function overlayTextureGraph(input: {
+  /** 素材链（含运镜与色彩校正）的输出标签 */
+  sourceLabel: string;
+  /** 第一路信息层输入在 ffmpeg 输入列表里的下标 */
+  overlayIndex: number;
+  overlayCount: number;
+  /** 暗角 / 颗粒滤镜链；为空表示不加 */
+  texture: string[];
+}): { filters: string[]; label: string } {
+  const { sourceLabel, overlayIndex, overlayCount, texture } = input;
+  const filters: string[] = [];
+  let label = sourceLabel;
+  for (let k = 0; k < overlayCount; k++) {
+    const out = `vol${k}`;
+    filters.push(`[${overlayIndex + k}:v]format=yuva420p[olraw${k}]`);
+    filters.push(`[${label}][olraw${k}]overlay=0:0:format=auto[${out}]`);
+    label = out;
+  }
+  if (texture.length > 0) {
+    filters.push(`[${label}]${texture.join(",")}[vtex]`);
+    label = "vtex";
+  }
+  return { filters, label };
 }
 
 /** mixed 模式下按种子洗牌轮换转场，fade 模式保持单一淡入淡出 */
@@ -855,8 +894,9 @@ async function renderParagraph(
   const signature = clipSignature(plan, materialPaths, width, height, fps, lookKey(effective, seed));
   // 叠了信息层的片段，签名还要带上图层：换了卡片内容必须重渲
   // liftv2：带 lift 的初版因返回值被丢弃实际没提亮，旧缓存要作废重渲一次
+  // texafter：暗角 / 颗粒移到信息层合层之后，旧的带层片段按老顺序渲染过，必须重渲一次
   const fullSignature = overlayLayers.length
-    ? `${signature}|layer:${overlayLayers.map((layer) => path.basename(layer)).join("+")}|liftv2:${DARK_CLIP_LIFT}`
+    ? `${signature}|layer:${overlayLayers.map((layer) => path.basename(layer)).join("+")}|liftv2:${DARK_CLIP_LIFT}|texafter:1`
     : signature;
 
   if (fs.existsSync(clipFile) && fs.statSync(clipFile).size > 0) {
@@ -909,7 +949,12 @@ async function renderParagraph(
   ];
   if (overlayLayers.length) baseChain = liftDark(baseChain, DARK_CLIP_LIFT);
 
-  // 运镜与调色作用于整段（拼接之后），保证跨镜头连续
+  // 运镜与色彩校正作用于整段（拼接之后），保证跨镜头连续
+  const colourChain = gradeColourChain(effective.grade);
+  const textureChain = gradeTextureChain(effective.grade);
+  // 有信息层时暗角 / 颗粒延后到 overlay 之后（见 overlayTextureGraph），让卡片跟着一起进暗角、吃颗粒；
+  // 没有信息层时留在素材链里，滤镜顺序与旧版一致
+  const textureAfterOverlay = overlayLayers.length > 0 && textureChain.length > 0;
   const postChain: string[] = [];
   const motion = motionChain(plan, width, height, fps, effective.motion, seed);
   if (motion) {
@@ -917,7 +962,8 @@ async function renderParagraph(
     // zoompan 会重算像素比，后续叠加字幕层依赖 SAR
     postChain.push("setsar=1");
   }
-  postChain.push(...gradeChain(effective.grade));
+  postChain.push(...colourChain);
+  if (!textureAfterOverlay) postChain.push(...textureChain);
 
   const filters: string[] = [];
   // 单镜头且不需要接缝叠化：保持原来的直通链路，画面逐帧与旧版一致
@@ -938,23 +984,24 @@ async function renderParagraph(
   }
 
   /*
-   * 信息层叠加：素材照常走完缩放/运镜/调色，再把透明的信息层盖上去。
+   * 信息层叠加：素材照常走完缩放/运镜/色彩校正，再把透明的信息层盖上去。
    *
    * 这样底图是真正的素材视频（带运镜），而不是抽出来的一帧静图 ——
    * 之前把素材压成静帧再让 Remotion 渲染，等于主动丢弃了动态画面。
    * 索引 = 素材数 + 句子数：overlay 放在所有输入的最后。
+   * 暗角 / 颗粒在 overlay 之后才加（texafter）：卡片跟素材一起进暗角、吃颗粒，不再像一张贴上去的干净贴纸。
    */
   let videoOut = "v";
   if (overlayLayers.length) {
     const overlayIndex = shots.length + plan.sentences.length;
-    let prev = "v";
-    overlayLayers.forEach((_, k) => {
-      const out = `vol${k}`;
-      filters.push(`[${overlayIndex + k}:v]format=yuva420p[olraw${k}]`);
-      filters.push(`[${prev}][olraw${k}]overlay=0:0:format=auto[${out}]`);
-      prev = out;
+    const graph = overlayTextureGraph({
+      sourceLabel: "v",
+      overlayIndex,
+      overlayCount: overlayLayers.length,
+      texture: textureAfterOverlay ? textureChain : [],
     });
-    videoOut = prev;
+    filters.push(...graph.filters);
+    videoOut = graph.label;
   }
 
   const audioLabels: string[] = [];
@@ -1600,6 +1647,8 @@ export function composeFingerprint(
       sceneLayer: SCENE_RENDER_VERSION,
       // 段内拼接规则（叠化切镜、循环接缝叠化）：改了之后旧成片必须重合成
       stitch: SHOT_STITCH_RULE,
+      // 调色纹理顺序：1 = 暗角 / 颗粒移到透明信息层合层之后（带层片段另由 fullSignature 的 texafter 重渲）
+      gradeTexture: 1,
       // 引文类卡主题：深色 / 纸感 / 混排换档后旧成片（兜底观点卡与整段换场）必须重合成
       cardTheme: cardTheme(cfg),
       // 首帧封面规则：有片头时不走 fade-in、片头第 0 帧就带标题
@@ -1608,8 +1657,9 @@ export function composeFingerprint(
       // 8：Remotion 字幕层也按同一套词时间做逐词动效（pop 改为逐词）与关键词到点变色；新增 focus 预设
       // 9：新增 rise（遮罩上升）/ karaoke（卡拉 OK 填色）/ stamp（关键词盖章）三种字幕动效
       // 10：rise 改为单层位移 + 固定遮罩；focus 改为先显形后收模糊（CSS 初始模糊按 0.75 折算）；过期词锚点直接落定；stamp 不再缩放标点；karaoke 无词时间按行分摊
+      // 11：字幕默认色改暖白 #f4f1ea、阴影改为分层柔影（ASS 为只画阴影的叠层事件）、每条字幕最多一个强调词
       // ANIMATION_STYLE 的档位不在这里升版：standard 输出逐帧不变，非 standard 由上面的 animationStyle 字段区分
-      subtitleLayout: 10,
+      subtitleLayout: 11,
       // 片头/片尾卡与正片之间走黑场（和章节卡一致），避免文字叠在下一段画面上
       introXfade: CARD_XFADE,
       // 种子决定运镜方向与转场顺序，换了必须重合成
@@ -2198,7 +2248,7 @@ export async function runComposeStage(
 
     // 太长的字幕先切成多条：一条折出四五行会压住信息板
     const split = merged.flatMap((cue) => splitLongCue(cue, style.maxChars));
-    // 关键词只在这句里实际出现时才高亮；几乎盖满整句的整句改回白色
+    // 关键词只在真实出现时高亮，每页最多一个强调词；几乎盖满整句的整句改回暖白
     const cues = split.map((cue) => {
       if (cue.style !== "Subtitle" || !cue.highlight || cue.highlight.length === 0) return cue;
       const fitted = fitCueHighlights(cue.text, cue.highlight);

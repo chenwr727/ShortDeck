@@ -42,6 +42,13 @@ const highlightedSubtitleColour = kit.highlightedSubtitleColour as (
   hlStartRelMs?: number,
 ) => string;
 const mixHex = kit.mixHex as (from: string, to: string, t: number) => string;
+const parseAssShadowColour = kit.parseAssShadowColour as (colour: string) => {
+  r: number;
+  g: number;
+  b: number;
+  opacity: number;
+};
+const subtitleShadowCss = kit.subtitleShadowCss as (shadowPx: number, shadowColour: string) => string[];
 const highlightRangesByLine = kit.highlightRangesByLine as (
   lines: string[],
   patterns: string[],
@@ -163,19 +170,41 @@ test("pop：逐词略小放大淡入，160ms 收完；未知动效返回 null �
   assert.equal(subtitleWordStyle("weird", 12, 0.5, fps), null);
 });
 
-test("关键词颜色：有词时间时从白色在 140ms 内过渡到主色，念到得够早则直接主色", () => {
+test("关键词颜色：有词时间时从暖白在 140ms 内过渡到主色，念到得够早则直接主色", () => {
   assert.equal(highlightedSubtitleColour("#ff5a3c", 0, undefined), "#ff5a3c");
   // 80ms 内直接主色
   assert.equal(highlightedSubtitleColour("#ff5a3c", 50, 60), "#ff5a3c");
-  // 念到前保持白色
-  assert.equal(highlightedSubtitleColour("#ff5a3c", 900, 1000), "#ffffff");
+  // 念到前保持暖白
+  assert.equal(highlightedSubtitleColour("#ff5a3c", 900, 1000), "#f4f1ea");
   // 过渡中：线性混合
-  assert.equal(highlightedSubtitleColour("#ff5a3c", 1070, 1000), mixHex("#ffffff", "#ff5a3c", 0.5));
+  assert.equal(highlightedSubtitleColour("#ff5a3c", 1070, 1000), mixHex("#f4f1ea", "#ff5a3c", 0.5));
   // 到点后主色
   assert.equal(highlightedSubtitleColour("#ff5a3c", 1140, 1000), "#ff5a3c");
   assert.equal(mixHex("#ffffff", "#ff5a3c", 0), "#ffffff");
   assert.equal(mixHex("#ffffff", "#ff5a3c", 1), "#ff5a3c");
   assert.equal(mixHex("bad", "#ff5a3c", 0.5), "#ff5a3c");
+});
+
+test("分层柔影（CSS）：按层权重（相对基础 alpha）展开成带 blur 的 text-shadow；shadow=0 不出阴影", () => {
+  // &H80000000 = 黑色、alpha 0x80 → 基础不透明度 127/255；每层不透明度 = 基础 × weight
+  const base = 1 - 0x80 / 255;
+  const css = subtitleShadowCss(1.5, "&H80000000");
+  assert.equal(css.length, 3);
+  assert.equal(css[0], `0.83px 0.83px 0.68px rgba(0, 0, 0, ${(base * 0.3).toFixed(3)})`);
+  assert.equal(css[1], `1.58px 1.58px 2.25px rgba(0, 0, 0, ${(base * 0.22).toFixed(3)})`);
+  assert.equal(css[2], `2.40px 2.40px 5.10px rgba(0, 0, 0, ${(base * 0.12).toFixed(3)})`);
+  // 带尾 & 与不带尾等价
+  assert.deepEqual(subtitleShadowCss(1.5, "&H80000000&"), css);
+  // 带颜色的阴影：AABBGGRR → rgb(r, g, b)
+  assert.equal(parseAssShadowColour("&H4000FF80").r, 0x80);
+  assert.equal(parseAssShadowColour("&H4000FF80").g, 0xff);
+  assert.equal(parseAssShadowColour("&H4000FF80").b, 0x00);
+  assert.ok(Math.abs(parseAssShadowColour("&H4000FF80").opacity - (1 - 0x40 / 255)) < 1e-9);
+  assert.ok(subtitleShadowCss(1, "&H4000FF80")[0]!.includes("rgba(128, 255, 0,"));
+  // 非法颜色退回黑色 0.5；shadow <= 0 返回空
+  assert.deepEqual(parseAssShadowColour("bad"), { r: 0, g: 0, b: 0, opacity: 0.5 });
+  assert.deepEqual(subtitleShadowCss(0, "&H80000000"), []);
+  // 只保留双层（外扩描边由 SubtitleLayer 的 8 向硬边单独生成，不在这里）
 });
 
 // ---- rise / karaoke / stamp：与 ASS 路径同语义的新纯函数 ----
