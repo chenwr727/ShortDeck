@@ -259,25 +259,33 @@ function collectIssues(raw: RawTranscript, rules: ScriptRules): string[] {
     issues.push(`结尾像总结或建议（「${summaryMark}」），应落在具体画面、数字、反转或包袱上`);
   }
 
-  /* 相声的捧哏连着两条只问不演，就从搭档退化成采访了；不分段，跨段也算 */
+  /*
+   * 相声的捧哏连着两条只问不演，就从搭档退化成采访了；不分段，跨段也算。
+   * 报错必须把两句原话和「中间隔了逗哏回答也算」讲清楚，否则模型看着中间有回答会以为误报、反复原样重发。
+   */
   if (rules.source === "crosstalk") {
     const guest = rules.speakers[1];
     let run = 0;
-    let where = "";
+    let prevWhere = "";
+    let prevContent = "";
     outer: for (const [pi, paragraph] of raw.paragraphs.entries()) {
       for (const [di, dialogue] of paragraph.dialogues.entries()) {
         if (dialogue.speaker !== guest) continue;
         const content = dialogue.content.trim();
         const pure = /[？?]\s*$/.test(content) && countChars(content) <= 12;
         run = pure ? run + 1 : 0;
-        if (run >= 2) {
-          where = `第 ${pi + 1} 段第 ${di + 1} 轮`;
+        if (pure && run >= 2) {
+          const curWhere = `第 ${pi + 1} 段第 ${di + 1} 轮`;
+          issues.push(
+            `捧哏连续两条纯追问：${prevWhere}「${prevContent}」和 ${curWhere}「${preview(content, 24)}」（规则里中间隔了${rules.speakers[0] ?? "逗哏"}的回答也算连着追问，只有改成非问句才打断计数）。请把这句「${preview(content, 24)}」直接改写成不带「？」的接梗、装傻吐槽或补充句`,
+          );
           break outer;
         }
+        if (pure) {
+          prevWhere = `第 ${pi + 1} 段第 ${di + 1} 轮`;
+          prevContent = preview(content, 24);
+        }
       }
-    }
-    if (run >= 2) {
-      issues.push(`捧哏连续两条以上纯追问（${where}），应改成装傻、抬杠或补生活经验`);
     }
   }
 
@@ -452,7 +460,44 @@ export function scriptMetrics(raw: RawTranscript): ScriptMetrics {
   return { paragraphs: raw.paragraphs.length, dialogues, cues, chars, maxCueWidth };
 }
 
-/** 单条字幕拆句后超过两行（或宽过两行上限）的，逐条报出来 */
+/** 所有字幕超宽提示共用的改法说明，避免和 splitContent 的真实规则打架 */
+const CUE_SPLIT_HINT =
+  "字幕太长的句子把中间的逗号改成句号「。」拆成两句（或拆成两轮独立台词），每半句至少 10 字否则会被自动并回；只加逗号不会拆成两条字幕";
+
+/**
+ * 给一条超宽字幕找可直接照抄的断句位置：把某个逗号/顿号/冒号换成句号，
+ * 再用真实的 splitContent + 字宽校验验证拆完恰好两段且都不超两行上限。
+ */
+function suggestCueSplits(cue: string, twoLineLimit: number): [string, string][] {
+  const found: { pair: [string, string]; diff: number }[] = [];
+  for (let i = 1; i < cue.length - 1; i++) {
+    if (!"，,、：:".includes(cue[i - 1] ?? "")) continue;
+    const candidate = `${cue.slice(0, i - 1)}。${cue.slice(i)}`;
+    let parts: string[];
+    try {
+      parts = splitContent(candidate);
+    } catch {
+      continue;
+    }
+    if (parts.length !== 2) continue;
+    const widths = parts.map((part) => textWidth(part));
+    if (widths.some((w) => w > twoLineLimit)) continue;
+    found.push({ pair: [parts[0]!, parts[1]!], diff: Math.abs(widths[0]! - widths[1]!) });
+  }
+  found.sort((a, b) => a.diff - b.diff);
+  const seen = new Set<string>();
+  const picked: [string, string][] = [];
+  for (const item of found) {
+    const key = item.pair.join("\n");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    picked.push(item.pair);
+    if (picked.length >= 2) break;
+  }
+  return picked;
+}
+
+/** 单条字幕拆句后超过两行（或宽过两行上限）的，逐条报出来，并附上验证可行的拆法 */
 export function scriptCueIssues(raw: RawTranscript, limits: CueLimits): string[] {
   const issues: string[] = [];
   raw.paragraphs.forEach((paragraph, pi) => {
@@ -472,8 +517,12 @@ export function scriptCueIssues(raw: RawTranscript, limits: CueLimits): string[]
         const width = textWidth(cue);
         if (width > limits.twoLineLimit) {
           const lines = Math.ceil(width / Math.max(1, limits.maxCueChars));
+          const splits = suggestCueSplits(cue, limits.twoLineLimit);
+          const advice = splits.length
+            ? `。可直接照抄的改法（把逗号改成句号）：${splits.map(([a, b]) => `「${a}」+「${b}」`).join("；或 ")}；也可以把这两半拆成两轮独立台词`
+            : `。${CUE_SPLIT_HINT}；若改不下来就直接删短这句`;
           issues.push(
-            `第 ${pi + 1} 段第 ${di + 1} 轮第 ${ci + 1} 句字幕大约会占 ${lines} 行（上限 ${MAX_SUBTITLE_LINES} 行，宽 ${width}，两行上限 ${limits.twoLineLimit}）：「${preview(cue, 40)}」`,
+            `第 ${pi + 1} 段第 ${di + 1} 轮第 ${ci + 1} 句字幕大约会占 ${lines} 行（上限 ${MAX_SUBTITLE_LINES} 行，宽 ${width}，两行上限 ${limits.twoLineLimit}）：「${preview(cue, 40)}」${advice}`,
           );
         }
       });
@@ -563,8 +612,17 @@ export function buildCriticInput(
   speakers: string[],
   source: string,
   script: RawTranscript,
+  previousReview?: Critique | null,
 ): string {
-  return JSON.stringify({ style, speakers, source, script });
+  const previous = previousReview
+    ? {
+        overall: Math.round(previousReview.overall * 100),
+        ...(previousReview.fidelity !== undefined ? { fidelity: previousReview.fidelity } : {}),
+        mustFix: previousReview.mustFix,
+        issues: previousReview.issues,
+      }
+    : null;
+  return JSON.stringify({ style, speakers, source, script, ...(previous ? { previousReview: previous } : {}) });
 }
 
 export function parseCritique(answer: string): Critique | null {
@@ -778,9 +836,9 @@ function buildGuide(
     "硬性规则（机器校验，不通过 submit_script 不收）：",
     `- ${speakerRule}`,
     "- title 显示宽度 ≤ 20（汉字算 1，半角字符算 0.5）。",
-    `- 每条台词拆句后，单条字幕最多占两行（每行约 ${limits.maxCueChars} 个全角字宽，两行约 ${limits.twoLineLimit}）。`,
+    `- 每条台词拆句后，单条字幕最多占两行（每行约 ${limits.maxCueChars} 个全角字宽，两行约 ${limits.twoLineLimit}）；长句在逗号处改成句号「。」断句或拆成多轮台词，只加逗号不会拆字幕。`,
     "- 不出现括号注释、Markdown、表情符号、序号、旁白。",
-    "- 稿件里的阿拉伯数字必须都能在原文里找到；原文没写的动机、心理、猜测、场景不要写。",
+    "- 稿件里的阿拉伯数字必须都能在原文里找到；原文没写的事件经过、言行、因果动机或猜测不要当成事实写。",
     "",
     "save_script 的 script 参数示例：",
     JSON.stringify({ title: "…", paragraphs: [{ description: "…", dialogues: exampleDialogues }] }),
@@ -804,6 +862,8 @@ async function executeTool(
     state: {
       script: RawTranscript | null;
       critique: Critique | null;
+      /** 上一次拿到的审稿结果（跨改稿保留），用于下一轮审稿对照已改正的问题 */
+      previousCritique: Critique | null;
       submitted: boolean;
       saveCount: number;
       /** 连续没有进展的保存次数：内容与上一版逐字相同，或保存后 issue 清单一字未变 */
@@ -973,6 +1033,7 @@ async function executeTool(
         ctx.state.stuckStreak += 1;
         const report = evaluate(raw);
         const pendingReview = ctx.state.critique !== null && !critiquePassed(ctx.state.critique);
+        const cueIssue = report.issues.some((issue) => issue.includes("字幕"));
         return {
           result: JSON.stringify({
             saved: false,
@@ -980,7 +1041,9 @@ async function executeTool(
             saveCount: ctx.state.saveCount,
             ...report,
             hint: report.issues.length
-              ? "这一版和上一版逐字相同，没有保存出新版本。请先按 issues 真正改动对应台词：字幕太长的句子在「。！？；」处拆成两句，或删短到两行以内（只加逗号不会拆成两条字幕）；改完再调用 save_script。"
+              ? cueIssue
+                ? `这一版和上一版逐字相同，没有保存出新版本。请先按 issues 真正改动对应台词：${CUE_SPLIT_HINT}；改完再调用 save_script。`
+                : "这一版和上一版逐字相同，没有保存出新版本。硬性问题仍在 issues 第一条：请直接重写它引号里那句台词（句式连问就把后一句改成不带「？」的陈述/吐槽句），确保发送的 script 正文真的变了再 save_script。"
               : pendingReview
                 ? "这一版和上一版逐字相同，没有保存出新版本。硬性问题已清零，但最近一次审稿未通过：请按审稿 issues 改动对应台词后再 save_script → critique_script，不要原样重发同一版。"
                 : "这一版和上一版逐字相同，没有保存出新版本。硬性问题已清零，接下来调用 critique_script 审稿；notes 里的篇幅只是建议，不是硬性闸门，若要压缩请整句删减后再保存，不要逐字微调。",
@@ -1009,7 +1072,7 @@ async function executeTool(
           ...report,
           hint: report.issues.length
             ? cueIssue
-              ? "按 issues 逐条修改后再次调用 save_script；字幕太长的句子在「。！？；」处拆成两句，或删短到两行以内（只加逗号不会拆成两条字幕）"
+              ? `按 issues 逐条修改后再次调用 save_script；${CUE_SPLIT_HINT}`
               : "按 issues 逐条修改后再次调用 save_script"
             : lengthNote
               ? "硬性问题已清零，可调用 critique_script 审稿。notes 里的篇幅只是建议、不是硬性闸门；若想压缩，整句删减后保存一版再审稿，不要逐字微调。"
@@ -1043,7 +1106,13 @@ async function executeTool(
           detail: { zh: "复用上次审稿结果", en: "reused the previous review result" },
         };
       }
-      const input = buildCriticInput(ctx.style, ctx.rules.speakers, ctx.article, ctx.state.script);
+      const input = buildCriticInput(
+        ctx.style,
+        ctx.rules.speakers,
+        ctx.article,
+        ctx.state.script,
+        ctx.state.previousCritique,
+      );
       let answer: LlmReply;
       try {
         answer = await ctx.reply(
@@ -1068,6 +1137,7 @@ async function executeTool(
         };
       }
       ctx.state.critique = critique;
+      ctx.state.previousCritique = critique;
       // 拿到审稿结果算一次实质进展，清掉之前的保存停滞计数与干净稿计数
       ctx.state.stuckStreak = 0;
       ctx.state.cleanSaves = 0;
@@ -1108,10 +1178,10 @@ async function executeTool(
                 ...(factualFailure
                   ? critique.issues.length
                     ? {
-                        hint: "审稿未通过（事实/口径或事实分未达标）：只改 issues 指出的那几句，数字、日期、限定、归属、引语照原文改回；其余台词保持原样，改完重新 save_script → critique_script。",
+                        hint: "审稿未通过（事实/口径或事实分未达标）：只改 issues 指出的那几句，数字、日期、限定、归属、引语照原文改回；不要新编原文没有的事件经过。拿不准原文原句的先用 search_article 核对再改，改完重新 save_script → critique_script。",
                       }
                     : {
-                        hint: "审稿未通过（事实/口径或事实分未达标）：逐条核对稿件的事实性表述，数字、日期、限定、归属、引语照原文改回；其余台词保持原样，改完重新 save_script → critique_script。",
+                        hint: "审稿未通过（事实/口径或事实分未达标）：逐条核对稿件的事实性表述，数字、日期、限定、归属、引语照原文改回；拿不准原文原句的先用 search_article 核对再改，改完重新 save_script → critique_script。",
                       }
                   : {
                       hint: `审稿未通过（${reasons.join("、") || "未达到审稿门槛"}）：按 issues 逐条修改后重新 save_script → critique_script；修改时不要为了文风把事实句子改错。`,
@@ -1352,13 +1422,24 @@ interface TraceStep {
   calls: { name: string; args: string; result: string }[];
 }
 
-/** ReAct 主循环：模型自行读原文、保存、审稿、提交；只有 submit_script 通过才返回成稿 */
+/** 循环未拿到全过稿时交给人工确认的兜底稿信息 */
+export interface ScriptFallbackInfo {
+  /** 循环停止原因 */
+  reason: "review_stalled" | "step_limit" | "idle";
+  /** 是否审过稿；true 时 overall 为审稿百分制分 */
+  reviewed: boolean;
+  overall: number | null;
+  /** 该兜底稿最新一次审稿的剩余意见 */
+  issues: string[];
+}
+
+/** ReAct 主循环：模型自行读原文、保存、审稿、提交；正常提交返回成稿，循环未通过但有干净稿时返回最佳兜底稿交人工确认 */
 async function runReactScript(
   ctx: TaskContext,
   content: string,
   rules: ScriptRules,
   options: ScriptRunOptions,
-): Promise<RawTranscript> {
+): Promise<{ script: RawTranscript; fallback: ScriptFallbackInfo | null }> {
   const paragraphs = content
     .split(/\n{2,}/)
     .map((part) => part.trim())
@@ -1409,6 +1490,7 @@ async function runReactScript(
   const state = {
     script: null as RawTranscript | null,
     critique: null as Critique | null,
+    previousCritique: null as Critique | null,
     submitted: false,
     saveCount: 0,
     stuckStreak: 0,
@@ -1445,6 +1527,63 @@ async function runReactScript(
     state.script !== null &&
     scriptIssues(state.script, rules).length === 0 &&
     scriptCueIssues(state.script, limits).length === 0;
+
+  /*
+   * 兜底候选池：只收硬性校验零问题的稿子。key 是稿子全文 JSON，value 里的 critique 只可能来自这同一份稿子。
+   * 循环没拿到全过稿时（审稿停滞、步数用尽、模型早停），把最好的干净稿交给「剧本确认」页由人把关。
+   */
+  interface CleanCandidate {
+    script: RawTranscript;
+    critique: Critique | null;
+    seq: number;
+  }
+  const cleanCandidates = new Map<string, CleanCandidate>();
+  let cleanSeq = 0;
+  const recordCleanCandidate = (): void => {
+    if (!state.script || !cleanDraft()) return;
+    const key = JSON.stringify(state.script);
+    const prev = cleanCandidates.get(key);
+    cleanCandidates.set(key, {
+      script: state.script,
+      critique: state.critique ?? prev?.critique ?? null,
+      seq: (cleanSeq += 1),
+    });
+  };
+  /** 排序键（越大越好）：已审过 > 审稿通过 > overall > 无 mustFix > 无事实标记 > fidelity > 最近保存 */
+  const candidateRank = (item: CleanCandidate): number[] => {
+    const cr = item.critique;
+    if (!cr) return [0, 0, 0, 0, 0, 0, item.seq];
+    return [
+      1,
+      critiquePassed(cr) ? 1 : 0,
+      cr.overall,
+      cr.mustFix ? 0 : 1,
+      hasFactualIssue(cr) ? 0 : 1,
+      cr.fidelity ?? 1,
+      item.seq,
+    ];
+  };
+  const pickFallbackCandidate = (): CleanCandidate | null => {
+    let best: CleanCandidate | null = null;
+    for (const item of cleanCandidates.values()) {
+      if (!best) {
+        best = item;
+        continue;
+      }
+      const a = candidateRank(item);
+      const b = candidateRank(best);
+      let better = false;
+      for (let i = 0; i < a.length; i++) {
+        if (a[i] === b[i]) continue;
+        better = a[i]! > b[i]!;
+        break;
+      }
+      if (better) best = item;
+    }
+    return best;
+  };
+  let fallback: { script: RawTranscript; info: ScriptFallbackInfo } | null = null;
+  let thrown = false;
   type ReactState = typeof state;
   /** 实时判定这条工具调用该处在哪种约束下：同一步里前面的调用可能已经改稿、审稿或提交 */
   const guardFor = (step: number, current: ReactState): ReactGuard => {
@@ -1506,7 +1645,7 @@ async function runReactScript(
   const cap = exploreCap(maxSteps);
   let exploreNudged = false;
   /** 实际用掉的步数与停止原因，写进轨迹和错误信息，避免把早停都说成「步数用光」 */
-  let stopReason: "submitted" | "step_limit" | "idle" | "review_stalled" | "aborted" = "step_limit";
+  let stopReason: "submitted" | "step_limit" | "idle" | "review_stalled" | "hard_stuck" | "aborted" = "step_limit";
   let stepsUsed = 0;
   try {
     for (let step = 1; step <= totalSteps && !state.submitted; step++) {
@@ -1657,6 +1796,14 @@ async function runReactScript(
         ctx.log(logText("reactTool", { tool: name, detail: outcome.detail }));
         throwIfAborted();
       }
+      recordCleanCandidate();
+      // 硬性问题同一清单连改 8 次都没进展（含反复原样重发）：立即熔断，不把 40 步全烧在死循环上
+      if (state.stuckStreak >= 8 && !cleanDraft()) {
+        const firstIssue = state.script ? (scriptIssues(state.script, rules)[0] ?? "硬性问题未改") : "硬性问题未改";
+        ctx.log(logText("reactHardStuck", { n: state.stuckStreak, issue: preview(firstIssue, 100) }), "warn");
+        stopReason = "hard_stuck";
+        break;
+      }
       // 同一步里前一条调用已经提交或触发停滞：立刻停下，不再跑步末提醒
       if (state.submitted || state.reviewStalled) {
         if (state.reviewStalled) stopReason = "review_stalled";
@@ -1687,7 +1834,7 @@ async function runReactScript(
               ? `你已经连续 ${state.stuckStreak} 次保存没有进展（原样保存或改了几个字）。硬性问题已清零但审稿未通过：逐条读审稿 issues，只改它指出的台词，改完 save_script 再 critique_script。`
               : `你已经连续 ${state.stuckStreak} 次保存没有进展（原样保存或改了几个字）。硬性问题已清零，不要再原样保存或逐字微调：立即调用 critique_script 审稿。notes 里的篇幅只是建议，不是硬性闸门。`
             : state.stuckStreak >= 3
-              ? `你已经连续 ${state.stuckStreak} 版没有进展：issues 清单一字未变。不要重复同样的改法：逐字读 issues 指出的那句台词，真正改动它（字幕太长就在「。！？；」处拆句或删短，只加逗号不算拆句），确认文本变了再保存。`
+              ? `你已经连续 ${state.stuckStreak} 版没有进展：issues 清单一字未变。不要重复同样的改法：逐字读 issues 指出的那句台词，真正改动它（${CUE_SPLIT_HINT}），确认文本变了再保存。`
               : "刚才的保存没有进展（与上一版完全相同，或 issues 清单没变）。请按 issues 真正改动它指出的那句台词后再保存。",
         });
       } else if (
@@ -1703,10 +1850,12 @@ async function runReactScript(
       }
     }
   } catch (error) {
-    // 模型调用抛错、取消或意外异常时保留已有的步骤轨迹，便于事后排查
+    // 模型调用抛错、取消或意外异常时保留已有的步骤轨迹，便于事后排查；异常/取消绝不走兜底交稿
+    thrown = true;
     if (ctx.signal.aborted || (error instanceof Error && error.name === "AbortError")) stopReason = "aborted";
     throw error;
   } finally {
+    recordCleanCandidate();
     /*
      * 已经有审稿通过、硬性校验零问题的成稿，只是模型在收尾时不停说话或耗完宽限步：
      * 直接自动提交，不能把已经合格的稿子判成「写稿未完成」。取消/异常时不自动提交。
@@ -1717,9 +1866,25 @@ async function runReactScript(
       stopReason = "submitted";
       ctx.log(logText("reactAutoSubmitted", { title: state.script.title }));
     }
+    if (!state.submitted && !thrown && stopReason !== "aborted") {
+      const best = pickFallbackCandidate();
+      if (best && (stopReason === "review_stalled" || stopReason === "step_limit" || stopReason === "idle")) {
+        const cr = best.critique;
+        fallback = {
+          script: best.script,
+          info: {
+            reason: stopReason,
+            reviewed: cr !== null,
+            overall: cr ? Math.round(cr.overall * 100) : null,
+            issues: cr ? cr.issues : [],
+          },
+        };
+      }
+    }
     const trace = {
       steps,
       accepted: state.submitted,
+      ...(fallback ? { fallback: fallback.info } : {}),
       saveCount: state.saveCount,
       stepsUsed,
       stopReason,
@@ -1731,6 +1896,9 @@ async function runReactScript(
       // 轨迹只是调试产物，写不进去不影响出稿
     }
   }
+
+  // 审稿未全过、步数用尽或模型早停，但循环里存下过硬性校验零问题的稿子：交剧本确认页让人改，不整单丢弃
+  if (!state.submitted && fallback) return { script: fallback.script, fallback: fallback.info };
 
   if (!state.submitted || !state.script) {
     const stepsShown = stopReason === "review_stalled" ? stepsUsed : totalSteps;
@@ -1749,6 +1917,14 @@ async function runReactScript(
         last: Math.round(state.lastReview * 100),
       });
     }
+    if (stopReason === "hard_stuck") {
+      const firstIssue = state.script ? (scriptIssues(state.script, rules)[0] ?? "硬性问题未改") : "硬性问题未改";
+      throw userError("scriptHardStuck", 500, {
+        n: state.stuckStreak,
+        steps: stepsUsed,
+        issue: preview(firstIssue, 100),
+      });
+    }
     if (stopReason === "idle") {
       ctx.log(logText("reactIdleStop", { steps: stepsUsed }), "warn");
       throw userError("scriptIdle", 500, { steps: stepsUsed });
@@ -1757,7 +1933,7 @@ async function runReactScript(
     throw userError("scriptUnfinished", 500, { steps: stepsShown });
   }
   ctx.log(logText("reactSubmitted", { title: state.script.title }));
-  return state.script;
+  return { script: state.script, fallback: null };
 }
 
 /** 抓取 → ReAct 写稿（含自检与审稿）→ 分句，每步落盘并可复用 */
@@ -1791,10 +1967,21 @@ export async function runScriptStages(ctx: TaskContext, options: ScriptRunOption
   const rules = scriptRules(ctx.options.promptSource, ctx.options.speakers, content);
 
   ctx.markStage("write", "running");
-  const script = await runReactScript(ctx, content, rules, options);
+  const { script, fallback } = await runReactScript(ctx, content, rules, options);
   fs.writeFileSync(scriptFile, JSON.stringify(script, null, 2), "utf-8");
   const metrics = scriptMetrics(script);
-  ctx.markStage("write", "done", undefined, { chars: metrics.chars });
+  ctx.markStage("write", "done", fallback ? logText("reactFallbackStage") : undefined, { chars: metrics.chars });
+  if (fallback) {
+    ctx.log(
+      fallback.reviewed
+        ? logText("reactFallbackReviewed", { score: fallback.overall ?? 0 })
+        : logText("reactFallbackUnreviewed"),
+      "warn",
+    );
+    fallback.issues.slice(0, 4).forEach((issue, index) => {
+      ctx.log(logText("reactFallbackIssue", { n: index + 1, issue: preview(issue, 140) }), "warn");
+    });
+  }
 
   ctx.markStage("split", "running");
   const transcript = toTranscript(script);

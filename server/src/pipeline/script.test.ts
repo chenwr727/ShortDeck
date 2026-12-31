@@ -119,6 +119,77 @@ test("相声捧哏连续两条纯追问要报问题，跨段也算", () => {
   assert.ok(scriptIssues(script, rules).some((issue) => issue.includes("纯追问")));
 });
 
+test("相声纯追问报错引用两句原话、说明隔了逗哏回答也算，并给出非问句改法", () => {
+  const rules = scriptRules("crosstalk", { main: "小简", guest: "老陈" });
+  const script: RawTranscript = {
+    title: "短标题",
+    paragraphs: [
+      {
+        description: "比赛",
+        dialogues: [
+          { speaker: "老陈", content: "红组用了多久？" },
+          { speaker: "小简", content: "每个项目二十二小时，三项六十六小时。" },
+          { speaker: "老陈", content: "白组呢？" },
+        ],
+      },
+    ],
+  };
+  const issues = scriptIssues(script, rules).filter((i) => i.includes("纯追问"));
+  assert.equal(issues.length, 1);
+  assert.ok(issues[0]!.includes("红组用了多久？") && issues[0]!.includes("白组呢？"), issues[0] ?? "");
+  assert.ok(issues[0]!.includes("中间隔了小简的回答也算"), issues[0] ?? "");
+  assert.ok(issues[0]!.includes("不带「？」"), issues[0] ?? "");
+  // 把第二句改成陈述句后计数被打断，不再报
+  const fixed: RawTranscript = {
+    ...script,
+    paragraphs: [
+      {
+        ...script.paragraphs[0]!,
+        dialogues: [...script.paragraphs[0]!.dialogues.slice(0, 2), { speaker: "老陈", content: "白组肯定更快。" }],
+      },
+    ],
+  };
+  assert.ok(!scriptIssues(fixed, rules).some((i) => i.includes("纯追问")));
+});
+
+test("ReAct：硬性问题连续 8 次保存无进展时熔断提前停止，报具体卡住的问题而不烧满步数", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "script-react-"));
+  try {
+    fs.writeFileSync(path.join(dir, "_html.txt"), REACT_ARTICLE, "utf-8");
+    const { ctx, logs } = makeReactCtx(dir);
+    // 每次原样保存同一版带硬问题的稿（结尾像总结）：第一版 saved:true，之后 stuckStreak 1..8
+    const bad: RawTranscript = { ...cleanScript(1), title: "坏标题结尾测试" };
+    bad.paragraphs = bad.paragraphs.map((p, idx) =>
+      idx === bad.paragraphs.length - 1
+        ? { ...p, dialogues: [...p.dialogues.slice(0, -1), { speaker: "老陈", content: "说到底，比的还是体系。" }] }
+        : p,
+    );
+    const fake = makeFakeReply(
+      Array.from({ length: 12 }, (_, i) => ({
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [toolCall("save_script", { script: bad }, `s-bad-${i}`)],
+      })),
+    );
+    await assert.rejects(
+      () => runScriptStages(ctx, { reply: fake.reply, maxSteps: 40, graceSteps: 0 }),
+      /写稿卡在同一处硬性问题：连续 8 次保存都没有真正改动（第 9 步提前停止/,
+    );
+    // 第 1 步首存 + 第 2~9 步共 8 次原样重发 = 9 次调用，不到 40 步上限
+    assert.equal(fake.calls.length, 9);
+    const trace = readTrace(dir);
+    assert.equal(trace.stopReason, "hard_stuck");
+    assert.equal(trace.stepsUsed, 9);
+    assert.ok(!fs.existsSync(path.join(dir, "_transcript.json")));
+    assert.ok(
+      logs.some((l) => l.includes("提前停止写稿避免空耗")),
+      logs.join("\n"),
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 /**
  * task 状态里的 transcript 是分句后的结构（contents: string[]），
  * 直接把 GET /api/task 的结果回传给确认接口是最顺手的写法。
@@ -1358,7 +1429,8 @@ test("ReAct：审稿明确 factual=false 但 fidelity 过低时，仍提示事�
       { content: "", finishReason: "tool_calls", toolCalls: [toolCall("outline", {}, "continue-1")] },
     ]);
 
-    await assert.rejects(() => runScriptStages(ctx, { reply: fake.reply, maxSteps: 4, graceSteps: 0 }), /写稿未完成/);
+    const transcript = await runScriptStages(ctx, { reply: fake.reply, maxSteps: 4, graceSteps: 0 });
+    assert.equal(transcript.title, REACT_SCRIPT.title);
     const reviewTool = fake.calls[3]!.messages.filter((message) => message.role === "tool").at(-1);
     const review = JSON.parse(reviewTool!.content);
     assert.equal(review.passed, false);
@@ -1426,16 +1498,17 @@ function readTrace(dir: string): {
   saveCount: number;
   stepsUsed?: number;
   stopReason?: string;
+  fallback?: { reason: string; overall: number | null; reviewed: boolean };
   steps: { step: number; finishReason: string; calls: { name: string; args: string; result: string }[] }[];
 } {
   return JSON.parse(fs.readFileSync(path.join(dir, "_script-trace.json"), "utf-8"));
 }
 
-test("ReAct：审稿连续 3 轮没有比历史最高分更高就停止，不再烧到步数上限（A）", async () => {
+test("ReAct：审稿连续 3 轮没有更高分就提前停止；有干净稿时按最高分兜底交剧本确认，不烧到步数上限（A）", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "script-react-"));
   try {
     fs.writeFileSync(path.join(dir, "_html.txt"), REACT_ARTICLE, "utf-8");
-    const { ctx, logs } = makeReactCtx(dir);
+    const { ctx, logs, stages } = makeReactCtx(dir);
     const fail = (overall: number, issue = "结尾是总结") =>
       reviewReply(overall, { mustFix: true, fidelity: 0.9, factual: false, issues: [issue] });
     const fake = makeFakeReply([
@@ -1454,27 +1527,28 @@ test("ReAct：审稿连续 3 轮没有比历史最高分更高就停止，不再
       // 不应再有模型调用
       { content: "", finishReason: "stop", toolCalls: [] },
     ]);
-    await assert.rejects(
-      () => runScriptStages(ctx, { reply: fake.reply, maxSteps: 40, graceSteps: 0 }),
-      /审稿连续 3 轮没有比历史最高分更高/,
-    );
-    // 3 审稿各 2 次写稿调用（保存/审稿）+ 3 次审稿模型 + 第 4 份稿的保存 = 4 次保存步、3 个审稿结果
-    // 4 次审稿模型调用（第 4 次得到 63 分、停滞 3 轮触发停止），第 4 次 saveCall 后没有执行 critique 调用
+    const transcript = await runScriptStages(ctx, { reply: fake.reply, maxSteps: 40, graceSteps: 0 });
+    // 4 次审稿模型调用（第 4 次得到 63 分、停滞 3 轮触发停止），仍停在第 8 步不继续烧步数
     assert.equal(fake.calls.filter((c) => c.opts.json).length, 4);
-    assert.equal(fake.calls.length, 12); // 第 4 次审稿得到 63 分后触发停滞，不消费队列里剩下的备用 reply
+    assert.equal(fake.calls.length, 12);
+    // 最高分是第 1 版的 69 分，兜底应挑它而不是最后一版（63 分）或当前最后一稿
+    assert.equal(transcript.title, "干净稿第一版");
+    assert.ok(fs.existsSync(path.join(dir, "_transcript.json")), "兜底稿应落盘供剧本确认使用");
+    assert.equal(stages.get("write"), "done");
     const trace = readTrace(dir);
     assert.equal(trace.stopReason, "review_stalled");
     assert.equal(trace.stepsUsed, 8);
     assert.equal(trace.accepted, false);
+    assert.equal(trace.fallback?.reason, "review_stalled");
+    assert.equal(trace.fallback?.overall, 69);
     assert.ok(trace.steps.length <= 10);
     const stalled = trace.steps.at(-1)!.calls[0]!;
     assert.ok(stalled.result.includes('"stalled":true'));
-    assert.ok(!fs.existsSync(path.join(dir, "_transcript.json")));
     assert.ok(
-      logs.some((line) => line.includes("审稿连续 3 轮没有进展")),
+      logs.some((line) => line.includes("审稿未全过") && line.includes("69 分")),
       logs.join("\n"),
     );
-    assert.ok(logs.some((line) => line.includes("历史最高 69 分") && line.includes("最后一轮 63 分")));
+    assert.ok(logs.some((line) => line.includes("待核对审稿意见") && line.includes("结尾是总结")));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1931,7 +2005,7 @@ test("ReAct：模型连续 3 次不调工具提前停止时，报实际用掉的
   }
 });
 
-test("ReAct：步数用尽但审稿未通过时，错误与轨迹都报真实上限，不自动提交（G/C 边界）", async () => {
+test("ReAct：步数用尽但审稿未通过时，轨迹报真实上限，并兜底交干净稿进确认页而不是丢弃（G/C 边界）", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "script-react-"));
   try {
     fs.writeFileSync(path.join(dir, "_html.txt"), REACT_ARTICLE, "utf-8");
@@ -1943,14 +2017,16 @@ test("ReAct：步数用尽但审稿未通过时，错误与轨迹都报真实上
       // 步数上限前模型还想继续申诉：不应再被调用
       { content: "", finishReason: "stop", toolCalls: [] },
     ]);
-    await assert.rejects(
-      () => runScriptStages(ctx, { reply: fake.reply, maxSteps: 3, graceSteps: 0 }),
-      /3 步内没有提交通过审稿的剧本/,
-    );
+    const transcript = await runScriptStages(ctx, { reply: fake.reply, maxSteps: 3, graceSteps: 0 });
+    assert.equal(transcript.title, "干净稿第一版");
+    assert.equal(fake.calls.length, 4);
     const trace = readTrace(dir);
     assert.equal(trace.stopReason, "step_limit");
+    assert.equal(trace.stepsUsed, 3);
     assert.equal(trace.accepted, false);
-    assert.ok(!fs.existsSync(path.join(dir, "_transcript.json")));
+    assert.equal(trace.fallback?.reason, "step_limit");
+    assert.equal(trace.fallback?.overall, 65);
+    assert.ok(fs.existsSync(path.join(dir, "_transcript.json")));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -2266,6 +2342,128 @@ test("ReAct：SHORTDECK_SCRIPT_CONTEXT_KB 环境变量生效（40 KB 预算触�
   } finally {
     if (oldEnv === undefined) delete process.env.SHORTDECK_SCRIPT_CONTEXT_KB;
     else process.env.SHORTDECK_SCRIPT_CONTEXT_KB = oldEnv;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/* ——— 字幕超宽拆句建议与审稿未全过兜底（回归） ——— */
+
+test("字幕超宽：长句只有一个逗号时给出可直接照抄的句号断句位置，照改后校验清零", () => {
+  const limits = subtitleCueLimits(1080);
+  assert.equal(limits.twoLineLimit, 34);
+  const stuckLine = "当AI生成内容的能力不断冲击我的职业，我每天最重要的事，就是反复问自己这八个字。";
+  const script: RawTranscript = {
+    title: "短标题",
+    paragraphs: [{ description: "", dialogues: [{ speaker: "小简", content: stuckLine }] }],
+  };
+  const issues = scriptCueIssues(script, limits);
+  assert.equal(issues.length, 1);
+  assert.ok(issues[0]!.includes("可直接照抄的改法"), issues[0] ?? "");
+
+  // 按建议把那个逗号改成句号后，必须真的能过 scriptCueIssues（含 splitContent 的 minLength 并句规则）
+  const fixedLine = stuckLine.replace("职业，", "职业。");
+  const fixed: RawTranscript = {
+    ...script,
+    paragraphs: [{ description: "", dialogues: [{ speaker: "小简", content: fixedLine }] }],
+  };
+  assert.deepEqual(scriptCueIssues(fixed, limits), []);
+  // 不能建议「只加逗号」这种不会拆字幕的改法
+  assert.ok(!issues[0]!.includes("在「。！？；」处拆成两句"));
+});
+
+test("字幕超宽：完全没有断点的一句给出明确规则，不误导去句号位置拆", () => {
+  const limits = subtitleCueLimits(1080);
+  const longLine = "一".repeat(40) + "。";
+  const script: RawTranscript = {
+    title: "短标题",
+    paragraphs: [{ description: "", dialogues: [{ speaker: "小简", content: longLine }] }],
+  };
+  const issues = scriptCueIssues(script, limits);
+  assert.equal(issues.length, 1);
+  assert.ok(issues[0]!.includes("每半句至少 10 字"));
+  assert.ok(issues[0]!.includes("只加逗号不会拆成两条字幕"));
+});
+
+test("buildCriticInput：传 previousReview 时带上上轮分数与 issues，不传则不带该字段", () => {
+  const script = makeScript(1, 2);
+  const prev = { overall: 0.68, fidelity: 0.45, mustFix: true, factual: true, issues: ["第5段场景原文没有"] };
+  const withPrev = JSON.parse(buildCriticInput("talkshow", ["小简"], ARTICLE, script, prev));
+  assert.equal(withPrev.previousReview.overall, 68);
+  assert.equal(withPrev.previousReview.fidelity, 0.45);
+  assert.deepEqual(withPrev.previousReview.issues, ["第5段场景原文没有"]);
+
+  const noPrev = JSON.parse(buildCriticInput("talkshow", ["小简"], ARTICLE, script));
+  assert.ok(!("previousReview" in noPrev));
+});
+
+test("ReAct：第二轮审稿把上一轮审稿意见作为 previousReview 传给审稿模型，减少打地鼠", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "script-react-"));
+  try {
+    fs.writeFileSync(path.join(dir, "_html.txt"), REACT_ARTICLE, "utf-8");
+    const { ctx } = makeReactCtx(dir);
+    const fake = makeFakeReply([
+      saveCall(1),
+      critiqueCall("c1"),
+      reviewReply(0.68, {
+        mustFix: true,
+        fidelity: 0.45,
+        factual: true,
+        issues: ["第1段「巴菲特去世那天早上」时间口径错"],
+      }),
+      saveCall(2),
+      critiqueCall("c2"),
+      reviewReply(0.9, { mustFix: false, fidelity: 0.9, factual: false, issues: [] }),
+      submitCall("sub"),
+    ]);
+    await runScriptStages(ctx, { reply: fake.reply });
+    const criticCalls = fake.calls.filter((c) => c.opts.json);
+    assert.equal(criticCalls.length, 2);
+    const firstInput = JSON.parse(String(criticCalls[0]!.messages[1]!.content));
+    assert.ok(!("previousReview" in firstInput));
+    const secondInput = JSON.parse(String(criticCalls[1]!.messages[1]!.content));
+    assert.equal(secondInput.previousReview.overall, 68);
+    assert.deepEqual(secondInput.previousReview.issues, ["第1段「巴菲特去世那天早上」时间口径错"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ReAct：兜底只挑硬性校验干净的稿子，最后一版带字幕硬问题也不能盖过前面的干净稿", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "script-react-"));
+  try {
+    fs.writeFileSync(path.join(dir, "_html.txt"), REACT_ARTICLE, "utf-8");
+    const { ctx, logs } = makeReactCtx(dir);
+    const dirty: RawTranscript = {
+      ...cleanScript(2),
+      title: "带硬问题的最后一版",
+      paragraphs: [
+        {
+          description: "长字幕段",
+          dialogues: [{ speaker: "小简", content: "一".repeat(40) + "。" }],
+        },
+      ],
+    };
+    const fake = makeFakeReply([
+      {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [toolCall("save_script", { script: cleanScript(1) }, "s1")],
+      },
+      critiqueCall("c1"),
+      reviewReply(0.71, { mustFix: true, issues: ["限定语丢了"] }),
+      {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [toolCall("save_script", { script: dirty }, "s2-dirty")],
+      },
+    ]);
+    const transcript = await runScriptStages(ctx, { reply: fake.reply, maxSteps: 3, graceSteps: 0 });
+    assert.equal(transcript.title, cleanScript(1).title);
+    assert.ok(!logs.some((line) => line.includes("写稿未完成")));
+    const trace = readTrace(dir);
+    assert.equal(trace.fallback?.overall, 71);
+    assert.equal(trace.stopReason, "step_limit");
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

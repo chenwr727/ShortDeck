@@ -240,8 +240,8 @@ const DOC_TEXTS: DocText[] = [
         key: "prompt_critic",
         label: { zh: "审稿", en: "Review" },
         hint: {
-          zh: "输入含 style / speakers / source / script；事实错误 fidelity 封顶 0.45 且必须返修",
-          en: "Inputs: style, speakers, source, script; factual errors cap fidelity at 0.45 and require a fix",
+          zh: "输入含 style / speakers / source / script（多轮审稿时附 previousReview）；事实错误 fidelity 封顶 0.45 且必须返修",
+          en: "Inputs: style, speakers, source, script (plus previousReview on repeat reviews); factual errors cap fidelity at 0.45 and require a fix",
         },
       },
     ],

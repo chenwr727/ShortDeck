@@ -87,6 +87,10 @@ export const ERRORS = {
     zh: "写稿未完成：审稿连续 3 轮没有比历史最高分更高，在第 {steps} 步停止（历史最高 {best} 分，最后一轮 {last} 分）",
     en: "Writing didn't finish: review didn't beat its best score for 3 rounds; stopped at step {steps} (best {best}, last {last})",
   },
+  scriptHardStuck: {
+    zh: "写稿卡在同一处硬性问题：连续 {n} 次保存都没有真正改动（第 {steps} 步提前停止，不再空耗步数）。卡住的问题：{issue}",
+    en: "Writing stuck on the same hard issue: {n} saves in a row made no real change (stopped early at step {steps}). Remaining issue: {issue}",
+  },
 
   // 配音
   noTranscriptForTts: {

@@ -173,6 +173,10 @@ export const LOG_TEXT = {
     zh: "连续 {n} 次保存没有进展（内容原样或 issue 清单未变），已提醒模型真正修改",
     en: "The model made no progress for {n} saves in a row (identical content or unchanged issues); reminded it to revise",
   },
+  reactHardStuck: {
+    zh: "连续 {n} 次保存硬性问题清单都没变，提前停止写稿避免空耗：{issue}",
+    en: "Hard issues unchanged across {n} consecutive saves; stopping early to avoid wasting steps: {issue}",
+  },
   reactExplore: {
     zh: "第 {step} 步还没保存第一版，提醒尽快动笔（超过 {cap} 步只接受 save_script）",
     en: "Step {step}: no first draft yet; nudged to start writing (after {cap} steps only save_script is accepted)",
@@ -197,6 +201,22 @@ export const LOG_TEXT = {
   reactStepLimit: {
     zh: "{steps} 步内没有得到通过审稿的剧本，任务停止",
     en: "No reviewed script was accepted within {steps} steps; stopping",
+  },
+  reactFallbackReviewed: {
+    zh: "审稿未全过，已自动选用硬性校验零问题、审稿分最高的一版（{score} 分）进入剧本确认：可直接改稿后确认，也可重跑写稿",
+    en: "Review didn't fully pass; kept the clean draft with the best review score ({score}) for script confirmation. Edit and confirm, or rerun writing",
+  },
+  reactFallbackUnreviewed: {
+    zh: "写稿提前停止且最佳稿尚未完成审稿，已自动选用硬性校验零问题的最新一版进入剧本确认：请核对台词后再确认",
+    en: "Writing stopped before the clean draft was reviewed; kept the latest clean draft for script confirmation. Please review the lines before confirming",
+  },
+  reactFallbackIssue: {
+    zh: "待核对审稿意见 {n}：{issue}",
+    en: "Review note {n} to check: {issue}",
+  },
+  reactFallbackStage: {
+    zh: "审稿未全过，已保留最佳干净稿待人工确认",
+    en: "Review not fully passed; best clean draft kept for confirmation",
   },
   reactSubmitted: { zh: "ReAct 提交通过：{title}", en: "ReAct script submitted: {title}" },
   reactContextTrim: {
